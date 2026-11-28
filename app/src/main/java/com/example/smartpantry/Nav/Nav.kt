@@ -55,8 +55,8 @@ import com.example.smartpantry.Screen.Auth.LoginScreen
 import com.example.smartpantry.Screen.Auth.ResetPasswordScreen
 import com.example.smartpantry.Screen.FoodLog.FoodLogAnalysisScreen
 import com.example.smartpantry.Screen.FoodLog.FoodLogRecordScreen
-import com.example.smartpantry.Screen.FoodLog.FoodLogScreen
 import com.example.smartpantry.Screen.FoodLog.FoodLogViewModel
+import com.example.smartpantry.Screen.FoodLog.WasteLogScreen
 import com.example.smartpantry.Screen.IngredientUI.CreateIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditInventoryScreen
@@ -74,7 +74,6 @@ import com.example.smartpantry.Screen.ShoppingListScreen
 import com.example.smartpantry.Screen.SplashScreen
 import com.example.smartpantry.storage.remote.supabase
 import com.example.smartpantry.ui.home.UserDashboardScreen
-import com.example.smartpantry.ui.home.WasteLogScreen
 import com.example.smartpantry.viewmodel.AdminViewModel
 import com.example.smartpantry.viewmodel.AuthViewModel
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
@@ -143,7 +142,7 @@ fun AppNavHost(
     val currentRoute = backStackEntry?.destination?.route
 
     var communityRoot by rememberSaveable { mutableStateOf(true) }
-    val bottomNavRoutes = listOf("home", "pantry", "recipes", "records?week={week}", "profile")
+    val bottomNavRoutes = listOf("home", "pantry", "recipes", "records?week={week}","records", "profile")
 
     val sessionStatus by supabase.auth.sessionStatus.collectAsState()
 
@@ -393,13 +392,23 @@ fun AppNavHost(
                 )
             }
 
-            composable("records?week={week}",arguments=listOf(navArgument("week"){type=NavType.BoolType;defaultValue=false})) { entry ->
-                WasteLogScreen(onBack=goHome,initialWeek=entry.arguments?.getBoolean("week")==true)
+            composable(
+                route = "records?week={week}",
+                arguments = listOf(navArgument("week") { type = NavType.BoolType; defaultValue = false })
+            ) { entry ->
+                WasteLogScreen(
+                    vm = foodLogVm,
+                    onBack = { navController.popBackStack() },
+                    onAnalysis = { navController.navigate("foodAnalysis") },
+                    onAdd = { foodLogVm.editing = null; navController.navigate("foodLogForm") },
+                    onEdit = { foodLogVm.editing = it; navController.navigate("foodLogForm") }
+                )
             }
 
             composable("records") {
-                FoodLogScreen(
+                WasteLogScreen(
                     vm = foodLogVm,
+                    onBack = { navController.popBackStack() },
                     onAnalysis = { navController.navigate("foodAnalysis") },
                     onAdd = { foodLogVm.editing = null; navController.navigate("foodLogForm") },
                     onEdit = { foodLogVm.editing = it; navController.navigate("foodLogForm") }
