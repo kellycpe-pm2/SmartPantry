@@ -168,14 +168,14 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     // CREATE (Staging + Save All)
     // ==========================================
     fun stageItem(
-        ingredientId: Long,
+        ingredientId: Long?,
         qty: Double,
         unit: String,
         location: String,
         expiredDate: Long,
         userId: String? = null
     ): String? {
-        if (ingredientId <= 0L) return "Please select an ingredient."
+        ingredientId?.let { if (it <= 0L) return "Please select an ingredient." }
         if (!qty.isFinite() || qty <= 0.0) return "Quantity must be greater than 0."
         if (unit.isBlank()) return "Unit is required."
         if (location.isBlank()) return "Storage location is required."

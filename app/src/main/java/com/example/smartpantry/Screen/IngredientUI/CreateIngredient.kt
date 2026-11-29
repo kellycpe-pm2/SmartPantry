@@ -24,14 +24,36 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Ai.IngredientAiAssistantDialog
 import com.example.smartpantry.community.RecipePhoto
+import com.example.smartpantry.community.quantityText
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.viewmodel.IngredientViewModel
 
+private fun convertCreateIngredientQuantity(
+    currentText: String,
+    fromUnit: String,
+    toUnit: String
+): String {
+    val cleanFrom = fromUnit.trim()
+    val cleanTo = toUnit.trim()
+    if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom.equals(cleanTo, ignoreCase = true)) {
+        return currentText
+    }
+    val value = currentText.trim().toDoubleOrNull() ?: return currentText
+    if (!value.isFinite() || value <= 0.0) return currentText
+
+    val converted = when {
+        cleanFrom.equals("g", ignoreCase = true) && cleanTo.equals("kg", ignoreCase = true) -> value / 1000.0
+        cleanFrom.equals("kg", ignoreCase = true) && cleanTo.equals("g", ignoreCase = true) -> value * 1000.0
+        cleanFrom.equals("mL", ignoreCase = true) && cleanTo.equals("L", ignoreCase = true) -> value / 1000.0
+        cleanFrom.equals("L", ignoreCase = true) && cleanTo.equals("mL", ignoreCase = true) -> value * 1000.0
+        else -> value
+    }
+    return quantityText(converted)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,34 +76,67 @@ fun CreateIngredientScreen(
         "Condiments",
         "Other"
     )
-    val storageOptions = listOf("Fridge", "Freezer", "Pantry")
 
-    var pickedUri by remember { mutableStateOf<Uri?>(null) }
-    var defaultStorage by rememberSaveable { mutableStateOf("Fridge") }
+    // No default values: saved across back navigation via rememberSaveable
+    var name by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf("") }
+    var quantity by rememberSaveable { mutableStateOf("") }
+    var unit by rememberSaveable { mutableStateOf("") }
+    var minExpiry by rememberSaveable { mutableStateOf("") }
+    var maxExpiry by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var imageUriText by rememberSaveable { mutableStateOf("") }
     var isPrivate by rememberSaveable { mutableStateOf(true) }
 
-    // Auto-suggest storage zone when Category changes (can still be overridden by user)
-    fun handleCategorySelected(selectedCategory: String) {
-        vm.onCategoryChange(selectedCategory)
-        defaultStorage = when (selectedCategory.lowercase()) {
-            "meat & poultry", "meat", "seafood" -> "Freezer"
-            "vegetables", "vegetable", "fruits", "fruit", "dairy & eggs", "dairy" -> "Fridge"
-            else -> "Pantry"
-        }
+    var nameError by remember { mutableStateOf<String?>(null) }
+    var categoryError by remember { mutableStateOf<String?>(null) }
+    var quantityError by remember { mutableStateOf<String?>(null) }
+    var unitError by remember { mutableStateOf<String?>(null) }
+    var minExpiryError by remember { mutableStateOf<String?>(null) }
+    var maxExpiryError by remember { mutableStateOf<String?>(null) }
+
+    fun resetAllFields() {
+        name = ""
+        category = ""
+        quantity = ""
+        unit = ""
+        minExpiry = ""
+        maxExpiry = ""
+        description = ""
+        imageUriText = ""
+        isPrivate = true
+        nameError = null
+        categoryError = null
+        quantityError = null
+        unitError = null
+        minExpiryError = null
+        maxExpiryError = null
+        vm.clearError()
+        vm.onNameChange("")
+        vm.onCategoryChange("")
+        vm.onQuantityChange("")
+        vm.onUnitChange("")
+        vm.onMinExpiryChange("")
+        vm.onMaxExpiryChange("")
+        vm.onDescriptionChange("")
+        vm.onImagePicked("")
     }
 
-    val openCamera = rememberCameraCapture { uri ->
-        pickedUri = uri
-        vm.onImagePicked(uri.toString())
+    val openCamera = rememberCameraCapture { uri: Uri ->
+        val uriStr = uri.toString()
+        imageUriText = uriStr
+        vm.onImagePicked(uriStr)
     }
-    val openGallery = rememberGalleryPicker { uri ->
-        pickedUri = uri
-        vm.onImagePicked(uri.toString())
+    val openGallery = rememberGalleryPicker { uri: Uri ->
+        val uriStr = uri.toString()
+        imageUriText = uriStr
+        vm.onImagePicked(uriStr)
     }
 
     LaunchedEffect(state.saved) {
         if (state.saved) {
             vm.consumeSaved()
+            resetAllFields()
             onBackClick()
         }
     }
@@ -92,24 +147,88 @@ fun CreateIngredientScreen(
             onDismiss = vm::closeAiAssistant,
             onSelectTab = vm::setAiTab,
             onGenerate = vm::requestAiSuggestions,
-            onApply = vm::applyAiSuggestion,
+            onApply = {
+                vm.applyAiSuggestion()
+                val updated = vm.uiState.value
+                if (updated.ingredientName.isNotBlank()) name = updated.ingredientName
+                if (updated.category.isNotBlank()) category = updated.category
+                if (updated.quantityText.isNotBlank()) quantity = updated.quantityText
+                if (updated.unit.isNotBlank()) unit = updated.unit
+                if (updated.minExpiryDays.isNotBlank()) minExpiry = updated.minExpiryDays
+                if (updated.maxExpiryDays.isNotBlank()) maxExpiry = updated.maxExpiryDays
+                if (updated.description.isNotBlank()) description = updated.description
+                nameError = null
+                categoryError = null
+                quantityError = null
+                unitError = null
+                minExpiryError = null
+                maxExpiryError = null
+            },
             onChatInputChange = vm::onAiChatInputChange,
             onSendChat = vm::sendAiChatMessage
         )
     }
 
-    state.error?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { vm.clearError() },
-            icon = { Icon(Icons.Default.Info, null, tint = palette.dangerFg) },
-            title = { Text("Couldn't save", fontWeight = FontWeight.Bold) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { vm.clearError() }) {
-                    Text("OK", color = cs.primary, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
+    fun validateAndSubmit() {
+        val cleanName = name.trim()
+        nameError = when {
+            cleanName.isBlank() -> "Required"
+            cleanName.length < 2 -> "At least 2 chars"
+            cleanName.length > 100 -> "Max 100 chars"
+            else -> null
+        }
+
+        categoryError = if (category.isBlank()) "Required" else null
+
+        val parsedQty = quantity.trim().toDoubleOrNull()
+        quantityError = when {
+            quantity.isBlank() -> "Required"
+            parsedQty == null || parsedQty.isNaN() || !parsedQty.isFinite() -> "Invalid number"
+            parsedQty <= 0.0 -> "Must be > 0"
+            parsedQty > 100000.0 -> "Max 100,000"
+            else -> null
+        }
+
+        unitError = if (unit.isBlank()) "Required" else null
+
+        val minD = minExpiry.trim().toIntOrNull()
+        val maxD = maxExpiry.trim().toIntOrNull()
+
+        // Non-null required validation for both min and max shelf life
+        minExpiryError = when {
+            minExpiry.isBlank() -> "Min days required"
+            minD == null || minD < 1 -> "Must be >= 1 day"
+            minD > 3650 -> "Max 3,650 days"
+            else -> null
+        }
+
+        maxExpiryError = when {
+            maxExpiry.isBlank() -> "Max days required"
+            maxD == null || maxD < 1 -> "Must be >= 1 day"
+            maxD > 3650 -> "Max 3,650 days"
+            minD != null && maxD < minD -> "Must be >= min ($minD)"
+            else -> null
+        }
+
+        val isValid = nameError == null &&
+                categoryError == null &&
+                quantityError == null &&
+                unitError == null &&
+                minExpiryError == null &&
+                maxExpiryError == null
+
+        if (!isValid) return
+
+        vm.onNameChange(cleanName)
+        vm.onCategoryChange(category.trim())
+        vm.onQuantityChange(quantity.trim())
+        vm.onUnitChange(unit.trim())
+        vm.onMinExpiryChange(minExpiry.trim())
+        vm.onMaxExpiryChange(maxExpiry.trim())
+        vm.onDescriptionChange(description.trim())
+        if (imageUriText.isNotBlank()) vm.onImagePicked(imageUriText)
+        vm.setPublishOnCreate(!isPrivate)
+        vm.create()
     }
 
     Column(
@@ -117,18 +236,18 @@ fun CreateIngredientScreen(
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // 1. Top Header Bar matching screenshot
+        // 1. Top Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
                 shape = CircleShape,
-                color = cs.surfaceVariant.copy(alpha = 0.7f),
+                color = cs.surfaceVariant,
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
@@ -146,412 +265,428 @@ fun CreateIngredientScreen(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Create new ingredient",
+                    text = "Create ingredient",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     color = cs.onSurface
                 )
                 Text(
-                    text = "Adds to catalogue only",
+                    text = "Catalogue item",
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant
                 )
             }
 
-            // Solid Teal Pill "AI Assist" Button
+            TextButton(
+                onClick = ::resetAllFields,
+                enabled = !state.isSaving
+            ) {
+                Text("Clear", fontWeight = FontWeight.SemiBold)
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    vm.onNameChange(name)
+                    vm.onCategoryChange(category)
+                    vm.onQuantityChange(quantity)
+                    vm.onUnitChange(unit)
+                    vm.onMinExpiryChange(minExpiry)
+                    vm.onMaxExpiryChange(maxExpiry)
+                    vm.onDescriptionChange(description)
+                    vm.openAiAssistant()
+                },
+                enabled = !state.isSaving,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("AI", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        state.error?.let { msg ->
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = cs.primary,
+                shape = RoundedCornerShape(12.dp),
+                color = palette.dangerBg,
+                border = BorderStroke(1.dp, palette.dangerFg.copy(alpha = 0.4f)),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !state.isSaving, onClick = vm::openAiAssistant)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = cs.onPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Icon(Icons.Default.ErrorOutline, null, tint = palette.dangerFg, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "AI Assist",
-                        color = cs.onPrimary,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        text = msg,
+                        color = palette.dangerFg,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
                     )
+                    IconButton(onClick = { vm.clearError() }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.Close, "Dismiss", tint = palette.dangerFg, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
         }
 
-        // 2. Scrollable Main Form Card
+        // 2. Scrollable Balanced Form Card
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = cs.surface,
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.8f)),
+                border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Section A: Ingredient Photo (optional)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Ingredient Photo (optional)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = cs.onSurface
-                        )
-
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = cs.surfaceVariant.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
-                            modifier = Modifier.fillMaxWidth()
+                    // Photo row
+                    val previewUrl = imageUriText.ifBlank { state.imagePath.orEmpty() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cs.surfaceVariant)
+                                .border(1.dp, cs.outlineVariant, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
+                            if (previewUrl.isNotBlank()) {
+                                RecipePhoto(
+                                    url = previewUrl,
+                                    modifier = Modifier.fillMaxSize(),
+                                    recipeFallback = false
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "No photo",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Photo (optional)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface
+                            )
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                val displayImage = pickedUri?.toString() ?: state.imagePath.orEmpty()
-                                Box(
-                                    modifier = Modifier
-                                        .size(66.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(cs.surface)
-                                        .border(1.dp, cs.outlineVariant, RoundedCornerShape(14.dp)),
-                                    contentAlignment = Alignment.Center
+                                OutlinedButton(
+                                    onClick = { openGallery() },
+                                    enabled = !state.isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    if (displayImage.isNotBlank()) {
-                                        RecipePhoto(
-                                            url = displayImage,
-                                            modifier = Modifier.fillMaxSize(),
-                                            recipeFallback = false
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Image,
-                                            contentDescription = "No image selected",
-                                            tint = cs.onSurfaceVariant.copy(alpha = 0.6f),
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
+                                    Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Gallery", style = MaterialTheme.typography.labelMedium)
                                 }
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                OutlinedButton(
+                                    onClick = { openCamera() },
+                                    enabled = !state.isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        // Solid Dark Teal Gallery Button
-                                        Surface(
-                                            shape = RoundedCornerShape(11.dp),
-                                            color = cs.primary,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(11.dp))
-                                                .clickable(enabled = !state.isSaving) { openGallery() }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PhotoLibrary,
-                                                    contentDescription = null,
-                                                    tint = cs.onPrimary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "Gallery",
-                                                    color = cs.onPrimary,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-
-                                        // Outlined White Camera Button
-                                        Surface(
-                                            shape = RoundedCornerShape(11.dp),
-                                            color = cs.surface,
-                                            border = BorderStroke(1.dp, cs.outlineVariant),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(11.dp))
-                                                .clickable(enabled = !state.isSaving) { openCamera() }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PhotoCamera,
-                                                    contentDescription = null,
-                                                    tint = cs.onSurface,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "Camera",
-                                                    color = cs.onSurface,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Text(
-                                        text = "Supports JPG/PNG from gallery or camera",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                        fontSize = 11.sp
-                                    )
+                                    Icon(Icons.Default.PhotoCamera, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Camera", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                     }
 
-                    // Section B: Ingredient Name *
-                    LabeledTextField(
+                    // Name field (full width)
+                    CreateBalancedField(
                         label = "Ingredient Name *",
-                        value = state.ingredientName,
-                        onValueChange = { vm.onNameChange(it.take(100)) },
-                        placeholder = "e.g. Kangkung (Water Spinach)"
+                        value = name,
+                        onValueChange = {
+                            name = it.take(100)
+                            nameError = null
+                            vm.onNameChange(name)
+                        },
+                        placeholder = "Enter ingredient name",
+                        errorText = nameError
                     )
 
-                    // Section C: Category & Default Storage (2 Columns)
+                    // Row 1: Category & Unit (equal 50/50 split)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            LabeledDropdownField(
-                                label = "Category",
-                                value = state.category.ifBlank { "Vegetables" },
+                            CreateBalancedDropdown(
+                                label = "Category *",
+                                value = category,
+                                placeholder = "Select category",
                                 options = categoryOptions,
-                                onSelected = ::handleCategorySelected
+                                errorText = categoryError,
+                                onSelected = { selected ->
+                                    category = selected
+                                    categoryError = null
+                                    vm.onCategoryChange(selected)
+                                }
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            LabeledDropdownField(
-                                label = "Default Storage",
-                                value = defaultStorage,
-                                options = storageOptions,
-                                onSelected = { defaultStorage = it }
-                            )
-                        }
-                    }
-
-                    // Section D: Default Quantity * & Default Unit * (2 Columns)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            LabeledTextField(
-                                label = "Default Quantity *",
-                                value = state.quantityText,
-                                onValueChange = { vm.onQuantityChange(it.take(12)) },
-                                placeholder = "1",
-                                keyboardType = KeyboardType.Decimal
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            LabeledDropdownField(
-                                label = "Default Unit *",
-                                value = state.unit.ifBlank { "pcs" },
+                            CreateBalancedDropdown(
+                                label = "Unit *",
+                                value = unit,
+                                placeholder = "Select unit",
                                 options = unitOptions,
-                                onSelected = vm::onUnitChange
+                                errorText = unitError,
+                                onSelected = { newUnit ->
+                                    quantity = convertCreateIngredientQuantity(quantity, unit, newUnit)
+                                    unit = newUnit
+                                    unitError = null
+                                    quantityError = null
+                                    vm.onUnitChange(newUnit)
+                                    vm.onQuantityChange(quantity)
+                                }
                             )
                         }
                     }
 
-                    // Section E: Min Shelf Life (days) & Max Shelf Life (days) (2 Columns)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            LabeledTextField(
-                                label = "Min Shelf Life (days)",
-                                value = state.minExpiryDays,
-                                onValueChange = { vm.onMinExpiryChange(it.filter(Char::isDigit).take(4)) },
-                                placeholder = "5",
-                                keyboardType = KeyboardType.Number
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            LabeledTextField(
-                                label = "Max Shelf Life (days)",
-                                value = state.maxExpiryDays,
-                                onValueChange = { vm.onMaxExpiryChange(it.filter(Char::isDigit).take(4)) },
-                                placeholder = "10",
-                                keyboardType = KeyboardType.Number
-                            )
-                        }
-                    }
-
-                    // Section F: Storage Advice
-                    LabeledTextField(
-                        label = "Storage Advice",
-                        value = state.description,
-                        onValueChange = { vm.onDescriptionChange(it.take(500)) },
-                        placeholder = "e.g. Wrap in damp paper towel inside crisper drawer",
-                        singleLine = false,
-                        minLines = 3
+                    // Row 2: Quantity (full width or paired with unit conversion)
+                    CreateBalancedField(
+                        label = "Quantity *",
+                        value = quantity,
+                        onValueChange = {
+                            quantity = it.take(12)
+                            quantityError = null
+                            vm.onQuantityChange(quantity)
+                        },
+                        placeholder = "Enter quantity",
+                        keyboardType = KeyboardType.Decimal,
+                        errorText = quantityError
                     )
 
-                    // Section G: Private Personal Ingredient Toggle Card
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = cs.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
-                        modifier = Modifier.fillMaxWidth()
+                    // Row 3: Min Shelf Life & Max Shelf Life (equal 50/50 split, both non-null required)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isPrivate) "Private Personal Ingredient" else "Published Community Ingredient",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = cs.onSurface
-                                )
-                                Text(
-                                    text = if (isPrivate) {
-                                        "Only visible in your own account"
-                                    } else {
-                                        "Shared with all SmartPantry members"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = isPrivate,
-                                onCheckedChange = { isPrivate = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = cs.primary,
-                                    uncheckedThumbColor = Color.White,
-                                    uncheckedTrackColor = cs.outlineVariant
-                                )
+                        Box(modifier = Modifier.weight(1f)) {
+                            CreateBalancedField(
+                                label = "Min Shelf Life (days) *",
+                                value = minExpiry,
+                                onValueChange = {
+                                    minExpiry = it.filter(Char::isDigit).take(4)
+                                    minExpiryError = null
+                                    maxExpiryError = null
+                                    vm.onMinExpiryChange(minExpiry)
+                                },
+                                placeholder = "Min days",
+                                keyboardType = KeyboardType.Number,
+                                errorText = minExpiryError
                             )
                         }
+                        Box(modifier = Modifier.weight(1f)) {
+                            CreateBalancedField(
+                                label = "Max Shelf Life (days) *",
+                                value = maxExpiry,
+                                onValueChange = {
+                                    maxExpiry = it.filter(Char::isDigit).take(4)
+                                    minExpiryError = null
+                                    maxExpiryError = null
+                                    vm.onMaxExpiryChange(maxExpiry)
+                                },
+                                placeholder = "Max days",
+                                keyboardType = KeyboardType.Number,
+                                errorText = maxExpiryError
+                            )
+                        }
+                    }
+
+                    // Storage Advice
+                    CreateBalancedField(
+                        label = "Storage Advice",
+                        value = description,
+                        onValueChange = {
+                            description = it.take(500)
+                            vm.onDescriptionChange(description)
+                        },
+                        placeholder = "Optional storage notes",
+                        singleLine = false,
+                        minLines = 2
+                    )
+
+                    // Privacy toggle row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cs.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isPrivate) "Private Ingredient" else "Published Ingredient",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface
+                            )
+                            Text(
+                                text = if (isPrivate) "Only visible to you" else "Visible to community",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = isPrivate,
+                            onCheckedChange = { isPrivate = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = cs.primary,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = cs.outlineVariant
+                            )
+                        )
                     }
                 }
             }
 
-            // Primary Save CTA Button
-            SpPrimaryGradientButton(
-                text = "Save Ingredient",
-                icon = Icons.Default.Check,
-                isLoading = state.isSaving,
-                enabled = state.canSubmit,
-                onClick = {
-                    // isPrivate == true means isPublish = false
-                    vm.setPublishOnCreate(!isPrivate)
-                    vm.create()
+            Button(
+                onClick = ::validateAndSubmit,
+                enabled = !state.isSaving,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                if (state.isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save Ingredient", fontWeight = FontWeight.Bold)
                 }
-            )
+            }
 
             Spacer(Modifier.height(16.dp))
         }
     }
 }
 
-/**
- * Top-labeled rounded text field matching the clean SmartPantry form design.
- */
 @Composable
-private fun LabeledTextField(
+private fun CreateBalancedField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String = "",
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
-    minLines: Int = 1
+    minLines: Int = 1,
+    errorText: String? = null
 ) {
     val cs = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.ExtraBold,
-            color = cs.onSurface
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurface,
+            maxLines = 1
         )
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = singleLine,
             minLines = minLines,
-            maxLines = if (singleLine) 1 else 5,
+            maxLines = if (singleLine) 1 else 4,
+            isError = errorText != null,
             placeholder = {
                 if (placeholder.isNotBlank()) {
                     Text(
                         text = placeholder,
                         style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.65f)
+                        color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1
                     )
                 }
             },
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = cs.surface,
                 unfocusedContainerColor = cs.surface,
                 focusedBorderColor = cs.primary,
-                unfocusedBorderColor = cs.outlineVariant
+                unfocusedBorderColor = cs.outlineVariant,
+                errorBorderColor = cs.error
             ),
             modifier = Modifier.fillMaxWidth()
         )
+        if (errorText != null) {
+            Text(
+                text = errorText,
+                color = cs.error,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
     }
 }
 
-/**
- * Top-labeled rounded dropdown field matching the Category / Default Storage / Unit pickers.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LabeledDropdownField(
+private fun CreateBalancedDropdown(
     label: String,
     value: String,
+    placeholder: String,
     options: List<String>,
-    onSelected: (String) -> Unit,
-    modifier: Modifier = Modifier
+    errorText: String? = null,
+    onSelected: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.ExtraBold,
-            color = cs.onSurface
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurface,
+            maxLines = 1
         )
-
         ExposedDropdownMenuBox(
             expanded = expanded,
             onExpandedChange = { expanded = !expanded },
@@ -562,68 +697,50 @@ fun LabeledDropdownField(
                 onValueChange = {},
                 readOnly = true,
                 singleLine = true,
-                trailingIcon = {
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = cs.onSurface
+                isError = errorText != null,
+                placeholder = {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1
                     )
                 },
-                shape = RoundedCornerShape(14.dp),
-                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = cs.surface,
                     unfocusedContainerColor = cs.surface,
                     focusedBorderColor = cs.primary,
-                    unfocusedBorderColor = cs.outlineVariant
+                    unfocusedBorderColor = cs.outlineVariant,
+                    errorBorderColor = cs.error
                 ),
                 modifier = Modifier
-                    .menuAnchor(androidx.compose.material3.ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                     .fillMaxWidth()
             )
-
             ExposedDropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false },
-                containerColor = cs.surface
+                onDismissRequest = { expanded = false }
             ) {
                 options.forEach { option ->
                     DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = option,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (option == value) FontWeight.Bold else FontWeight.Normal,
-                                color = if (option == value) cs.primary else cs.onSurface
-                            )
-                        },
+                        text = { Text(option) },
                         onClick = {
                             onSelected(option)
                             expanded = false
-                        },
-                        contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding
+                        }
                     )
                 }
             }
         }
+        if (errorText != null) {
+            Text(
+                text = errorText,
+                color = cs.error,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
     }
-}
-
-/**
- * Backwards-compatible alias for screens referencing CompactDropdownField.
- */
-@Composable
-fun CompactDropdownField(
-    label: String,
-    value: String,
-    options: List<String>,
-    onSelected: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LabeledDropdownField(
-        label = label,
-        value = value,
-        options = options,
-        onSelected = onSelected,
-        modifier = modifier
-    )
 }

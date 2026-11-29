@@ -32,7 +32,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.smartpantry.Screen.IngredientUI.CompactDropdownField
 import com.example.smartpantry.Screen.IngredientUI.SpPillBadge
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
@@ -52,7 +51,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -80,6 +78,8 @@ fun AddInventoryFlowScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var visFilter by remember { mutableStateOf("All") }
+    var successMessage by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     // Sheet & Dialog States
     var configuringIngredient by remember { mutableStateOf<Ingredient?>(null) }
@@ -88,14 +88,33 @@ fun AddInventoryFlowScreen(
     var editingIngredient by remember { mutableStateOf<Ingredient?>(null) }
     var deleteConfirmIngredient by remember { mutableStateOf<Ingredient?>(null) }
     var publishConfirmTarget by remember { mutableStateOf<Pair<Ingredient, Boolean>?>(null) }
-    var showCreateSheet by remember { mutableStateOf(false) }
-    var showCreateAgainPrompt by remember { mutableStateOf(false) }
-    var newlyCreatedIngredient by remember { mutableStateOf<Ingredient?>(null) }
 
     val currentUserId: String = remember { supabase.auth.currentUserOrNull()?.id ?: "" }
 
-    val filteredIngredients = remember(allIngredients, searchQuery, visFilter) {
+    val goToCreateIngredient: () -> Unit = {
+        onCreateFullIngredientClick?.invoke()
+    }
+
+    // Clear state when leaving the screen
+    DisposableEffect(Unit) {
+        onDispose {
+            searchQuery = ""
+            visFilter = "All"
+            successMessage = null
+            pendingDeleteIds = emptySet()
+            configuringIngredient = null
+            actionMenuIngredient = null
+            detailSheetIngredient = null
+            editingIngredient = null
+            deleteConfirmIngredient = null
+            publishConfirmTarget = null
+            stagedItems.toList().forEach { vm.removeStagedItem(it) }
+        }
+    }
+
+    val filteredIngredients = remember(allIngredients, searchQuery, visFilter, pendingDeleteIds) {
         allIngredients.filter { ing ->
+            val notPendingDelete = ing.ingredientId !in pendingDeleteIds
             val matchS = searchQuery.isBlank() ||
                     ing.ingredientName.contains(searchQuery, ignoreCase = true) ||
                     (ing.category ?: "").contains(searchQuery, ignoreCase = true)
@@ -104,7 +123,7 @@ fun AddInventoryFlowScreen(
                 "Private" -> ing.isPublish != true
                 else -> true
             }
-            matchS && matchVis
+            notPendingDelete && matchS && matchVis
         }
     }
 
@@ -122,13 +141,13 @@ fun AddInventoryFlowScreen(
                 vm.refreshInventory(force = true)
                 ingredientVm.refreshIngredients(force = true)
                 delay(400)
+                successMessage = "Catalogue refreshed."
             } finally {
                 isRefreshing = false
             }
         }
     }
 
-    // Helper: Execute ingredient update (uses optional callback or IngredientViewModel)
     val performUpdateIngredient: (Ingredient, String) -> Unit = { updated, message ->
         coroutineScope.launch {
             try {
@@ -142,6 +161,7 @@ fun AddInventoryFlowScreen(
                 delay(250)
                 vm.refreshData()
                 ingredientVm.refreshIngredients(force = true)
+                successMessage = message
                 snackbarHostState.showSnackbar(message)
             } catch (e: Exception) {
                 snackbarHostState.showSnackbar("Failed to update: ${e.localizedMessage ?: "Unknown error"}")
@@ -149,7 +169,6 @@ fun AddInventoryFlowScreen(
         }
     }
 
-    // Helper: Execute publish / unpublish toggle
     val performTogglePublish: (Ingredient, Boolean) -> Unit = { target, makePublic ->
         coroutineScope.launch {
             try {
@@ -166,35 +185,61 @@ fun AddInventoryFlowScreen(
                 delay(250)
                 vm.refreshData()
                 ingredientVm.refreshIngredients(force = true)
-                snackbarHostState.showSnackbar(
-                    if (makePublic) "\"${target.ingredientName}\" is now published to community."
-                    else "\"${target.ingredientName}\" is now private."
-                )
+                val msg = if (makePublic) "\"${target.ingredientName}\" is now published to community."
+                else "\"${target.ingredientName}\" is now private."
+                successMessage = msg
+                snackbarHostState.showSnackbar(msg)
             } catch (e: Exception) {
                 snackbarHostState.showSnackbar("Failed to change visibility: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
     }
 
-    // Helper: Execute ingredient deletion
     val performDeleteIngredient: (Ingredient) -> Unit = { target ->
         val id = target.ingredientId
         if (id != null) {
             coroutineScope.launch {
-                try {
-                    if (onDeleteIngredient != null) {
-                        onDeleteIngredient(id)
-                    } else {
-                        ingredientVm.deleteIngredient(id)
+                val removedStaged = stagedItems.filter { it.ingredientId == id }
+                removedStaged.forEach { vm.removeStagedItem(it) }
+                pendingDeleteIds = pendingDeleteIds + id
+
+                snackbarHostState.currentSnackbarData?.dismiss()
+                val result = snackbarHostState.showSnackbar(
+                    message = "Deleted \"${target.ingredientName}\"",
+                    actionLabel = "Undo",
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long
+                )
+
+                if (result == SnackbarResult.ActionPerformed) {
+                    pendingDeleteIds = pendingDeleteIds - id
+                    removedStaged.forEach { staged ->
+                        vm.stageItem(
+                            ingredientId = staged.ingredientId,
+                            qty = staged.quantity ?: 1.0,
+                            unit = staged.quantityUnit.orEmpty().ifBlank { "pcs" },
+                            location = staged.locationStorage.orEmpty().ifBlank { "Pantry" },
+                            expiredDate = staged.expiredDate,
+                            userId = currentUserId
+                        )
                     }
-                    // Also unstage any staged batches referencing this deleted ingredient
-                    stagedItems.filter { it.ingredientId == id }.forEach { vm.removeStagedItem(it) }
-                    delay(250)
-                    vm.refreshData()
-                    ingredientVm.refreshIngredients(force = true)
-                    snackbarHostState.showSnackbar("Deleted \"${target.ingredientName}\" from catalogue.")
-                } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("Failed to delete: ${e.localizedMessage ?: "Unknown error"}")
+                    successMessage = "Restored \"${target.ingredientName}\"."
+                } else {
+                    try {
+                        if (onDeleteIngredient != null) {
+                            onDeleteIngredient(id)
+                        } else {
+                            ingredientVm.deleteIngredient(id)
+                        }
+                        delay(250)
+                        vm.refreshData()
+                        ingredientVm.refreshIngredients(force = true)
+                        successMessage = "Permanently deleted \"${target.ingredientName}\"."
+                    } catch (e: Exception) {
+                        snackbarHostState.showSnackbar("Failed to delete: ${e.localizedMessage ?: "Unknown error"}")
+                    } finally {
+                        pendingDeleteIds = pendingDeleteIds - id
+                    }
                 }
             }
         }
@@ -241,7 +286,11 @@ fun AddInventoryFlowScreen(
                             text = "Save ${stagedItems.size} ${if (stagedItems.size == 1) "item" else "items"} to pantry",
                             icon = Icons.Default.Check,
                             onClick = {
+                                val count = stagedItems.size
                                 vm.saveAllToInventory()
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Saved $count ${if (count == 1) "item" else "items"} to pantry!")
+                                }
                                 onBackClick()
                             }
                         )
@@ -264,6 +313,48 @@ fun AddInventoryFlowScreen(
                 )
             }
 
+            successMessage?.let { msg ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.successBg,
+                    border = BorderStroke(1.dp, palette.successFg.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = palette.successFg,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = msg,
+                            color = palette.successFg,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { successMessage = null },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss success message",
+                                tint = palette.successFg,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             PullToRefreshBox(
                 isRefreshing = isRefreshing || isLoading,
                 onRefresh = onRefresh,
@@ -276,7 +367,6 @@ fun AddInventoryFlowScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Subtitle helper text
                     item(span = { GridItemSpan(2) }) {
                         Text(
                             text = "Tap to add batch · Long-press any ingredient to view details",
@@ -285,7 +375,6 @@ fun AddInventoryFlowScreen(
                         )
                     }
 
-                    // 1. Search Bar
                     item(span = { GridItemSpan(2) }) {
                         OutlinedTextField(
                             value = searchQuery,
@@ -315,7 +404,6 @@ fun AddInventoryFlowScreen(
                         )
                     }
 
-                    // 2. Filter Pills + Quick "+ New" Button
                     item(span = { GridItemSpan(2) }) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -342,37 +430,32 @@ fun AddInventoryFlowScreen(
                                 }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = cs.surfaceVariant,
-                                border = BorderStroke(1.dp, cs.outlineVariant),
-                                modifier = Modifier.clickable {
-                                    if (onCreateFullIngredientClick != null) {
-                                        onCreateFullIngredientClick()
-                                    } else {
-                                        showCreateSheet = true
-                                    }
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            if (onCreateFullIngredientClick != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cs.surfaceVariant,
+                                    border = BorderStroke(1.dp, cs.outlineVariant),
+                                    modifier = Modifier.clickable(onClick = goToCreateIngredient)
                                 ) {
-                                    Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                                    Text(
-                                        text = "New",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = cs.primary
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = "New",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = cs.primary
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // 3. Quick Create Prompt when search has no exact match
-                    if (searchQuery.isNotBlank() && !exactMatchExists) {
+                    if (searchQuery.isNotBlank() && !exactMatchExists && onCreateFullIngredientClick != null) {
                         item(span = { GridItemSpan(2) }) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -381,7 +464,7 @@ fun AddInventoryFlowScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable { showCreateSheet = true }
+                                    .clickable(onClick = goToCreateIngredient)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(14.dp),
@@ -397,7 +480,7 @@ fun AddInventoryFlowScreen(
                                             color = cs.onPrimaryContainer
                                         )
                                         Text(
-                                            text = "Add to your catalogue and stage for pantry",
+                                            text = "Open ingredient creation screen",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = cs.onPrimaryContainer.copy(alpha = 0.8f)
                                         )
@@ -408,7 +491,6 @@ fun AddInventoryFlowScreen(
                         }
                     }
 
-                    // 4. Staged Items Summary Card
                     if (stagedItems.isNotEmpty()) {
                         item(span = { GridItemSpan(2) }) {
                             Surface(
@@ -472,7 +554,28 @@ fun AddInventoryFlowScreen(
                                                     )
                                                 }
                                                 IconButton(
-                                                    onClick = { vm.removeStagedItem(staged) },
+                                                    onClick = {
+                                                        vm.removeStagedItem(staged)
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                                            val result = snackbarHostState.showSnackbar(
+                                                                message = "Removed \"${ing?.ingredientName ?: "item"}\" from batch",
+                                                                actionLabel = "Undo",
+                                                                duration = SnackbarDuration.Short
+                                                            )
+                                                            if (result == SnackbarResult.ActionPerformed) {
+                                                                vm.stageItem(
+                                                                    ingredientId = staged.ingredientId,
+                                                                    qty = staged.quantity ?: 1.0,
+                                                                    unit = staged.quantityUnit.orEmpty().ifBlank { "pcs" },
+                                                                    location = staged.locationStorage.orEmpty().ifBlank { "Pantry" },
+                                                                    expiredDate = staged.expiredDate,
+                                                                    userId = currentUserId
+                                                                )
+                                                                successMessage = "Restored \"${ing?.ingredientName ?: "item"}\" to batch."
+                                                            }
+                                                        }
+                                                    },
                                                     modifier = Modifier.size(32.dp)
                                                 ) {
                                                     Icon(
@@ -490,7 +593,6 @@ fun AddInventoryFlowScreen(
                         }
                     }
 
-                    // 5. 2-Column Ingredient Catalogue Grid
                     if (filteredIngredients.isEmpty()) {
                         item(span = { GridItemSpan(2) }) {
                             Surface(
@@ -516,13 +618,15 @@ fun AddInventoryFlowScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = cs.onSurfaceVariant
                                     )
-                                    Spacer(Modifier.height(4.dp))
-                                    SpPrimaryGradientButton(
-                                        text = "Create Ingredient",
-                                        icon = Icons.Default.Add,
-                                        onClick = { showCreateSheet = true },
-                                        modifier = Modifier.widthIn(max = 210.dp)
-                                    )
+                                    if (onCreateFullIngredientClick != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        SpPrimaryGradientButton(
+                                            text = "Create Ingredient",
+                                            icon = Icons.Default.Add,
+                                            onClick = goToCreateIngredient,
+                                            modifier = Modifier.widthIn(max = 210.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -554,7 +658,6 @@ fun AddInventoryFlowScreen(
                                     )
                             ) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                    // Top Cover Photo + Published/Private Pill + Staged/Own Badges
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -567,7 +670,6 @@ fun AddInventoryFlowScreen(
                                             recipeFallback = false
                                         )
 
-                                        // Top-left Published / Private Badge
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
                                             color = if (isPublic) cs.primary.copy(alpha = 0.92f) else cs.inverseSurface.copy(alpha = 0.88f),
@@ -595,7 +697,6 @@ fun AddInventoryFlowScreen(
                                             }
                                         }
 
-                                        // Top-right Staged Count & Own More Options Button
                                         Row(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
@@ -639,7 +740,6 @@ fun AddInventoryFlowScreen(
                                         }
                                     }
 
-                                    // Bottom Info Section
                                     Column(
                                         modifier = Modifier.padding(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -709,30 +809,25 @@ fun AddInventoryFlowScreen(
                         }
                     }
 
-                    // Bottom "Create New Ingredient" Outlined CTA Button
-                    item(span = { GridItemSpan(2) }) {
-                        OutlinedButton(
-                            onClick = {
-                                if (onCreateFullIngredientClick != null) {
-                                    onCreateFullIngredientClick()
-                                } else {
-                                    showCreateSheet = true
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f))
-                        ) {
-                            Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Create New Ingredient",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = cs.primary
-                            )
+                    if (onCreateFullIngredientClick != null) {
+                        item(span = { GridItemSpan(2) }) {
+                            OutlinedButton(
+                                onClick = goToCreateIngredient,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f))
+                            ) {
+                                Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Create New Ingredient",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = cs.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -741,7 +836,7 @@ fun AddInventoryFlowScreen(
     }
 
     // ========================================================================
-    // MANAGE INGREDIENT ACTION SHEET (OPENED VIA ⋮ OR "MANAGE" CHIP)
+    // MANAGE INGREDIENT ACTION SHEET
     // ========================================================================
     actionMenuIngredient?.let { menuIng ->
         val isPublic = menuIng.isPublish == true
@@ -849,7 +944,7 @@ fun AddInventoryFlowScreen(
     }
 
     // ========================================================================
-    // VIEW MORE DETAILS BOTTOM SHEET (OPENED VIA LONG-PRESS ON ANY CARD)
+    // VIEW MORE DETAILS BOTTOM SHEET
     // ========================================================================
     detailSheetIngredient?.let { detailIng ->
         val detailImg = detailIng.localImagePath?.takeIf { File(it).exists() } ?: detailIng.image.orEmpty()
@@ -906,7 +1001,6 @@ fun AddInventoryFlowScreen(
                     recipeFallback = false
                 )
 
-                // Structured Ingredient Info Card
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = cs.surfaceVariant,
@@ -958,7 +1052,6 @@ fun AddInventoryFlowScreen(
                     }
                 }
 
-                // Storage Notes / Description
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Storage notes & description",
@@ -1062,7 +1155,7 @@ fun AddInventoryFlowScreen(
     }
 
     // ========================================================================
-    // INLINE EDIT / UPDATE INGREDIENT BOTTOM SHEET
+    // INLINE EDIT / UPDATE INGREDIENT BOTTOM SHEET (ERROR AT TOP + UNIT CONV)
     // ========================================================================
     editingIngredient?.let { targetIng ->
         var editName by remember(targetIng) { mutableStateOf(targetIng.ingredientName) }
@@ -1096,6 +1189,29 @@ fun AddInventoryFlowScreen(
                     color = cs.onSurface
                 )
 
+                if (editError.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.dangerBg,
+                        border = BorderStroke(1.dp, palette.dangerFg.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.ErrorOutline, null, tint = palette.dangerFg, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = editError,
+                                color = palette.dangerFg,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = editName,
                     onValueChange = { editName = it.take(100); editError = "" },
@@ -1127,7 +1243,17 @@ fun AddInventoryFlowScreen(
                             label = "Unit",
                             value = editUnit,
                             options = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch"),
-                            onSelected = { editUnit = it }
+                            onSelected = { newUnit ->
+                                editWeight = convertQuantityWithUnitWeight(
+                                    currentText = editWeight,
+                                    fromUnit = editUnit,
+                                    toUnit = newUnit,
+                                    unitQuantity = targetIng.weight,
+                                    unitQuantityUnit = targetIng.unit
+                                )
+                                editUnit = newUnit
+                                editError = ""
+                            }
                         )
                     }
                 }
@@ -1142,7 +1268,6 @@ fun AddInventoryFlowScreen(
                     shape = RoundedCornerShape(14.dp)
                 )
 
-                // Publish / Private Toggle Card
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = cs.surfaceVariant,
@@ -1177,15 +1302,6 @@ fun AddInventoryFlowScreen(
                     }
                 }
 
-                if (editError.isNotBlank()) {
-                    Text(
-                        text = editError,
-                        color = palette.dangerFg,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
                 SpPrimaryGradientButton(
                     text = "Update Ingredient",
                     icon = Icons.Default.Check,
@@ -1210,7 +1326,7 @@ fun AddInventoryFlowScreen(
                                     isPublish = editIsPublish
                                 )
                                 editingIngredient = null
-                                performUpdateIngredient(updated, "Updated \"$cleanName\".")
+                                performUpdateIngredient(updated, "Successfully updated \"$cleanName\".")
                             }
                         }
                     }
@@ -1288,7 +1404,7 @@ fun AddInventoryFlowScreen(
             },
             text = {
                 Text(
-                    text = "This will permanently remove \"${targetIng.ingredientName}\" from your ingredient catalogue. This action cannot be undone."
+                    text = "Remove \"${targetIng.ingredientName}\" from your ingredient catalogue? You can undo right after deleting."
                 )
             },
             confirmButton = {
@@ -1312,7 +1428,7 @@ fun AddInventoryFlowScreen(
     }
 
     // ========================================================================
-    // BOTTOM SHEET 1: CONFIGURE PANTRY BATCH (QUANTITY, UNIT, ZONE, EXPIRY)
+    // BOTTOM SHEET 1: CONFIGURE PANTRY BATCH (ERROR AT TOP + UNIT QTY CONV)
     // ========================================================================
     configuringIngredient?.let { ingredient ->
         val defaultQty = ingredient.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1"
@@ -1362,7 +1478,29 @@ fun AddInventoryFlowScreen(
                     color = cs.onSurface
                 )
 
-                // Shelf-Life Quick Recommendation Card
+                if (fieldError.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.dangerBg,
+                        border = BorderStroke(1.dp, palette.dangerFg.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.ErrorOutline, null, tint = palette.dangerFg, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = fieldError,
+                                color = palette.dangerFg,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
                 val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
                 if (minD != null || maxD != null) {
@@ -1419,7 +1557,6 @@ fun AddInventoryFlowScreen(
                     }
                 }
 
-                // Quantity & Unit Row
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
                     OutlinedTextField(
                         value = qty,
@@ -1435,12 +1572,21 @@ fun AddInventoryFlowScreen(
                             label = "Unit",
                             value = unit,
                             options = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch"),
-                            onSelected = { unit = it }
+                            onSelected = { newUnit ->
+                                qty = convertQuantityWithUnitWeight(
+                                    currentText = qty,
+                                    fromUnit = unit,
+                                    toUnit = newUnit,
+                                    unitQuantity = ingredient.weight,
+                                    unitQuantityUnit = ingredient.unit
+                                )
+                                unit = newUnit
+                                fieldError = ""
+                            }
                         )
                     }
                 }
 
-                // Storage Zone Selector
                 Text(
                     text = "Storage location",
                     fontWeight = FontWeight.Bold,
@@ -1471,7 +1617,6 @@ fun AddInventoryFlowScreen(
                     }
                 }
 
-                // Expiry Days Input + Calendar Picker
                 OutlinedTextField(
                     value = daysText,
                     onValueChange = { input ->
@@ -1523,15 +1668,6 @@ fun AddInventoryFlowScreen(
                     shape = RoundedCornerShape(14.dp)
                 )
 
-                if (fieldError.isNotBlank()) {
-                    Text(
-                        text = fieldError,
-                        color = palette.dangerFg,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
                 SpPrimaryGradientButton(
                     text = "Confirm & add to batch list",
                     icon = Icons.Default.Check,
@@ -1542,148 +1678,25 @@ fun AddInventoryFlowScreen(
                             return@SpPrimaryGradientButton
                         }
                         val targetId = ingredient.ingredientId ?: return@SpPrimaryGradientButton
+                        val cleanUnit = unit.ifBlank { "pcs" }
+                        val cleanLoc = location.ifBlank { "Pantry" }
                         vm.stageItem(
                             ingredientId = targetId,
                             qty = parsedQty,
-                            unit = unit.ifBlank { "pcs" },
-                            location = location.ifBlank { "Pantry" },
+                            unit = cleanUnit,
+                            location = cleanLoc,
                             expiredDate = expiryMillis,
                             userId = currentUserId
                         )
                         configuringIngredient = null
+                        successMessage = "Staged ${quantityText(parsedQty)} $cleanUnit of \"${ingredient.ingredientName}\" ($cleanLoc)."
                     }
                 )
             }
         }
-    }
-
-    // ========================================================================
-    // BOTTOM SHEET 2: QUICK CREATE INGREDIENT IN CATALOGUE
-    // ========================================================================
-    if (showCreateSheet) {
-        var newName by remember { mutableStateOf(searchQuery.trim()) }
-        var newCategory by remember { mutableStateOf("Vegetable") }
-        var newWeight by remember { mutableStateOf("1") }
-        var newUnit by remember { mutableStateOf("pcs") }
-        var createError by remember { mutableStateOf("") }
-
-        ModalBottomSheet(
-            onDismissRequest = { showCreateSheet = false },
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = cs.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Create new ingredient",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = cs.onSurface
-                )
-
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it.take(100); createError = "" },
-                    label = { Text("Ingredient name *") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                )
-
-                CompactDropdownField(
-                    label = "Category",
-                    value = newCategory,
-                    options = listOf("Vegetable", "Fruit", "Meat", "Dairy", "Grain", "Spice", "Other"),
-                    onSelected = { newCategory = it }
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                    OutlinedTextField(
-                        value = newWeight,
-                        onValueChange = { newWeight = it.take(12); createError = "" },
-                        label = { Text("Default qty *") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    Box(Modifier.weight(1f)) {
-                        CompactDropdownField(
-                            label = "Unit",
-                            value = newUnit,
-                            options = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch"),
-                            onSelected = { newUnit = it }
-                        )
-                    }
-                }
-
-                if (createError.isNotBlank()) {
-                    Text(
-                        text = createError,
-                        color = palette.dangerFg,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                SpPrimaryGradientButton(
-                    text = "Create ingredient",
-                    icon = Icons.Default.Add,
-                    onClick = {
-                        val cleanName = newName.trim()
-                        val parsedW = newWeight.toDoubleOrNull()
-                        when {
-                            cleanName.length < 2 -> createError = "Ingredient name must be at least 2 characters."
-                            allIngredients.any { it.ingredientName.equals(cleanName, ignoreCase = true) } ->
-                                createError = "\"$cleanName\" already exists in the catalogue."
-                            parsedW == null || parsedW <= 0.0 ->
-                                createError = "Default quantity must be greater than 0."
-                            else -> {
-                                vm.createNewIngredient(cleanName, newCategory, parsedW, newUnit) { created ->
-                                    newlyCreatedIngredient = created
-                                    showCreateSheet = false
-                                    showCreateAgainPrompt = true
-                                    searchQuery = ""
-                                }
-                            }
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    if (showCreateAgainPrompt) {
-        AlertDialog(
-            onDismissRequest = { showCreateAgainPrompt = false },
-            title = { Text("Ingredient created", fontWeight = FontWeight.Bold) },
-            text = { Text("Would you like to add \"${newlyCreatedIngredient?.ingredientName ?: "this ingredient"}\" to your pantry now, or create another?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showCreateAgainPrompt = false
-                    configuringIngredient = newlyCreatedIngredient
-                }) { Text("Add to pantry", color = cs.primary, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showCreateAgainPrompt = false
-                    showCreateSheet = true
-                }) { Text("Create another") }
-            }
-        )
     }
 }
 
-/**
- * Reusable action row for the Manage Ingredient bottom sheet.
- */
 @Composable
 private fun ManageActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1728,5 +1741,111 @@ private fun ManageActionRow(
                 modifier = Modifier.size(18.dp)
             )
         }
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CompactDropdownField(
+    label: String,
+    value: String,
+    options: List<String>,
+    onSelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurface,
+            maxLines = 1
+        )
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = {},
+                readOnly = true,
+                singleLine = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = cs.surface,
+                    unfocusedContainerColor = cs.surface,
+                    focusedBorderColor = cs.primary,
+                    unfocusedBorderColor = cs.outlineVariant
+                ),
+                modifier = Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth()
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            onSelected(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+fun convertQuantityWithUnitWeight(
+    currentText: String,
+    fromUnit: String,
+    toUnit: String,
+    unitQuantity: Double? = null,
+    unitQuantityUnit: String? = null
+): String {
+    val cleanFrom = fromUnit.trim()
+    val cleanTo = toUnit.trim()
+    if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom.equals(cleanTo, ignoreCase = true)) {
+        return currentText
+    }
+    val value = currentText.trim().toDoubleOrNull() ?: return currentText
+    if (!value.isFinite() || value <= 0.0) return currentText
+
+    val converted: Double? = when {
+        cleanFrom.equals("g", ignoreCase = true) && cleanTo.equals("kg", ignoreCase = true) -> value / 1000.0
+        cleanFrom.equals("kg", ignoreCase = true) && cleanTo.equals("g", ignoreCase = true) -> value * 1000.0
+        cleanFrom.equals("mL", ignoreCase = true) && cleanTo.equals("L", ignoreCase = true) -> value / 1000.0
+        cleanFrom.equals("L", ignoreCase = true) && cleanTo.equals("mL", ignoreCase = true) -> value * 1000.0
+        else -> {
+            val baseWeight = unitQuantity?.takeIf { it > 0.0 }
+            val baseUnit = unitQuantityUnit?.trim().orEmpty()
+            if (baseWeight != null && baseUnit.isNotBlank()) {
+                when {
+                    cleanFrom.equals(baseUnit, ignoreCase = true) && cleanTo.equals("pcs", ignoreCase = true) ->
+                        value / baseWeight
+                    cleanFrom.equals("pcs", ignoreCase = true) && cleanTo.equals(baseUnit, ignoreCase = true) ->
+                        value * baseWeight
+                    else -> null
+                }
+            } else {
+                null
+            }
+        }
+    }
+
+    return if (converted != null && converted.isFinite() && converted > 0.0) {
+        quantityText(converted)
+    } else {
+        currentText
     }
 }

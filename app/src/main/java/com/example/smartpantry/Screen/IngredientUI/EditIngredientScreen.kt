@@ -16,7 +16,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,7 +23,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Ai.IngredientAiAssistantDialog
 import com.example.smartpantry.community.RecipePhoto
@@ -33,23 +31,28 @@ import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.viewmodel.IngredientViewModel
 
-// ============================================================================
-// EDIT INGREDIENT SCREEN (Redesigned to match CreateIngredientScreen)
-// ============================================================================
-// Layout & Sections:
-//  1. Top Header: Circular back button + "Edit ingredient" / "Updates catalogue item"
-//     + solid dark teal pill "AI Assist" button on the right.
-//  2. Outer rounded white form container card (`RoundedCornerShape(26.dp)`).
-//  3. "Ingredient Photo (optional)" soft mint-tinted card with thumbnail preview,
-//     solid teal "Gallery" button, outlined "Camera" button, and helper subtitle.
-//  4. "Ingredient Name *" with inline duplicate & length validation.
-//  5. Two-column row: "Category" & "Default Storage" dropdowns.
-//  6. Two-column row: "Default Quantity *" & "Default Unit *" dropdown.
-//  7. Two-column row: "Min Shelf Life (days)" & "Max Shelf Life (days)".
-//  8. "Storage Advice" multi-line text field.
-//  9. Visibility toggle card ("Private Personal Ingredient" / "Published Community Ingredient").
-// 10. Full-width "Save Changes" gradient CTA button.
-// ============================================================================
+private fun convertEditIngredientQuantity(
+    currentText: String,
+    fromUnit: String,
+    toUnit: String
+): String {
+    val cleanFrom = fromUnit.trim()
+    val cleanTo = toUnit.trim()
+    if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom.equals(cleanTo, ignoreCase = true)) {
+        return currentText
+    }
+    val value = currentText.trim().toDoubleOrNull() ?: return currentText
+    if (!value.isFinite() || value <= 0.0) return currentText
+
+    val converted = when {
+        cleanFrom.equals("g", ignoreCase = true) && cleanTo.equals("kg", ignoreCase = true) -> value / 1000.0
+        cleanFrom.equals("kg", ignoreCase = true) && cleanTo.equals("g", ignoreCase = true) -> value * 1000.0
+        cleanFrom.equals("mL", ignoreCase = true) && cleanTo.equals("L", ignoreCase = true) -> value / 1000.0
+        cleanFrom.equals("L", ignoreCase = true) && cleanTo.equals("mL", ignoreCase = true) -> value * 1000.0
+        else -> value
+    }
+    return quantityText(converted)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,7 +83,6 @@ fun EditIngredientScreen(
     )
     val storageOptions = listOf("Fridge", "Freezer", "Pantry")
 
-    // Helper to normalize legacy singular categories into the new dropdown options
     fun normalizeCategory(raw: String?): String {
         return when (raw?.trim()?.lowercase()) {
             "vegetable", "vegetables" -> "Vegetables"
@@ -91,25 +93,29 @@ fun EditIngredientScreen(
             "grain", "grains & staples" -> "Grains & Staples"
             "spice", "condiments" -> "Condiments"
             "other" -> "Other"
-            else -> raw?.takeIf { it.isNotBlank() } ?: "Vegetables"
+            else -> raw?.takeIf { it.isNotBlank() }.orEmpty()
         }
     }
 
     fun inferStorage(cat: String): String {
-        return when (cat.lowercase()) {
+        return when (cat.trim().lowercase()) {
             "meat & poultry", "meat", "seafood" -> "Freezer"
             "vegetables", "vegetable", "fruits", "fruit", "dairy & eggs", "dairy" -> "Fridge"
-            else -> "Pantry"
+            "grains & staples", "grain", "condiments", "spice", "other" -> "Pantry"
+            else -> ""
         }
     }
 
+    // No fallback defaults: blank when original field is null/blank/non-positive
     var name by remember(original) { mutableStateOf(original?.ingredientName.orEmpty()) }
     var category by remember(original) { mutableStateOf(normalizeCategory(original?.category)) }
-    var defaultStorage by remember(original) { mutableStateOf(inferStorage(normalizeCategory(original?.category))) }
-    var weight by remember(original) {
-        mutableStateOf(original?.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1")
+    var defaultStorage by remember(original) {
+        mutableStateOf(inferStorage(normalizeCategory(original?.category)))
     }
-    var unit by remember(original) { mutableStateOf(original?.unit?.ifBlank { "pcs" } ?: "pcs") }
+    var weight by remember(original) {
+        mutableStateOf(original?.weight?.takeIf { it > 0.0 }?.let { quantityText(it) }.orEmpty())
+    }
+    var unit by remember(original) { mutableStateOf(original?.unit.orEmpty()) }
     var minExpiry by remember(original) {
         mutableStateOf(original?.minExpiredDuration?.toInt()?.takeIf { it > 0 }?.toString().orEmpty())
     }
@@ -125,12 +131,14 @@ fun EditIngredientScreen(
     var isSaving by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf<String?>(null) }
     var quantityError by remember { mutableStateOf<String?>(null) }
-    var shelfLifeError by remember { mutableStateOf<String?>(null) }
-    var generalError by remember { mutableStateOf<String?>(null) }
+    var unitError by remember { mutableStateOf<String?>(null) }
+    var minExpiryError by remember { mutableStateOf<String?>(null) }
+    var maxExpiryError by remember { mutableStateOf<String?>(null) }
 
     fun handleCategorySelected(selectedCategory: String) {
         category = selectedCategory
-        defaultStorage = inferStorage(selectedCategory)
+        val inferred = inferStorage(selectedCategory)
+        if (inferred.isNotBlank()) defaultStorage = inferred
     }
 
     val openCamera = rememberCameraCapture { uri: Uri ->
@@ -142,7 +150,6 @@ fun EditIngredientScreen(
         vm.onImagePicked(uri.toString())
     }
 
-    // AI Assistant Dialog (syncs current ingredient fields on open & applies back on confirm)
     if (aiState.aiDialogVisible) {
         IngredientAiAssistantDialog(
             state = aiState,
@@ -161,60 +168,63 @@ fun EditIngredientScreen(
                 if (updatedAi.description.isNotBlank()) description = updatedAi.description
                 nameError = null
                 quantityError = null
-                shelfLifeError = null
+                unitError = null
+                minExpiryError = null
+                maxExpiryError = null
             },
             onChatInputChange = vm::onAiChatInputChange,
             onSendChat = vm::sendAiChatMessage
         )
     }
 
-    generalError?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { generalError = null },
-            icon = { Icon(Icons.Default.Info, null, tint = palette.dangerFg) },
-            title = { Text("Couldn't save changes", fontWeight = FontWeight.Bold) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { generalError = null }) {
-                    Text("OK", color = cs.primary, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-
     fun validateForm(): Boolean {
         val cleanName = name.trim()
         nameError = when {
-            cleanName.isBlank() -> "Ingredient name is required."
-            cleanName.length < 2 -> "Ingredient name must be at least 2 characters."
-            cleanName.length > 100 -> "Ingredient name cannot exceed 100 characters."
+            cleanName.isBlank() -> "Required"
+            cleanName.length < 2 -> "At least 2 chars"
+            cleanName.length > 100 -> "Max 100 chars"
             ingredients.any {
                 it.ingredientId != ingredientId &&
                         it.ingredientName.trim().equals(cleanName, ignoreCase = true)
-            } -> "Another ingredient named \"$cleanName\" already exists."
+            } -> "Name already exists"
             else -> null
         }
 
         val parsedQty = weight.trim().toDoubleOrNull()
         quantityError = when {
-            weight.isBlank() -> "Default quantity is required."
-            parsedQty == null || parsedQty.isNaN() -> "Enter a valid numeric quantity."
-            parsedQty <= 0.0 -> "Default quantity must be greater than 0."
-            parsedQty > 100000.0 -> "Default quantity cannot exceed 100,000."
+            weight.isBlank() -> "Required"
+            parsedQty == null || parsedQty.isNaN() || !parsedQty.isFinite() -> "Invalid number"
+            parsedQty <= 0.0 -> "Must be > 0"
+            parsedQty > 100000.0 -> "Max 100,000"
             else -> null
         }
+
+        unitError = if (unit.isBlank()) "Required" else null
 
         val minD = minExpiry.trim().toIntOrNull()
         val maxD = maxExpiry.trim().toIntOrNull()
-        shelfLifeError = when {
-            minExpiry.isNotBlank() && (minD == null || minD < 1) -> "Min shelf life must be at least 1 day."
-            maxExpiry.isNotBlank() && (maxD == null || maxD < 1) -> "Max shelf life must be at least 1 day."
-            minD != null && maxD != null && maxD < minD -> "Max shelf life ($maxD d) must be ≥ min ($minD d)."
-            maxD != null && maxD > 3650 -> "Shelf life cannot exceed 3,650 days."
+
+        // Strict non-null required validation for both min and max shelf life
+        minExpiryError = when {
+            minExpiry.isBlank() -> "Min days required"
+            minD == null || minD < 1 -> "Must be >= 1 day"
+            minD > 3650 -> "Max 3,650 days"
             else -> null
         }
 
-        return nameError == null && quantityError == null && shelfLifeError == null
+        maxExpiryError = when {
+            maxExpiry.isBlank() -> "Max days required"
+            maxD == null || maxD < 1 -> "Must be >= 1 day"
+            maxD > 3650 -> "Max 3,650 days"
+            minD != null && maxD < minD -> "Must be >= min ($minD)"
+            else -> null
+        }
+
+        return nameError == null &&
+                quantityError == null &&
+                unitError == null &&
+                minExpiryError == null &&
+                maxExpiryError == null
     }
 
     Column(
@@ -222,18 +232,18 @@ fun EditIngredientScreen(
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // 1. Top Header Bar matching CreateIngredientScreen
+        // 1. Clean Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Surface(
                 shape = CircleShape,
-                color = cs.surfaceVariant.copy(alpha = 0.7f),
+                color = cs.surfaceVariant,
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
@@ -253,51 +263,37 @@ fun EditIngredientScreen(
                 Text(
                     text = "Edit ingredient",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     color = cs.onSurface
                 )
                 Text(
-                    text = "Updates catalogue item",
+                    text = "Catalogue item",
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.onSurfaceVariant
                 )
             }
 
-            // Solid Teal Pill "AI Assist" Button
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = cs.primary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !isSaving && original != null) {
-                        vm.onNameChange(name)
-                        vm.onCategoryChange(category)
-                        vm.onQuantityChange(weight)
-                        vm.onUnitChange(unit)
-                        vm.onMinExpiryChange(minExpiry)
-                        vm.onMaxExpiryChange(maxExpiry)
-                        vm.onDescriptionChange(description)
-                        vm.openAiAssistant()
-                    }
+            FilledTonalButton(
+                onClick = {
+                    vm.onNameChange(name)
+                    vm.onCategoryChange(category)
+                    vm.onQuantityChange(weight)
+                    vm.onUnitChange(unit)
+                    vm.onMinExpiryChange(minExpiry)
+                    vm.onMaxExpiryChange(maxExpiry)
+                    vm.onDescriptionChange(description)
+                    vm.openAiAssistant()
+                },
+                enabled = !isSaving && original != null,
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = cs.onPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "AI Assist",
-                        color = cs.onPrimary,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("AI Assist", fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -308,308 +304,249 @@ fun EditIngredientScreen(
             return@Column
         }
 
-        // 2. Scrollable Main Form Card
+        // 2. Single Balanced Form Card
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = cs.surface,
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.8f)),
+                border = BorderStroke(1.dp, cs.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Section A: Ingredient Photo (optional)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Ingredient Photo (optional)",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = cs.onSurface
-                        )
-
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = cs.surfaceVariant.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
-                            modifier = Modifier.fillMaxWidth()
+                    // Photo row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(cs.surfaceVariant)
+                                .border(1.dp, cs.outlineVariant, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
+                            if (imagePath.isNotBlank()) {
+                                RecipePhoto(
+                                    url = imagePath,
+                                    modifier = Modifier.fillMaxSize(),
+                                    recipeFallback = false
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "No image",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Photo (optional)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface
+                            )
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(66.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(cs.surface)
-                                        .border(1.dp, cs.outlineVariant, RoundedCornerShape(14.dp)),
-                                    contentAlignment = Alignment.Center
+                                OutlinedButton(
+                                    onClick = { openGallery() },
+                                    enabled = !isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    if (imagePath.isNotBlank()) {
-                                        RecipePhoto(
-                                            url = imagePath,
-                                            modifier = Modifier.fillMaxSize(),
-                                            recipeFallback = false
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Image,
-                                            contentDescription = "No image selected",
-                                            tint = cs.onSurfaceVariant.copy(alpha = 0.6f),
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
+                                    Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Gallery", style = MaterialTheme.typography.labelMedium)
                                 }
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                OutlinedButton(
+                                    onClick = { openCamera() },
+                                    enabled = !isSaving,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        // Solid Dark Teal Gallery Button
-                                        Surface(
-                                            shape = RoundedCornerShape(11.dp),
-                                            color = cs.primary,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(11.dp))
-                                                .clickable(enabled = !isSaving) { openGallery() }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PhotoLibrary,
-                                                    contentDescription = null,
-                                                    tint = cs.onPrimary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "Gallery",
-                                                    color = cs.onPrimary,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-
-                                        // Outlined White Camera Button
-                                        Surface(
-                                            shape = RoundedCornerShape(11.dp),
-                                            color = cs.surface,
-                                            border = BorderStroke(1.dp, cs.outlineVariant),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(11.dp))
-                                                .clickable(enabled = !isSaving) { openCamera() }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PhotoCamera,
-                                                    contentDescription = null,
-                                                    tint = cs.onSurface,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "Camera",
-                                                    color = cs.onSurface,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Text(
-                                        text = "Supports JPG/PNG from gallery or camera",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = cs.onSurfaceVariant,
-                                        fontSize = 11.sp
-                                    )
+                                    Icon(Icons.Default.PhotoCamera, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Camera", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
                     }
 
-                    // Section B: Ingredient Name *
-                    EditLabeledTextField(
+                    // Name field (full width)
+                    BalancedField(
                         label = "Ingredient Name *",
                         value = name,
                         onValueChange = { name = it.take(100); nameError = null },
-                        placeholder = "e.g. Kangkung (Water Spinach)",
+                        placeholder = "Enter ingredient name",
                         errorText = nameError
                     )
 
-                    // Section C: Category & Default Storage (2 Columns)
+                    // Row 1: Category & Storage (equal 50/50 split)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            LabeledDropdownField(
+                            BalancedDropdown(
                                 label = "Category",
-                                value = category.ifBlank { "Vegetables" },
+                                value = category,
+                                placeholder = "Select category",
                                 options = categoryOptions,
                                 onSelected = ::handleCategorySelected
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            LabeledDropdownField(
-                                label = "Default Storage",
+                            BalancedDropdown(
+                                label = "Storage",
                                 value = defaultStorage,
+                                placeholder = "Select storage",
                                 options = storageOptions,
                                 onSelected = { defaultStorage = it }
                             )
                         }
                     }
 
-                    // Section D: Default Quantity * & Default Unit * (2 Columns)
+                    // Row 2: Quantity & Unit (equal 50/50 split, aligned error slot)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            EditLabeledTextField(
-                                label = "Default Quantity *",
+                            BalancedField(
+                                label = "Quantity *",
                                 value = weight,
                                 onValueChange = { weight = it.take(12); quantityError = null },
-                                placeholder = "1",
+                                placeholder = "Enter amount",
                                 keyboardType = KeyboardType.Decimal,
                                 errorText = quantityError
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            LabeledDropdownField(
-                                label = "Default Unit *",
-                                value = unit.ifBlank { "pcs" },
+                            BalancedDropdown(
+                                label = "Unit *",
+                                value = unit,
+                                placeholder = "Select unit",
                                 options = unitOptions,
-                                onSelected = { unit = it }
+                                errorText = unitError,
+                                onSelected = { newUnit ->
+                                    weight = convertEditIngredientQuantity(weight, unit, newUnit)
+                                    unit = newUnit
+                                    unitError = null
+                                    quantityError = null
+                                }
                             )
                         }
                     }
 
-                    // Section E: Min Shelf Life (days) & Max Shelf Life (days) (2 Columns)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                EditLabeledTextField(
-                                    label = "Min Shelf Life (days)",
-                                    value = minExpiry,
-                                    onValueChange = {
-                                        minExpiry = it.filter(Char::isDigit).take(4)
-                                        shelfLifeError = null
-                                    },
-                                    placeholder = "5",
-                                    keyboardType = KeyboardType.Number,
-                                    isErrorOverride = shelfLifeError != null
-                                )
-                            }
-                            Box(modifier = Modifier.weight(1f)) {
-                                EditLabeledTextField(
-                                    label = "Max Shelf Life (days)",
-                                    value = maxExpiry,
-                                    onValueChange = {
-                                        maxExpiry = it.filter(Char::isDigit).take(4)
-                                        shelfLifeError = null
-                                    },
-                                    placeholder = "10",
-                                    keyboardType = KeyboardType.Number,
-                                    isErrorOverride = shelfLifeError != null
-                                )
-                            }
+                    // Row 3: Min Shelf Life & Max Shelf Life (equal 50/50 split, both non-null required)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            BalancedField(
+                                label = "Min Shelf Life (days) *",
+                                value = minExpiry,
+                                onValueChange = {
+                                    minExpiry = it.filter(Char::isDigit).take(4)
+                                    minExpiryError = null
+                                    maxExpiryError = null
+                                },
+                                placeholder = "Min days",
+                                keyboardType = KeyboardType.Number,
+                                errorText = minExpiryError
+                            )
                         }
-                        shelfLifeError?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.dangerFg,
-                                fontWeight = FontWeight.SemiBold
+                        Box(modifier = Modifier.weight(1f)) {
+                            BalancedField(
+                                label = "Max Shelf Life (days) *",
+                                value = maxExpiry,
+                                onValueChange = {
+                                    maxExpiry = it.filter(Char::isDigit).take(4)
+                                    minExpiryError = null
+                                    maxExpiryError = null
+                                },
+                                placeholder = "Max days",
+                                keyboardType = KeyboardType.Number,
+                                errorText = maxExpiryError
                             )
                         }
                     }
 
-                    // Section F: Storage Advice
-                    EditLabeledTextField(
+                    // Storage Advice (compact single-line / 2-line balanced field)
+                    BalancedField(
                         label = "Storage Advice",
                         value = description,
                         onValueChange = {
-                            description = com.example.smartpantry.Screen.CommunityScreen.cleanInput(it, 1000, 8)
+                            description = com.example.smartpantry.Screen.CommunityScreen.cleanInput(it, 1000, 6)
                         },
-                        placeholder = "e.g. Wrap in damp paper towel inside crisper drawer",
+                        placeholder = "Optional storage notes",
                         singleLine = false,
-                        minLines = 3
+                        minLines = 2
                     )
 
-                    // Section G: Private / Published Ingredient Toggle Card
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = cs.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
-                        modifier = Modifier.fillMaxWidth()
+                    // Visibility row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cs.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isPrivate) "Private Personal Ingredient" else "Published Community Ingredient",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = cs.onSurface
-                                )
-                                Text(
-                                    text = if (isPrivate) {
-                                        "Only visible in your own account"
-                                    } else {
-                                        "Shared with all SmartPantry members"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = isPrivate,
-                                onCheckedChange = { isPrivate = it },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = cs.primary,
-                                    uncheckedThumbColor = Color.White,
-                                    uncheckedTrackColor = cs.outlineVariant
-                                )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isPrivate) "Private Ingredient" else "Published Ingredient",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSurface
+                            )
+                            Text(
+                                text = if (isPrivate) "Only visible to you" else "Visible to community",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
                             )
                         }
+                        Switch(
+                            checked = isPrivate,
+                            onCheckedChange = { isPrivate = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = cs.primary,
+                                uncheckedThumbColor = Color.White,
+                                uncheckedTrackColor = cs.outlineVariant
+                            )
+                        )
                     }
                 }
             }
 
-            // Primary Save Changes CTA Button
-            SpPrimaryGradientButton(
-                text = "Save Changes",
-                icon = Icons.Default.Check,
-                isLoading = isSaving,
-                enabled = !isSaving && name.isNotBlank(),
+            Button(
                 onClick = {
-                    if (!validateForm()) return@SpPrimaryGradientButton
-                    val targetId = original.ingredientId ?: return@SpPrimaryGradientButton
+                    if (!validateForm()) return@Button
+                    val targetId = original.ingredientId ?: return@Button
                     isSaving = true
                     val updated = original.copy(
                         ingredientName = name.trim(),
@@ -633,8 +570,21 @@ fun EditIngredientScreen(
                     )
                     vm.updateIngredient(targetId, updated)
                     onBackClick()
+                },
+                enabled = !isSaving && name.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save Changes", fontWeight = FontWeight.Bold)
                 }
-            )
+            }
 
             Spacer(Modifier.height(16.dp))
         }
@@ -642,7 +592,7 @@ fun EditIngredientScreen(
 }
 
 @Composable
-private fun EditLabeledTextField(
+private fun BalancedField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
@@ -650,45 +600,39 @@ private fun EditLabeledTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
     minLines: Int = 1,
-    errorText: String? = null,
-    isErrorOverride: Boolean = false
+    errorText: String? = null
 ) {
     val cs = MaterialTheme.colorScheme
-    val hasError = errorText != null || isErrorOverride
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.ExtraBold,
-            color = cs.onSurface
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurface,
+            maxLines = 1
         )
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = singleLine,
             minLines = minLines,
-            maxLines = if (singleLine) 1 else 5,
-            isError = hasError,
-            supportingText = errorText?.let { err ->
-                {
-                    Text(
-                        text = err,
-                        color = cs.error,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            },
+            maxLines = if (singleLine) 1 else 4,
+            isError = errorText != null,
             placeholder = {
                 if (placeholder.isNotBlank()) {
                     Text(
                         text = placeholder,
                         style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.65f)
+                        color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1
                     )
                 }
             },
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = cs.surface,
                 unfocusedContainerColor = cs.surface,
@@ -698,5 +642,95 @@ private fun EditLabeledTextField(
             ),
             modifier = Modifier.fillMaxWidth()
         )
+        if (errorText != null) {
+            Text(
+                text = errorText,
+                color = cs.error,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BalancedDropdown(
+    label: String,
+    value: String,
+    placeholder: String,
+    options: List<String>,
+    errorText: String? = null,
+    onSelected: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurface,
+            maxLines = 1
+        )
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = {},
+                readOnly = true,
+                singleLine = true,
+                isError = errorText != null,
+                placeholder = {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1
+                    )
+                },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = cs.surface,
+                    unfocusedContainerColor = cs.surface,
+                    focusedBorderColor = cs.primary,
+                    unfocusedBorderColor = cs.outlineVariant,
+                    errorBorderColor = cs.error
+                ),
+                modifier = Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth()
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            onSelected(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+        if (errorText != null) {
+            Text(
+                text = errorText,
+                color = cs.error,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
     }
 }

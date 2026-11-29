@@ -28,6 +28,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.platform.LocalLocale
+import com.example.smartpantry.Screen.InventoryUI.CompactDropdownField
 
 @Composable
 fun EditInventoryScreen(

@@ -76,7 +76,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     private var publishOnCreate: Boolean = false
 
     init {
-        // 1. Purge other users' private ingredients on login/account switch
         viewModelScope.launch {
             activeUserId.collect { uid ->
                 if (uid.isNullOrBlank()) {
@@ -92,7 +91,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // 2. Observe published ingredients + private ingredients created by the active user
         viewModelScope.launch {
             activeUserId
                 .flatMapLatest { uid ->
@@ -110,15 +108,32 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     fun onQuantityChange(v: String)    = _uiState.update { it.copy(quantityText = v, error = null) }
     fun onMinExpiryChange(v: String)   = _uiState.update { it.copy(minExpiryDays = v, error = null) }
     fun onMaxExpiryChange(v: String)   = _uiState.update { it.copy(maxExpiryDays = v, error = null) }
-    fun onCategoryChange( v : String) = _uiState.update { it.copy(category = v, error = null) }
-    fun onUnitChange(v: String)        = _uiState.update { it.copy(unit = v) }
+    fun onCategoryChange(v: String)    = _uiState.update { it.copy(category = v, error = null) }
+    fun onUnitChange(v: String)        = _uiState.update { it.copy(unit = v, error = null) }
     fun onDescriptionChange(v: String) = _uiState.update { it.copy(description = v) }
     fun onImagePicked(path: String?)   = _uiState.update { it.copy(imagePath = path) }
     fun clearError()                   = _uiState.update { it.copy(error = null) }
     fun consumeSaved()                 = _uiState.update { it.copy(saved = false) }
     fun setPublishOnCreate(publish: Boolean) { publishOnCreate = publish }
 
-    /** True only if the active user created this ingredient. */
+    fun clearForm() {
+        publishOnCreate = false
+        _uiState.update {
+            it.copy(
+                ingredientName = "",
+                category = "",
+                quantityText = "",
+                unit = "",
+                description = "",
+                imagePath = null,
+                minExpiryDays = "",
+                maxExpiryDays = "",
+                error = null,
+                saved = false
+            )
+        }
+    }
+
     fun canEditIngredient(ingredient: Ingredient): Boolean {
         val uid = currentUserId() ?: return false
         return ingredient.userId == uid
@@ -229,11 +244,11 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         try { supabase.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
 
     // ==========================================
-    // CREATE
+    // CREATE (Non-null required Min & Max Shelf Life)
     // ==========================================
     fun create() {
         val s = _uiState.value
-        if (s.ingredientName.isBlank() || s.isSaving) return
+        if (s.isSaving) return
 
         val name = s.ingredientName.trim()
         if (name.isBlank()) {
@@ -258,28 +273,25 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             parsed
         } else null
 
-        val minDays: Short? = if (s.minExpiryDays.isNotBlank()) {
-            val parsed = s.minExpiryDays.trim().toIntOrNull()
-            if (parsed == null || parsed <= 0 || parsed > Short.MAX_VALUE) {
-                _uiState.update { it.copy(error = "Min expiry days must be a positive whole number.") }
-                return
-            }
-            parsed.toShort()
-        } else null
+        val minParsed = s.minExpiryDays.trim().toIntOrNull()
+        if (s.minExpiryDays.isBlank() || minParsed == null || minParsed <= 0 || minParsed > Short.MAX_VALUE) {
+            _uiState.update { it.copy(error = "Min expiry days is required and must be a positive number.") }
+            return
+        }
 
-        val maxDays: Short? = if (s.maxExpiryDays.isNotBlank()) {
-            val parsed = s.maxExpiryDays.trim().toIntOrNull()
-            if (parsed == null || parsed <= 0 || parsed > Short.MAX_VALUE) {
-                _uiState.update { it.copy(error = "Max expiry days must be a positive whole number.") }
-                return
-            }
-            parsed.toShort()
-        } else null
+        val maxParsed = s.maxExpiryDays.trim().toIntOrNull()
+        if (s.maxExpiryDays.isBlank() || maxParsed == null || maxParsed <= 0 || maxParsed > Short.MAX_VALUE) {
+            _uiState.update { it.copy(error = "Max expiry days is required and must be a positive number.") }
+            return
+        }
 
-        if (minDays != null && maxDays != null && minDays > maxDays) {
+        if (minParsed > maxParsed) {
             _uiState.update { it.copy(error = "Min expiry days cannot be greater than max expiry days.") }
             return
         }
+
+        val minDays: Short = minParsed.toShort()
+        val maxDays: Short = maxParsed.toShort()
 
         val uid = currentUserId()
         if (uid.isNullOrBlank()) {
@@ -291,7 +303,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             try {
-                // 1. Persist image locally (if picked)
                 val persistedPath = s.imagePath?.let { path ->
                     withContext(Dispatchers.IO) {
                         try {
@@ -304,7 +315,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                // 2. Build model scoped to active user
                 val ingredient = Ingredient(
                     ingredientName = name,
                     category = s.category.takeIf { it.isNotEmpty() },
@@ -321,11 +331,9 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     userId = uid
                 )
 
-                // 3. Save to Room
                 val localId = dao.insert(ingredient.toEntity())
                 Log.d("IngredientSync", "Saved locally: id=$localId, publish=$publishOnCreate, image=$persistedPath")
 
-                // 4. Reset form
                 _uiState.update { it.copy(isSaving = false, saved = true) }
                 yield()
                 _uiState.update {
@@ -336,10 +344,8 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
 
-                // 5. Upload image ALWAYS (even for drafts) — only data is publish-gated
                 uploadImageOnly(localId)
 
-                // 6. If publish, push full data to Supabase
                 if (publishOnCreate) {
                     publishIngredientToSupabase(localId)
                 }
@@ -350,15 +356,12 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // UPLOAD IMAGE ONLY (runs for both draft & published)
-    // ==========================================
     private fun uploadImageOnly(localId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val entity = dao.getById(localId) ?: return@launch
                 val localPath = entity.localImagePath ?: return@launch
-                if (entity.image != null) return@launch  // already uploaded
+                if (entity.image != null) return@launch
 
                 val file = File(localPath)
                 if (!file.exists()) {
@@ -380,9 +383,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // PUBLISH FULL INGREDIENT (data to Supabase)
-    // ==========================================
     private fun publishIngredientToSupabase(localId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -404,9 +404,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // SYNC PENDING IMAGES (retry on startup)
-    // ==========================================
     fun syncPendingImages() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -420,9 +417,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // REFRESH
-    // ==========================================
     fun refreshIngredients(force: Boolean = false) {
         val uid = currentUserId() ?: return
         val now = System.currentTimeMillis()
@@ -448,9 +442,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // UPDATE (Creator-Only)
-    // ==========================================
     fun updateIngredient(id: Long?, updated: Ingredient) {
         if (id == null || id <= 0L) return
         val cleanName = updated.ingredientName.trim()
@@ -465,9 +456,9 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         if (updated.weight != null && (!updated.weight.isFinite() || updated.weight <= 0.0)) return
-        val minD = updated.minExpiredDuration
-        val maxD = updated.maxExpiredDuration
-        if (minD != null && maxD != null && minD > maxD) return
+        val minD = updated.minExpiredDuration ?: return
+        val maxD = updated.maxExpiredDuration ?: return
+        if (minD <= 0 || maxD <= 0 || minD > maxD) return
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -490,9 +481,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // DELETE (Creator-Only)
-    // ==========================================
     fun deleteIngredient(id: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -510,9 +498,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // TOGGLE PUBLISH (Draft <-> Published, Creator-Only)
-    // ==========================================
     fun togglePublish(id: Long, ing: Ingredient) {
         viewModelScope.launch(Dispatchers.IO) {
             val uid = currentUserId() ?: return@launch
