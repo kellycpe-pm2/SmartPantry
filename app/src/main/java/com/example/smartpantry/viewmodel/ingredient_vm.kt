@@ -498,32 +498,41 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun togglePublish(id: Long, ing: Ingredient) {
+    fun togglePublish(id: Long, ing: Ingredient, targetPublish: Boolean? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = currentUserId() ?: return@launch
-            val existing = dao.getById(id) ?: return@launch
-            if (existing.userId != uid) return@launch
+            try {
+                val uid = currentUserId() ?: return@launch
+                val existing = dao.getById(id) ?: return@launch
+                if (existing.userId != uid) return@launch
 
-            val newState = !(ing.isPublish ?: false)
-            val updated = ing.copy(
-                isPublish = newState,
-                userId = uid,
-                updateAt = System.currentTimeMillis()
-            )
-            dao.insert(updated.copy(ingredientId = id).toEntity())
+                val newState = targetPublish ?: !(ing.isPublish ?: false)
+                val updated = ing.copy(
+                    ingredientId = id,
+                    isPublish = newState,
+                    userId = uid,
+                    updateAt = System.currentTimeMillis()
+                )
+                dao.insert(updated.toEntity())
 
-            if (newState) {
-                uploadImageOnly(id)
-                try {
-                    createIngredient(updated.copy(ingredientId = id))
-                } catch (e: Exception) {
-                    Log.e("IngredientSync", "Publish failed", e)
-                }
-            } else {
-                try {
+                if (newState) {
+                    uploadImageOnly(id)
+                    val created = createIngredient(updated)
+                    if (created.ingredientId != null && created.ingredientId > 0 && created.ingredientId != id) {
+                        dao.deleteById(id)
+                        dao.insert(
+                            created.copy(localImagePath = updated.localImagePath ?: created.localImagePath)
+                                .toEntity()
+                        )
+                    }
+                    Log.d("IngredientSync", "Published to Supabase: localId=$id, remoteId=${created.ingredientId}")
+                } else {
                     com.example.smartpantry.storage.remote.deleteIngredient(id)
-                } catch (e: Exception) {
-                    Log.e("IngredientSync", "Unpublish failed", e)
+                    Log.d("IngredientSync", "Unpublished from Supabase: id=$id")
+                }
+            } catch (e: Exception) {
+                Log.e("IngredientSync", "Toggle publish failed", e)
+                _uiState.update {
+                    it.copy(error = e.localizedMessage ?: "Failed to sync publish status to Supabase.")
                 }
             }
         }
