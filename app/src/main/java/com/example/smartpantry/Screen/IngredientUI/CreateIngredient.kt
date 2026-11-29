@@ -65,7 +65,7 @@ fun CreateIngredientScreen(
     val palette = spSemanticPalette()
 
     val state by vm.uiState.collectAsState()
-    val unitOptions = listOf("pcs", "g", "kg", "mL", "L", "pack", "bag", "carton", "bunch")
+    val unitOptions = listOf( "g", "kg", "mL", "L")
     val categoryOptions = listOf(
         "Vegetables",
         "Fruits",

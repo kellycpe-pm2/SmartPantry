@@ -70,7 +70,7 @@ fun EditIngredientScreen(
         ingredients.find { it.ingredientId == ingredientId }
     }
 
-    val unitOptions = listOf("pcs", "g", "kg", "mL", "L", "pack", "bag", "carton", "bunch")
+    val unitOptions = listOf( "g", "kg", "mL", "L")
     val categoryOptions = listOf(
         "Vegetables",
         "Fruits",

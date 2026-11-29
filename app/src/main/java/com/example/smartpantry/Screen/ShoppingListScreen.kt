@@ -897,6 +897,7 @@ private fun ShoppingReview(
     }
 }
 
+@RequiresApi(Build.VERSION_CODES.O)
 @Composable
 private fun PantryEditor(
     item: ListItem,

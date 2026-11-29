@@ -989,7 +989,7 @@ fun IngredientDetailScreen(
                                 useAmountInput = it
                                 useErrorText = null
                             },
-                            label = { Text("Quantity to use *") },
+                            label = { Text("Quantity *") },
                             placeholder = { Text("0") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
