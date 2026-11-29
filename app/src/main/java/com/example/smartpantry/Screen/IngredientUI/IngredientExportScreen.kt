@@ -22,11 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import com.example.models.IngredientUser
-import com.example.smartpantry.Screen.InventoryUI.formatShelfLife
 import com.example.smartpantry.Screen.RecipeUI.buildRecipePdf
 import com.example.smartpantry.Screen.RecipeUI.buildRecipeShareImage
 import com.example.smartpantry.model.Ingredient
+import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.viewmodel.RecipeDetailIngredient
 import kotlinx.coroutines.CancellationException
@@ -55,7 +54,7 @@ fun IngredientExportMenu(
 
     val totalStock = batches.sumOf { it.quantity ?: 0.0 }
     val primaryUnit = batches.firstOrNull()?.quantityUnit ?: ingredient.unit.orEmpty().ifBlank { "pcs" }
-    val shelfLife = formatShelfLife(ingredient.minExpiredDuration, ingredient.maxExpiredDuration)
+    val shelfLife = spFormatShelfLife(ingredient.minExpiredDuration, ingredient.maxExpiredDuration)
     val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
 
     val descriptionText = buildString {

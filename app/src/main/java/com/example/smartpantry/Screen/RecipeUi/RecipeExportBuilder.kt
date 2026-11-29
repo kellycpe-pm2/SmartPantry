@@ -47,7 +47,7 @@ internal fun buildRecipeShareImage(
     titleLines.forEach { canvas.drawText(it, 88f, y, titlePaint); y += 68f }
     val category = buildString {
         append(recipe.recipeCategory?.takeIf { it.isNotBlank() } ?: "Recipe")
-        if (recipe.isVegan) append("   •   Vegan 🌱")
+        if (recipe.isVegan == true) append("   •   Vegan 🌱")
     }
     canvas.drawText(category.take(58), 90f, 330f, subtitlePaint)
 
@@ -110,7 +110,7 @@ internal fun buildRecipePdf(
     val lines = mutableListOf<Pair<String, Paint>>()
     lines += recipe.recipeName to titlePaint
     lines += (recipe.recipeCategory ?: "Recipe") to mutedPaint
-    if (recipe.isVegan) lines += "Vegan" to mutedPaint
+    if (recipe.isVegan == true) lines += "Vegan" to mutedPaint
     lines += "" to bodyPaint
     recipe.description?.takeIf { it.isNotBlank() }?.let {
         lines += "INSTRUCTIONS" to headingPaint

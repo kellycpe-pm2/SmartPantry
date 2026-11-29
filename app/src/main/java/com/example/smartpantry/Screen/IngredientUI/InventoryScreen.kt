@@ -1,6 +1,7 @@
-package com.example.smartpantry.Screen.InventoryUI
+package com.example.smartpantry.Screen.IngredientUI
 
-import android.R.attr.scheme
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -12,17 +13,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import com.example.smartpantry.ui.home.ContextAddButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
@@ -30,35 +34,352 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.models.IngredientUser
-import com.example.smartpantry.Screen.IngredientUI.IngredientExportMenu
 import com.example.smartpantry.community.RecipePhoto
 import com.example.smartpantry.community.SmartPantrySectionHeader
+import com.example.smartpantry.community.quantityText
 import com.example.smartpantry.model.Ingredient
-import com.example.smartpantry.storage.remote.supabase
+import com.example.smartpantry.model.IngredientUser
+import com.example.smartpantry.ui.home.ContextAddButton
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import com.example.smartpantry.viewmodel.IngredientViewModel
-import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-fun formatShelfLife(minDays: Short?, maxDays: Short?): String? {
+// ============================================================================
+// SECTION 1: THEME-AWARE SEMANTIC PALETTE & FRESHNESS HELPERS
+// Works seamlessly with SmartPantryTheme (LightColors & DarkColors)
+// ============================================================================
+
+@Immutable
+data class SpSemanticPalette(
+    val isDark: Boolean,
+    val accentChipBg: Color,
+    val accentChipFg: Color,
+    val gradientStart: Color,
+    val gradientEnd: Color,
+    val gradientOnContent: Color,
+    val successBg: Color,
+    val successFg: Color,
+    val successBar: Color,
+    val warnBg: Color,
+    val warnFg: Color,
+    val warnBar: Color,
+    val dangerBg: Color,
+    val dangerFg: Color,
+    val dangerBar: Color,
+    val freezerBg: Color,
+    val freezerFg: Color,
+    val pantryBg: Color,
+    val pantryFg: Color
+)
+
+/**
+ * Derives semantic freshness, storage-zone, and gradient colors that automatically
+ * adapt to whichever colorScheme SmartPantryTheme is currently providing.
+ */
+@Composable
+fun spSemanticPalette(): SpSemanticPalette {
+    val cs = MaterialTheme.colorScheme
+    val isDark = cs.background.luminance() < 0.5f
+    return remember(isDark, cs.primary, cs.onPrimary, cs.primaryContainer, cs.onPrimaryContainer) {
+        if (isDark) {
+            SpSemanticPalette(
+                isDark = true,
+                accentChipBg = cs.primaryContainer,      // #235F62
+                accentChipFg = cs.onPrimaryContainer,    // #B8E7E7
+                gradientStart = cs.primary,              // #B8E7E7
+                gradientEnd = Color(0xFF83D1D1),
+                gradientOnContent = cs.onPrimary,        // #003739
+                successBg = Color(0xFF123524),
+                successFg = Color(0xFF6EE7B7),
+                successBar = Color(0xFF34D399),
+                warnBg = Color(0xFF3B2E0E),
+                warnFg = Color(0xFFFDE047),
+                warnBar = Color(0xFFFBBF24),
+                dangerBg = Color(0xFF3F1518),
+                dangerFg = Color(0xFFFCA5A5),
+                dangerBar = Color(0xFFF87171),
+                freezerBg = Color(0xFF0C2D42),
+                freezerFg = Color(0xFF7DD3FC),
+                pantryBg = Color(0xFF3B290F),
+                pantryFg = Color(0xFFFCD34D)
+            )
+        } else {
+            SpSemanticPalette(
+                isDark = false,
+                accentChipBg = Color(0xFF83D1D1),
+                accentChipFg = cs.onSurface,             // #263B3D
+                gradientStart = cs.primary,              // #235F62
+                gradientEnd = Color(0xFF2B7377),
+                gradientOnContent = cs.onPrimary,        // #FFFFFF
+                successBg = Color(0xFFDCFCE7),
+                successFg = Color(0xFF166534),
+                successBar = Color(0xFF10B981),
+                warnBg = Color(0xFFFEF9C3),
+                warnFg = Color(0xFF854D0E),
+                warnBar = Color(0xFFFBBF24),
+                dangerBg = Color(0xFFFEE2E2),
+                dangerFg = Color(0xFFB91C1C),
+                dangerBar = Color(0xFFDC2626),
+                freezerBg = Color(0xFFE0F2FE),
+                freezerFg = Color(0xFF075985),
+                pantryBg = Color(0xFFFEF3C7),
+                pantryFg = Color(0xFF92400E)
+            )
+        }
+    }
+}
+
+data class FreshnessMeta(
+    val label: String,
+    val shortLabel: String,
+    val ratio: Float,
+    val badgeBg: Color,
+    val badgeFg: Color,
+    val barColor: Color
+)
+
+@RequiresApi(Build.VERSION_CODES.GINGERBREAD)
+fun computeFreshness(
+    expiredDate: Long,
+    palette: SpSemanticPalette,
+    neutralBg: Color,
+    neutralFg: Color,
+    neutralBar: Color,
+    now: Long = System.currentTimeMillis(),
+    typicalMaxDays: Int = 14,
+    locale: Locale = Locale.getDefault()
+): FreshnessMeta {
+    if (expiredDate <= 0L) {
+        return FreshnessMeta(
+            label = "No expiry date",
+            shortLabel = "No exp",
+            ratio = 0.85f,
+            badgeBg = neutralBg,
+            badgeFg = neutralFg,
+            barColor = neutralBar
+        )
+    }
+    val daysLeft = TimeUnit.MILLISECONDS.toDays(expiredDate - now)
+    val span = typicalMaxDays.coerceAtLeast(7).toFloat()
+    val ratio = when {
+        daysLeft < 0 -> 0.05f
+        daysLeft == 0L -> 0.08f
+        daysLeft <= 3 -> (daysLeft / span).coerceIn(0.16f, 0.35f)
+        else -> (daysLeft / span).coerceIn(0.55f, 0.96f)
+    }
+    val dateStr = SimpleDateFormat("dd MMM", locale).format(Date(expiredDate))
+    return when {
+        daysLeft < 0 -> FreshnessMeta(
+            label = "Expired ${-daysLeft}d ago",
+            shortLabel = "Expired",
+            ratio = ratio,
+            badgeBg = palette.dangerBg,
+            badgeFg = palette.dangerFg,
+            barColor = palette.dangerBar
+        )
+        daysLeft == 0L -> FreshnessMeta(
+            label = "Expires today",
+            shortLabel = "Today",
+            ratio = ratio,
+            badgeBg = palette.dangerBg,
+            badgeFg = palette.dangerFg,
+            barColor = palette.dangerBar
+        )
+        daysLeft == 1L -> FreshnessMeta(
+            label = "Expires tomorrow",
+            shortLabel = "1d left",
+            ratio = ratio,
+            badgeBg = palette.warnBg,
+            badgeFg = palette.warnFg,
+            barColor = palette.warnBar
+        )
+        daysLeft <= 5L -> FreshnessMeta(
+            label = "Expires in ${daysLeft}d",
+            shortLabel = "${daysLeft}d left",
+            ratio = ratio,
+            badgeBg = palette.warnBg,
+            badgeFg = palette.warnFg,
+            barColor = palette.warnBar
+        )
+        else -> FreshnessMeta(
+            label = "Exp $dateStr (${daysLeft}d)",
+            shortLabel = "${daysLeft}d left",
+            ratio = ratio,
+            badgeBg = palette.successBg,
+            badgeFg = palette.successFg,
+            barColor = palette.successBar
+        )
+    }
+}
+
+/**
+ * Formats optional min/max shelf life durations into a clean human-readable string.
+ */
+fun spFormatShelfLife(minDays: Number?, maxDays: Number?): String? {
     val min = minDays?.toInt()?.takeIf { it > 0 }
     val max = maxDays?.toInt()?.takeIf { it > 0 }
     return when {
-        min != null && max != null && min == max -> "$min day${if (min == 1) "" else "s"}"
-        min != null && max != null -> "$min–$max days"
-        min != null -> "At least $min day${if (min == 1) "" else "s"}"
-        max != null -> "Up to $max day${if (max == 1) "" else "s"}"
+        min != null && max != null && min != max -> "${min}–${max} days"
+        max != null -> "$max days"
+        min != null -> "$min days"
         else -> null
     }
 }
 
-private data class GroupedPantryItem(
+@Composable
+fun FreshnessProgressBar(
+    ratio: Float,
+    barColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(ratio.coerceIn(0.04f, 1f))
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(barColor)
+        )
+    }
+}
+
+@Composable
+fun SpPillBadge(
+    text: String,
+    bg: Color,
+    fg: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        modifier = modifier
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun SpSegmentedPillTabs(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceVariant,
+        border = BorderStroke(1.dp, cs.outlineVariant),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                val active = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (active) cs.primary else Color.Transparent)
+                        .clickable { onSelect(idx) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (active) cs.onPrimary else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SpPrimaryGradientButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    isLoading: Boolean = false
+) {
+    val cs = MaterialTheme.colorScheme
+    val palette = spSemanticPalette()
+    val brush = if (enabled) {
+        Brush.horizontalGradient(listOf(palette.gradientStart, palette.gradientEnd))
+    } else {
+        Brush.horizontalGradient(listOf(cs.outlineVariant, cs.outlineVariant))
+    }
+    val contentColor = if (enabled) palette.gradientOnContent else cs.onSurfaceVariant
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(brush)
+            .clickable(enabled = enabled && !isLoading, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = contentColor
+            )
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (icon != null) {
+                    Icon(icon, null, tint = contentColor, modifier = Modifier.size(18.dp))
+                }
+                Text(
+                    text = text,
+                    color = contentColor,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+// ============================================================================
+// SECTION 2: INVENTORY SCREEN (ZONES | STOCK GROUPED | UNGROUPED BATCHES)
+// ============================================================================
+
+private data class SpGroupedPantryItem(
     val ingredientId: Long?,
     val ingredient: Ingredient?,
     val batches: List<IngredientUser>,
@@ -68,48 +389,56 @@ private data class GroupedPantryItem(
     val earliestExpiry: Long
 )
 
+private data class StorageZoneSpec(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val badgeBg: Color,
+    val badgeFg: Color
+)
+
+@RequiresApi(Build.VERSION_CODES.GINGERBREAD)
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun InventoryScreen(
     onAddInventoryClick: () -> Unit,
     onCreateIngredientClick: () -> Unit,
-    onEditIngredientClick: (Long) -> Unit,
+    onEditIngredientClick: (Long) -> Unit = {},
     onIngredientClick: (Long) -> Unit,
     onEditClick: (Long) -> Unit,
     vm: IngredientUserViewModel = viewModel(),
     ingredientVm: IngredientViewModel = viewModel(),
     onBack: (() -> Unit)? = null
 ) {
+    val cs = MaterialTheme.colorScheme
+    val palette = spSemanticPalette()
+
     val inventory by vm.inventory.collectAsState()
     val allIngredients by ingredientVm.ingredients.collectAsState()
     val isLoading by vm.isLoading.collectAsState()
-    val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val currentLocale = LocalLocale.current.platformLocale
 
-    val currentUserId = remember { supabase.auth.currentUserOrNull()?.id }
     val ingredientMap = remember(allIngredients) {
         allIngredients.associateBy { it.ingredientId ?: 0L }
     }
 
+    // 0 = Visual Zones, 1 = Stock (Grouped), 2 = Ungrouped (Individual Batches)
     var selectedTab by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
 
-    // Long-press action sheet & export targets
-    var longPressedPantryGroup by remember { mutableStateOf<GroupedPantryItem?>(null) }
-    var longPressedCreatedItem by remember { mutableStateOf<Ingredient?>(null) }
+    // FIX: longPressedPantryBatch is now IngredientUser? (was Ingredient?)
+    var longPressedPantryGroup by remember { mutableStateOf<SpGroupedPantryItem?>(null) }
+    var longPressedPantryBatch by remember { mutableStateOf<IngredientUser?>(null) }
     var exportTarget by remember { mutableStateOf<Pair<Ingredient, List<IngredientUser>>?>(null) }
-
-    // Swipe-to-delete / action confirmation targets
-    var deleteConfirmGroup by remember { mutableStateOf<GroupedPantryItem?>(null) }
-    var deleteConfirmCreated by remember { mutableStateOf<Ingredient?>(null) }
+    var deleteConfirmBatch by remember { mutableStateOf<Pair<Ingredient, List<IngredientUser>>?>(null) }
 
     val now = System.currentTimeMillis()
     val threeDaysMs = TimeUnit.DAYS.toMillis(3)
 
     val pantryFilters = listOf("All", "Fridge", "Freezer", "Pantry", "Expiring Soon")
-    val createdFilters = listOf("All", "Published", "Private")
 
     var isRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -127,15 +456,27 @@ fun InventoryScreen(
             }
         }
     }
-    val groupedPantry = remember(inventory, ingredientMap, searchQuery, selectedFilter) {
+
+    val activeBatches = remember(inventory, ingredientMap, searchQuery) {
         inventory
             .filter { (it.quantity ?: 0.0) > 0.0 && (it.ingredientId ?: 0L) > 0L }
+            .filter { batch ->
+                val name = ingredientMap[batch.ingredientId ?: 0L]?.ingredientName.orEmpty()
+                searchQuery.isBlank() ||
+                        name.contains(searchQuery, ignoreCase = true) ||
+                        (batch.locationStorage ?: "").contains(searchQuery, ignoreCase = true)
+            }
+            .sortedBy { if (it.expiredDate > 0L) it.expiredDate else Long.MAX_VALUE }
+    }
+
+    val groupedPantry = remember(activeBatches, ingredientMap, selectedFilter) {
+        activeBatches
             .groupBy { it.ingredientId }
             .map { (ingId, batches) ->
                 val sortedBatches = batches.sortedBy {
                     if (it.expiredDate > 0L) it.expiredDate else Long.MAX_VALUE
                 }
-                GroupedPantryItem(
+                SpGroupedPantryItem(
                     ingredientId = ingId,
                     ingredient = ingredientMap[ingId ?: 0L],
                     batches = sortedBatches,
@@ -146,525 +487,584 @@ fun InventoryScreen(
                 )
             }
             .filter { group ->
-                val name = group.ingredient?.ingredientName.orEmpty()
-                val matchesSearch = searchQuery.isBlank() ||
-                        name.contains(searchQuery, ignoreCase = true) ||
-                        group.locations.any { it.contains(searchQuery, ignoreCase = true) }
-
-                val matchesFilter = when (selectedFilter) {
+                when (selectedFilter) {
                     "All" -> true
                     "Expiring Soon" -> group.batches.any { it.expiredDate in 1L..(now + threeDaysMs) }
                     else -> group.locations.any { it.equals(selectedFilter, ignoreCase = true) }
                 }
-                matchesSearch && matchesFilter
             }
             .sortedBy { if (it.earliestExpiry > 0L) it.earliestExpiry else Long.MAX_VALUE }
     }
 
-    val myCreatedIngredients = remember(allIngredients, currentUserId, searchQuery, selectedFilter) {
-        allIngredients
-            .filter { !currentUserId.isNullOrBlank() && it.userId == currentUserId }
-            .filter { ing ->
-                val matchesSearch = searchQuery.isBlank() ||
-                        ing.ingredientName.contains(searchQuery, ignoreCase = true) ||
-                        (ing.category ?: "").contains(searchQuery, ignoreCase = true)
-
-                val matchesFilter = when (selectedFilter) {
-                    "Published" -> ing.isPublish == true
-                    "Private" -> ing.isPublish != true
-                    else -> true
-                }
-                matchesSearch && matchesFilter
+    val filteredPantryBatches = remember(activeBatches, selectedFilter) {
+        activeBatches.filter { batch ->
+            when (selectedFilter) {
+                "All" -> true
+                "Expiring Soon" -> batch.expiredDate in 1L..(now + threeDaysMs)
+                else -> (batch.locationStorage ?: "Pantry").equals(selectedFilter, ignoreCase = true)
             }
+        }
+    }
+
+    val zones = remember(cs.primaryContainer, cs.onPrimaryContainer, palette) {
+        listOf(
+            StorageZoneSpec("Fridge", "Fridge", "1–4°C Fresh Chiller", Icons.Default.Kitchen, cs.primaryContainer, cs.onPrimaryContainer),
+            StorageZoneSpec("Freezer", "Freezer", "-18°C Deep Freeze", Icons.Default.AcUnit, palette.freezerBg, palette.freezerFg),
+            StorageZoneSpec("Pantry", "Pantry & Counter", "Dry Room Temperature", Icons.Default.WbSunny, palette.pantryBg, palette.pantryFg)
+        )
     }
 
     Scaffold(
+        containerColor = cs.background,
         topBar = {
             SmartPantrySectionHeader(
-                title = "My Pantry",
+                title = "My pantry",
                 showBack = onBack != null,
                 onBack = onBack,
                 action = {
-                    IconButton(onClick = {
-                        vm.refreshData()
-                        vm.refreshInventory(force = true)
-                        ingredientVm.refreshIngredients(force = true)
-                    }) {
-                        Icon(Icons.Default.Refresh, "Sync pantry", tint = scheme.primary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SpPillBadge(
+                            text = "${activeBatches.size} batches",
+                            bg = cs.surfaceVariant,
+                            fg = cs.primary
+                        )
+                        IconButton(onClick = onRefresh) {
+                            Icon(Icons.Default.Refresh, "Sync pantry", tint = cs.primary)
+                        }
                     }
                 }
             )
         },
         floatingActionButton = {
-            ContextAddButton(Modifier.padding(bottom=92.dp),onIngredient=onCreateIngredientClick,onPantry=onAddInventoryClick)
+            ContextAddButton(
+                Modifier.padding(bottom = 92.dp),
+                onIngredient = onCreateIngredientClick,
+                onPantry = onAddInventoryClick
+            )
         }
     ) { innerPadding ->
         Column(
             Modifier
                 .fillMaxSize()
-                .background(scheme.background)
+                .background(cs.background)
                 .padding(innerPadding)
         ) {
-            if (isLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-
-            TabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = scheme.background
-            ) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0; selectedFilter = "All" },
-                    text = { Text("Pantry Stock (${groupedPantry.size})", maxLines = 1) }
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1; selectedFilter = "All" },
-                    text = { Text("Created by Me (${myCreatedIngredients.size})", maxLines = 1) }
+            if (isLoading) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = cs.primary,
+                    trackColor = cs.surfaceVariant
                 )
             }
 
-
-                PullToRefreshBox(
-                    isRefreshing = isRefreshing || isLoading
-                    ,
-                    onRefresh =onRefresh
-                    ,
-                    modifier = Modifier
-                        .fillMaxSize()
+            PullToRefreshBox(
+                isRefreshing = isRefreshing || isLoading,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 156.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-
-                    LazyColumn(
-                        contentPadding = PaddingValues(18.dp, 12.dp, 18.dp, 154.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it.take(80) },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                placeholder = {
-                                    Text(
-                                        if (selectedTab == 0) "Search pantry items or location"
-                                        else "Search ingredients I created",
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                leadingIcon = { Icon(Icons.Default.Search, null) },
-                                trailingIcon = if (searchQuery.isNotBlank()) ({
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            "Clear"
-                                        )
-                                    }
-                                }) else null,
-                                shape = RoundedCornerShape(16.dp)
+                    // 1. Theme-adaptive Search Bar
+                    item {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it.take(80) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    "Search ingredients (e.g. rice, egg)",
+                                    color = cs.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.Search, null, tint = cs.onSurfaceVariant) },
+                            trailingIcon = if (searchQuery.isNotBlank()) ({
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, "Clear", tint = cs.onSurfaceVariant)
+                                }
+                            }) else null,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = cs.surfaceVariant,
+                                unfocusedContainerColor = cs.surfaceVariant,
+                                focusedBorderColor = cs.primary,
+                                unfocusedBorderColor = cs.outlineVariant
                             )
+                        )
+                    }
 
-                        }
+                    // 2. 3-Tab Segmented Switcher (Zones | Stock | Ungrouped)
+                    item {
+                        SpSegmentedPillTabs(
+                            tabs = listOf(
+                                "Zones",
+                                "Stock (${groupedPantry.size})",
+                                "Ungrouped (${filteredPantryBatches.size})"
+                            ),
+                            selectedIndex = selectedTab,
+                            onSelect = {
+                                selectedTab = it
+                                if (it == 0) selectedFilter = "All"
+                            }
+                        )
+                    }
 
-                        // Horizontal Filter Row
+                    // 3. Filter Pills (FIX: Both Stock & Ungrouped use pantryFilters)
+                    if (selectedTab == 1 || selectedTab == 2) {
                         item {
-                            val activeFilters =
-                                if (selectedTab == 0) pantryFilters else createdFilters
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                activeFilters.forEach { filter ->
-                                    FilterChip(
-                                        selected = selectedFilter == filter,
-                                        onClick = { selectedFilter = filter },
-                                        label = { Text(filter, maxLines = 1) }
-                                    )
+                                pantryFilters.forEach { filter ->
+                                    val selected = selectedFilter == filter
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) palette.accentChipBg else cs.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) cs.primary else cs.outlineVariant
+                                        ),
+                                        modifier = Modifier.clickable { selectedFilter = filter }
+                                    ) {
+                                        Text(
+                                            text = filter,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) palette.accentChipFg else cs.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
 
-
-
-                        if (selectedTab == 0) {
-                            // ==========================================
-                            // TAB 0: PANTRY STOCK (Tap -> Detail, Long Press -> Actions, Swipe -> Delete)
-                            // ==========================================
-                            if (groupedPantry.isEmpty()) {
-                                item {
-                                    EmptyPantryCard(
-                                        title = "No pantry items found",
-                                        subtitle = "Tap + to add ingredients to your Fridge, Freezer, or Pantry.",
-                                        buttonLabel = "Add Stock",
-                                        onAction = onAddInventoryClick
-                                    )
+                    // 4. TAB 0: VISUAL STORAGE ZONES (Fridge / Freezer / Pantry Drawers)
+                    if (selectedTab == 0) {
+                        items(zones, key = { it.key }) { zone ->
+                            val zoneBatches = activeBatches.filter { batch ->
+                                val loc = batch.locationStorage.orEmpty().trim()
+                                when (zone.key) {
+                                    "Fridge" -> loc.equals("Fridge", ignoreCase = true)
+                                    "Freezer" -> loc.equals("Freezer", ignoreCase = true)
+                                    else -> !loc.equals("Fridge", ignoreCase = true) && !loc.equals("Freezer", ignoreCase = true)
                                 }
-                            } else {
-                                items(
-                                    groupedPantry,
-                                    key = { it.ingredientId ?: it.hashCode().toLong() }) { group ->
-                                    val dismissState = rememberSwipeToDismissBoxState(
-                                        confirmValueChange = { dismissValue ->
-                                            if (dismissValue == SwipeToDismissBoxValue.EndToStart) {
-                                                deleteConfirmGroup = group
-                                            }
-                                            false
-                                        }
-                                    )
+                            }
 
-                                    SwipeToDismissBox(
-                                        state = dismissState,
-                                        enableDismissFromStartToEnd = false,
-                                        backgroundContent = {
-                                            val bgColor by animateColorAsState(
-                                                if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) {
-                                                    scheme.error
-                                                } else {
-                                                    scheme.errorContainer
-                                                },
-                                                label = "swipe_bg_pantry"
-                                            )
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = cs.surfaceVariant,
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    // Zone Header
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(18.dp))
-                                                    .background(bgColor)
-                                                    .padding(horizontal = 20.dp),
-                                                contentAlignment = Alignment.CenterEnd
+                                                    .size(38.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(zone.badgeBg),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    Icons.Default.DeleteOutline,
-                                                    contentDescription = "Delete",
-                                                    tint = Color.White
+                                                Icon(zone.icon, null, tint = zone.badgeFg, modifier = Modifier.size(20.dp))
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = zone.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = cs.onSurface
+                                                )
+                                                Text(
+                                                    text = zone.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant
                                                 )
                                             }
                                         }
-                                    ) {
-                                        val ing = group.ingredient
-                                        val imgUrl =
-                                            ing?.localImagePath?.takeIf { File(it).exists() }
-                                                ?: ing?.image.orEmpty()
-
-                                        val daysLeft = if (group.earliestExpiry > 0L) {
-                                            TimeUnit.MILLISECONDS.toDays(group.earliestExpiry - now)
-                                        } else null
-
-                                        val expiryColor = when {
-                                            daysLeft == null -> scheme.onSurfaceVariant
-                                            daysLeft < 0 -> scheme.error
-                                            daysLeft <= 3 -> Color(0xFFB45309)
-                                            else -> Color(0xFF216B43)
-                                        }
-
                                         Surface(
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = scheme.surface,
-                                            border = BorderStroke(1.dp, scheme.outlineVariant),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(18.dp))
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        group.ingredientId?.let(
-                                                            onIngredientClick
-                                                        )
-                                                    },
-                                                    onLongClick = {
-                                                        haptics.performHapticFeedback(
-                                                            HapticFeedbackType.LongPress
-                                                        )
-                                                        longPressedPantryGroup = group
-                                                    }
-                                                )
+                                            shape = CircleShape,
+                                            color = cs.surface,
+                                            border = BorderStroke(1.dp, cs.outlineVariant)
                                         ) {
-                                            Row(
-                                                Modifier.padding(14.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                RecipePhoto(
-                                                    url = imgUrl,
-                                                    modifier = Modifier
-                                                        .size(64.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                )
+                                            Text(
+                                                text = "${zoneBatches.size} ${if (zoneBatches.size == 1) "batch" else "batches"}",
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = cs.primary
+                                            )
+                                        }
+                                    }
 
-                                                Column(
-                                                    Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    // 2-Column Zone Grid
+                                    if (zoneBatches.isEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cs.surface.copy(alpha = 0.75f),
+                                            border = BorderStroke(1.dp, cs.outlineVariant),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "No items in ${zone.title}",
+                                                modifier = Modifier.padding(14.dp),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        }
+                                    } else {
+                                        val rows = zoneBatches.chunked(2)
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            rows.forEach { rowItems ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Text(
-                                                        text = ing?.ingredientName
-                                                            ?: "Ingredient #${group.ingredientId}",
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-
-                                                    Row(
-                                                        horizontalArrangement = Arrangement.spacedBy(
-                                                            6.dp
-                                                        ),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
+                                                    rowItems.forEach { batch ->
+                                                        val ing = ingredientMap[batch.ingredientId ?: 0L]
+                                                        val imgUrl = ing?.localImagePath?.takeIf { File(it).exists() } ?: ing?.image.orEmpty()
+                                                        val fresh = computeFreshness(
+                                                            expiredDate = batch.expiredDate,
+                                                            palette = palette,
+                                                            neutralBg = cs.surfaceVariant,
+                                                            neutralFg = cs.onSurfaceVariant,
+                                                            neutralBar = cs.primaryContainer,
+                                                            now = now,
+                                                            typicalMaxDays = ing?.maxExpiredDuration?.toInt() ?: 14,
+                                                            locale = currentLocale
+                                                        )
                                                         Surface(
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            color = scheme.primaryContainer
+                                                            shape = RoundedCornerShape(16.dp),
+                                                            color = cs.surface,
+                                                            border = BorderStroke(1.dp, cs.outlineVariant),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(16.dp))
+                                                                .clickable { batch.ingredientId?.let(onIngredientClick) }
                                                         ) {
-                                                            Text(
-                                                                "${group.totalQuantity} ${group.primaryUnit}",
-                                                                Modifier.padding(
-                                                                    horizontal = 8.dp,
-                                                                    vertical = 2.dp
-                                                                ),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = scheme.onPrimaryContainer,
-                                                                maxLines = 1
-                                                            )
-                                                        }
-                                                        if (group.batches.size > 1) {
-                                                            Surface(
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                color = scheme.secondaryContainer
+                                                            Column(
+                                                                modifier = Modifier.padding(10.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(6.dp)
                                                             ) {
-                                                                Text(
-                                                                    "${group.batches.size} batches",
-                                                                    Modifier.padding(
-                                                                        horizontal = 8.dp,
-                                                                        vertical = 2.dp
-                                                                    ),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = scheme.onSecondaryContainer,
-                                                                    maxLines = 1
-                                                                )
-                                                            }
-                                                        }
-                                                        group.locations.firstOrNull()?.let { loc ->
-                                                            Surface(
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                color = scheme.surfaceVariant
-                                                            ) {
-                                                                Text(
-                                                                    if (group.locations.size > 1) "$loc +${group.locations.size - 1}" else loc,
-                                                                    Modifier.padding(
-                                                                        horizontal = 8.dp,
-                                                                        vertical = 2.dp
-                                                                    ),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = scheme.onSurfaceVariant,
-                                                                    maxLines = 1
-                                                                )
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                ) {
+                                                                    RecipePhoto(
+                                                                        url = imgUrl,
+                                                                        modifier = Modifier
+                                                                            .size(38.dp)
+                                                                            .clip(RoundedCornerShape(10.dp)),
+                                                                        recipeFallback = false
+                                                                    )
+                                                                    Column(Modifier.weight(1f)) {
+                                                                        Text(
+                                                                            text = ing?.ingredientName ?: "Item",
+                                                                            style = MaterialTheme.typography.labelLarge,
+                                                                            fontWeight = FontWeight.ExtraBold,
+                                                                            color = cs.onSurface,
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                        Text(
+                                                                            text = "${quantityText(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()}",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            color = cs.onSurfaceVariant
+                                                                        )
+                                                                    }
+                                                                }
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                                ) {
+                                                                    Text(
+                                                                        text = fresh.shortLabel,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = fresh.badgeFg
+                                                                    )
+                                                                    Text(
+                                                                        text = "${(fresh.ratio * 100).toInt()}%",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = cs.onSurfaceVariant
+                                                                    )
+                                                                }
+                                                                FreshnessProgressBar(ratio = fresh.ratio, barColor = fresh.barColor)
                                                             }
                                                         }
                                                     }
-
-                                                    if (group.earliestExpiry > 0L) {
-                                                        val formatted = SimpleDateFormat(
-                                                            "dd MMM yyyy",
-                                                            currentLocale
-                                                        )
-                                                            .format(Date(group.earliestExpiry))
-                                                        val prefix =
-                                                            if (group.batches.size > 1) "Earliest: " else "Expires "
-                                                        val label = when {
-                                                            daysLeft != null && daysLeft < 0 -> "Expired ($formatted)"
-                                                            daysLeft == 0L -> "Expires today"
-                                                            daysLeft != null && daysLeft <= 3 -> "Expires in $daysLeft day(s)"
-                                                            else -> "$prefix$formatted"
-                                                        }
-                                                        Text(
-                                                            label,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = expiryColor,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
+                                                    if (rowItems.size == 1) {
+                                                        Spacer(Modifier.weight(1f))
                                                     }
                                                 }
-
-                                                Icon(
-                                                    Icons.Default.ChevronRight,
-                                                    contentDescription = "View details",
-                                                    tint = scheme.onSurfaceVariant
-                                                )
                                             }
                                         }
                                     }
                                 }
                             }
+                        }
+                    } else if (selectedTab == 1) {
+                        // 5. TAB 1: GROUPED PANTRY STOCK WITH FRESHNESS BARS
+                        if (groupedPantry.isEmpty()) {
+                            item {
+                                SpEmptyPantryCard(
+                                    title = "No pantry items found",
+                                    subtitle = "Tap + to add ingredients to your Fridge, Freezer, or Pantry.",
+                                    buttonLabel = "Add Stock",
+                                    onAction = onAddInventoryClick
+                                )
+                            }
                         } else {
-                            // ==========================================
-                            // TAB 1: CREATED BY ME (Tap -> Detail, Long Press -> Actions, Swipe -> Delete)
-                            // ==========================================
-                            if (myCreatedIngredients.isEmpty()) {
-                                item {
-                                    EmptyPantryCard(
-                                        title = "No custom ingredients created yet",
-                                        subtitle = "Tap + to create your own ingredients with AI storage tips and shelf-life estimates.",
-                                        buttonLabel = "Create Ingredient",
-                                        onAction = onCreateIngredientClick
-                                    )
-                                }
-                            } else {
-                                items(
-                                    myCreatedIngredients,
-                                    key = { it.ingredientId ?: it.hashCode().toLong() }) { ing ->
-                                    val id = ing.ingredientId ?: 0L
-                                    val dismissState = rememberSwipeToDismissBoxState(
-                                        confirmValueChange = { dismissValue ->
-                                            if (dismissValue == SwipeToDismissBoxValue.EndToStart) {
-                                                deleteConfirmCreated = ing
-                                            }
-                                            false
-                                        }
-                                    )
-
-                                    SwipeToDismissBox(
-                                        state = dismissState,
-                                        enableDismissFromStartToEnd = false,
-                                        backgroundContent = {
-                                            val bgColor by animateColorAsState(
-                                                if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) {
-                                                    scheme.error
-                                                } else {
-                                                    scheme.errorContainer
-                                                },
-                                                label = "swipe_bg_created"
+                            items(groupedPantry, key = { it.ingredientId ?: it.hashCode().toLong() }) { group ->
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                                            // FIX: Wire swipe-to-delete to deleteConfirmBatch dialog
+                                            val targetIng = group.ingredient ?: Ingredient(
+                                                ingredientId = group.ingredientId,
+                                                ingredientName = "Ingredient #${group.ingredientId}"
                                             )
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(RoundedCornerShape(18.dp))
-                                                    .background(bgColor)
-                                                    .padding(horizontal = 20.dp),
-                                                contentAlignment = Alignment.CenterEnd
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.DeleteOutline,
-                                                    contentDescription = "Delete",
-                                                    tint = Color.White
-                                                )
-                                            }
+                                            deleteConfirmBatch = targetIng to group.batches
                                         }
-                                    ) {
-                                        val imgUrl =
-                                            ing.localImagePath?.takeIf { File(it).exists() }
-                                                ?: ing.image.orEmpty()
-                                        val shelfLifeText = formatShelfLife(
-                                            ing.minExpiredDuration,
-                                            ing.maxExpiredDuration
+                                        false
+                                    }
+                                )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = false,
+                                    backgroundContent = {
+                                        val bgColor by animateColorAsState(
+                                            if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) palette.dangerBar
+                                            else palette.dangerBg,
+                                            label = "swipe_bg_pantry"
                                         )
-
-                                        Surface(
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = scheme.surface,
-                                            border = BorderStroke(1.dp, scheme.outlineVariant),
+                                        Box(
                                             modifier = Modifier
-                                                .fillMaxWidth()
+                                                .fillMaxSize()
                                                 .clip(RoundedCornerShape(18.dp))
-                                                .combinedClickable(
-                                                    onClick = { if (id > 0) onIngredientClick(id) },
-                                                    onLongClick = {
-                                                        haptics.performHapticFeedback(
-                                                            HapticFeedbackType.LongPress
-                                                        )
-                                                        longPressedCreatedItem = ing
-                                                    }
-                                                )
+                                                .background(bgColor)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = Alignment.CenterEnd
                                         ) {
-                                            Row(
-                                                Modifier.padding(14.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                RecipePhoto(
-                                                    url = imgUrl,
-                                                    modifier = Modifier
-                                                        .size(64.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                )
+                                            Icon(Icons.Default.DeleteOutline, "Delete", tint = Color.White)
+                                        }
+                                    }
+                                ) {
+                                    val ing = group.ingredient
+                                    val imgUrl = ing?.localImagePath?.takeIf { File(it).exists() } ?: ing?.image.orEmpty()
+                                    val fresh = computeFreshness(
+                                        expiredDate = group.earliestExpiry,
+                                        palette = palette,
+                                        neutralBg = cs.surfaceVariant,
+                                        neutralFg = cs.onSurfaceVariant,
+                                        neutralBar = cs.primaryContainer,
+                                        now = now,
+                                        typicalMaxDays = ing?.maxExpiredDuration?.toInt() ?: 14,
+                                        locale = currentLocale
+                                    )
 
-                                                Column(
-                                                    Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = cs.surface,
+                                        border = BorderStroke(1.dp, cs.outlineVariant),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .combinedClickable(
+                                                onClick = { group.ingredientId?.let(onIngredientClick) },
+                                                onLongClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    longPressedPantryGroup = group
+                                                }
+                                            )
+                                    ) {
+                                        Row(
+                                            Modifier.padding(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RecipePhoto(
+                                                url = imgUrl,
+                                                modifier = Modifier
+                                                    .size(54.dp)
+                                                    .clip(RoundedCornerShape(14.dp)),
+                                                recipeFallback = false
+                                            )
+                                            Column(
+                                                Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Text(
-                                                        text = ing.ingredientName,
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.titleMedium,
+                                                        text = ing?.ingredientName ?: "Ingredient #${group.ingredientId}",
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = cs.onSurface,
                                                         maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
                                                     )
-
-                                                    Row(
-                                                        horizontalArrangement = Arrangement.spacedBy(
-                                                            6.dp
-                                                        ),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Surface(
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            color = if (ing.isPublish == true) Color(
-                                                                0xFFE4F4EA
-                                                            ) else scheme.surfaceVariant
-                                                        ) {
-                                                            Text(
-                                                                text = if (ing.isPublish == true) "Published" else "Private",
-                                                                Modifier.padding(
-                                                                    horizontal = 8.dp,
-                                                                    vertical = 2.dp
-                                                                ),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1,
-                                                                color = if (ing.isPublish == true) Color(
-                                                                    0xFF216B43
-                                                                ) else scheme.onSurfaceVariant
-                                                            )
-                                                        }
-
-                                                        ing.category?.takeIf { it.isNotBlank() }
-                                                            ?.let { cat ->
-                                                                Surface(
-                                                                    shape = RoundedCornerShape(8.dp),
-                                                                    color = scheme.primaryContainer
-                                                                ) {
-                                                                    Text(
-                                                                        text = cat,
-                                                                        Modifier.padding(
-                                                                            horizontal = 8.dp,
-                                                                            vertical = 2.dp
-                                                                        ),
-                                                                        style = MaterialTheme.typography.labelSmall,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis,
-                                                                        color = scheme.onPrimaryContainer
-                                                                    )
-                                                                }
-                                                            }
-                                                    }
-
-                                                    if (shelfLifeText != null) {
-                                                        Text(
-                                                            text = "Typical shelf life: $shelfLifeText",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = scheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
+                                                    Spacer(Modifier.width(6.dp))
+                                                    SpPillBadge(text = fresh.label, bg = fresh.badgeBg, fg = fresh.badgeFg)
                                                 }
 
-                                                Icon(
-                                                    Icons.Default.ChevronRight,
-                                                    contentDescription = "View details",
-                                                    tint = scheme.onSurfaceVariant
+                                                Text(
+                                                    text = "${quantityText(group.totalQuantity)} ${group.primaryUnit} · ${group.batches.size} ${if (group.batches.size == 1) "batch" else "batches"} · ${group.locations.firstOrNull() ?: "Pantry"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
+
+                                                FreshnessProgressBar(ratio = fresh.ratio, barColor = fresh.barColor)
                                             }
+                                            Icon(Icons.Default.ChevronRight, null, tint = cs.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // 6. TAB 2: UNGROUPED INDIVIDUAL BATCHES
+                        if (filteredPantryBatches.isEmpty()) {
+                            item {
+                                SpEmptyPantryCard(
+                                    title = "No inventory batches found",
+                                    subtitle = "Tap + to add ingredients to your Fridge, Freezer, or Pantry.",
+                                    buttonLabel = "Add Inventory",
+                                    onAction = onAddInventoryClick
+                                )
+                            }
+                        } else {
+                            items(filteredPantryBatches, key = { it.id ?: it.hashCode().toLong() }) { batch ->
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.EndToStart) {
+                                            val targetIng = ingredientMap[batch.ingredientId ?: 0L] ?: Ingredient(
+                                                ingredientId = batch.ingredientId,
+                                                ingredientName = "Ingredient #${batch.ingredientId}"
+                                            )
+                                            deleteConfirmBatch = targetIng to listOf(batch)
+                                        }
+                                        false
+                                    }
+                                )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = false,
+                                    backgroundContent = {
+                                        val bgColor by animateColorAsState(
+                                            if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) palette.dangerBar
+                                            else palette.dangerBg,
+                                            label = "swipe_bg_batch"
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(bgColor)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = Alignment.CenterEnd
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, "Delete", tint = Color.White)
+                                        }
+                                    }
+                                ) {
+                                    val ing = ingredientMap[batch.ingredientId ?: 0L]
+                                    val imgUrl = ing?.localImagePath?.takeIf { File(it).exists() } ?: ing?.image.orEmpty()
+                                    val fresh = computeFreshness(
+                                        expiredDate = batch.expiredDate,
+                                        palette = palette,
+                                        neutralBg = cs.surfaceVariant,
+                                        neutralFg = cs.onSurfaceVariant,
+                                        neutralBar = cs.primaryContainer,
+                                        now = now,
+                                        typicalMaxDays = ing?.maxExpiredDuration?.toInt() ?: 14,
+                                        locale = currentLocale
+                                    )
+
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = cs.surface,
+                                        border = BorderStroke(1.dp, cs.outlineVariant),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .combinedClickable(
+                                                onClick = { batch.ingredientId?.let(onIngredientClick) },
+                                                onLongClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    longPressedPantryBatch = batch
+                                                }
+                                            )
+                                    ) {
+                                        Row(
+                                            Modifier.padding(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RecipePhoto(
+                                                url = imgUrl,
+                                                modifier = Modifier
+                                                    .size(54.dp)
+                                                    .clip(RoundedCornerShape(14.dp)),
+                                                recipeFallback = false
+                                            )
+                                            Column(
+                                                Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = ing?.ingredientName ?: "Ingredient #${batch.ingredientId}",
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = cs.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    SpPillBadge(text = fresh.label, bg = fresh.badgeBg, fg = fresh.badgeFg)
+                                                }
+
+                                                Text(
+                                                    text = "${quantityText(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()} · ${batch.locationStorage?.takeIf(String::isNotBlank) ?: "Pantry"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = cs.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+
+                                                FreshnessProgressBar(ratio = fresh.ratio, barColor = fresh.barColor)
+                                            }
+                                            Icon(Icons.Default.ChevronRight, null, tint = cs.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -672,104 +1072,16 @@ fun InventoryScreen(
                         }
                     }
                 }
-        }
-    }
-
-    // ==========================================
-    // LONG-PRESS ACTION SHEET: PANTRY STOCK ITEM
-    // ==========================================
-    longPressedPantryGroup?.let { group ->
-        ModalBottomSheet(
-            onDismissRequest = { longPressedPantryGroup = null },
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    group.ingredient?.ingredientName ?: "Ingredient #${group.ingredientId}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    "${group.totalQuantity} ${group.primaryUnit} • ${group.batches.size} batch(es)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(4.dp))
-
-                // 1. View Details & Manage Batches
-                OutlinedButton(
-                    onClick = {
-                        longPressedPantryGroup = null
-                        group.ingredientId?.let(onIngredientClick)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Default.Info, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("View Details & Manage Batches")
-                }
-
-                // 2. Share & Export
-                Button(
-                    onClick = {
-                        val ing = group.ingredient ?: Ingredient(
-                            ingredientId = group.ingredientId,
-                            ingredientName = "Ingredient #${group.ingredientId}"
-                        )
-                        longPressedPantryGroup = null
-                        exportTarget = ing to group.batches
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Default.Share, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Share & Export")
-                }
-
-                // 3. Remove All Stock
-                OutlinedButton(
-                    onClick = {
-                        longPressedPantryGroup = null
-                        deleteConfirmGroup = group
-                    },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Default.DeleteOutline, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Remove All Stock")
-                }
-
-                Spacer(Modifier.height(8.dp))
             }
         }
     }
 
-    // ==========================================
-    // LONG-PRESS ACTION SHEET: CREATED INGREDIENT
-    // ==========================================
-    longPressedCreatedItem?.let { ing ->
-        val id = ing.ingredientId ?: 0L
+    // Long-press Action Sheet: Grouped Pantry Stock
+    longPressedPantryGroup?.let { group ->
         ModalBottomSheet(
-            onDismissRequest = { longPressedCreatedItem = null },
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            onDismissRequest = { longPressedPantryGroup = null },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surface
         ) {
             Column(
                 Modifier
@@ -779,176 +1091,217 @@ fun InventoryScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    ing.ingredientName,
+                    group.ingredient?.ingredientName ?: "Ingredient #${group.ingredientId}",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.ExtraBold,
+                    color = cs.onSurface
                 )
                 Text(
-                    ing.category ?: "Custom Ingredient",
+                    "${quantityText(group.totalQuantity)} ${group.primaryUnit} · ${group.batches.size} batch(es)",
                     style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
+                    color = cs.onSurfaceVariant
                 )
-                Spacer(Modifier.height(4.dp))
-
-                // 1. View Details & Batches
                 OutlinedButton(
                     onClick = {
-                        longPressedCreatedItem = null
-                        if (id > 0) onIngredientClick(id)
+                        longPressedPantryGroup = null
+                        group.ingredientId?.let(onIngredientClick)
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant)
                 ) {
-                    Icon(Icons.Default.Info, null, Modifier.size(20.dp))
+                    Icon(Icons.Default.Info, null, tint = cs.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("View Details & Batches")
+                    Text("View Details & Manage Batches", color = cs.onSurface, fontWeight = FontWeight.Bold)
                 }
-
-                FilledTonalButton(
+                SpPrimaryGradientButton(
+                    text = "Share & Export",
+                    icon = Icons.Default.Share,
                     onClick = {
-                        ingredientVm.togglePublish(id,ing)
-                        longPressedCreatedItem = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(
-                        imageVector = if (ing.isPublish == true) Icons.Default.PublicOff else Icons.Default.Public,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (ing.isPublish == true) "Make Private (Unpublish)" else "Publish to Community")
-                }
-
-                // 2. Edit & Share Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            longPressedCreatedItem = null
-                            if (id > 0) onEditIngredientClick(id)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Icon(Icons.Default.Edit, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Edit")
+                        val ing = group.ingredient ?: Ingredient(
+                            ingredientId = group.ingredientId,
+                            ingredientName = "Ingredient #${group.ingredientId}"
+                        )
+                        longPressedPantryGroup = null
+                        exportTarget = ing to group.batches
                     }
-
-                    Button(
-                        onClick = {
-                            val matchingBatches = inventory.filter {
-                                it.ingredientId == id && (it.quantity ?: 0.0) > 0.0
-                            }
-                            longPressedCreatedItem = null
-                            exportTarget = ing to matchingBatches
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Icon(Icons.Default.Share, null, Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share")
-                    }
-                }
-
-                // 3. Delete Ingredient
+                )
                 OutlinedButton(
                     onClick = {
-                        longPressedCreatedItem = null
-                        deleteConfirmCreated = ing
+                        // FIX: Wire "Remove All Stock" to deleteConfirmBatch dialog
+                        val targetIng = group.ingredient ?: Ingredient(
+                            ingredientId = group.ingredientId,
+                            ingredientName = "Ingredient #${group.ingredientId}"
+                        )
+                        longPressedPantryGroup = null
+                        deleteConfirmBatch = targetIng to group.batches
                     },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.dangerFg),
+                    border = BorderStroke(1.dp, palette.dangerBg),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Default.DeleteOutline, null, Modifier.size(20.dp))
+                    Icon(Icons.Default.DeleteOutline, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Delete Ingredient")
+                    Text("Remove All Stock", fontWeight = FontWeight.Bold)
                 }
-
                 Spacer(Modifier.height(8.dp))
             }
         }
     }
 
-    // Share & Export Menu (Image, Text, PDF, TXT)
-    exportTarget?.let { (ing, itemBatches) ->
-        IngredientExportMenu(
-            ingredient = ing,
-            batches = itemBatches,
-            onDismiss = { exportTarget = null }
-        )
-    }
-
-    // Confirm Remove All Batches of Pantry Item
-    deleteConfirmGroup?.let { group ->
-        AlertDialog(
-            onDismissRequest = { deleteConfirmGroup = null },
-            title = { Text("Remove from pantry?") },
-            text = { Text("Remove all ${group.batches.size} batch(es) of \"${group.ingredient?.ingredientName ?: "this item"}\" from your pantry?") },
-            confirmButton = {
-                TextButton(onClick = {
-                    group.batches.forEach { batch ->
-                        batch.id?.let { vm.deleteInventoryItem(it) }
+    // Long-press Action Sheet: Individual Inventory Batch (Ungrouped)
+    longPressedPantryBatch?.let { batch ->
+        val ing = ingredientMap[batch.ingredientId ?: 0L]
+        val batchLocation = batch.locationStorage?.takeIf(String::isNotBlank) ?: "Pantry"
+        ModalBottomSheet(
+            onDismissRequest = { longPressedPantryBatch = null },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surface
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    ing?.ingredientName ?: "Ingredient #${batch.ingredientId}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = cs.onSurface
+                )
+                Text(
+                    "${quantityText(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()} · $batchLocation",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = {
+                        longPressedPantryBatch = null
+                        batch.ingredientId?.let(onIngredientClick)
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant)
+                ) {
+                    Icon(Icons.Default.Info, null, tint = cs.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("View Ingredient Details", color = cs.onSurface, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = {
+                        longPressedPantryBatch = null
+                        batch.id?.let(onEditClick)
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant)
+                ) {
+                    Icon(Icons.Default.Edit, null, tint = cs.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Edit Batch", color = cs.onSurface, fontWeight = FontWeight.Bold)
+                }
+                SpPrimaryGradientButton(
+                    text = "Share & Export",
+                    icon = Icons.Default.Share,
+                    onClick = {
+                        val targetIng = ing ?: Ingredient(
+                            ingredientId = batch.ingredientId,
+                            ingredientName = "Ingredient #${batch.ingredientId}"
+                        )
+                        longPressedPantryBatch = null
+                        exportTarget = targetIng to listOf(batch)
                     }
-                    deleteConfirmGroup = null
-                }) { Text("Remove", color = scheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteConfirmGroup = null }) { Text("Cancel") }
+                )
+                OutlinedButton(
+                    onClick = {
+                        val targetIng = ing ?: Ingredient(
+                            ingredientId = batch.ingredientId,
+                            ingredientName = "Ingredient #${batch.ingredientId}"
+                        )
+                        longPressedPantryBatch = null
+                        deleteConfirmBatch = targetIng to listOf(batch)
+                    },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.dangerFg),
+                    border = BorderStroke(1.dp, palette.dangerBg),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.DeleteOutline, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Remove Batch", fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(8.dp))
             }
-        )
+        }
     }
 
-    // Confirm Delete Created Ingredient
-    deleteConfirmCreated?.let { target ->
+    exportTarget?.let { (ing, itemBatches) ->
+        IngredientExportMenu(ingredient = ing, batches = itemBatches, onDismiss = { exportTarget = null })
+    }
+
+    // Unified Delete Confirmation Dialog (handles both single batch and grouped all-batches)
+    deleteConfirmBatch?.let { (ing, itemBatches) ->
+        val ingName = ing.ingredientName?.takeIf(String::isNotBlank) ?: "this item"
+        val isSingle = itemBatches.size == 1
+        val qtySummary = itemBatches
+            .groupBy { it.quantityUnit.orEmpty().trim() }
+            .entries
+            .joinToString(" + ") { (unit, list) ->
+                val sum = list.sumOf { it.quantity ?: 0.0 }
+                "${quantityText(sum)}${if (unit.isNotBlank()) " $unit" else ""}"
+            }
+
         AlertDialog(
-            onDismissRequest = { deleteConfirmCreated = null },
-            title = { Text("Delete created ingredient?") },
-            text = { Text("Delete \"${target.ingredientName}\" permanently?") },
+            onDismissRequest = { deleteConfirmBatch = null },
+            title = {
+                Text(
+                    text = if (isSingle) "Remove batch from inventory?" else "Remove all batches of $ingName?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isSingle) {
+                        "Remove $qtySummary of \"$ingName\"?"
+                    } else {
+                        "This will remove all ${itemBatches.size} batches ($qtySummary) of \"$ingName\" from your inventory."
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    target.ingredientId?.let { ingredientVm.deleteIngredient(it) }
-                    deleteConfirmCreated = null
-                }) { Text("Delete", color = scheme.error) }
+                    itemBatches.mapNotNull { it.id }.forEach { vm.deleteInventoryItem(it) }
+                    deleteConfirmBatch = null
+                }) {
+                    Text(
+                        text = if (isSingle) "Remove" else "Remove All",
+                        color = palette.dangerFg,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             },
             dismissButton = {
-                TextButton(onClick = { deleteConfirmCreated = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteConfirmBatch = null }) { Text("Cancel") }
             }
         )
     }
 }
 
 @Composable
-private fun EmptyPantryCard(
+private fun SpEmptyPantryCard(
     title: String,
     subtitle: String,
     buttonLabel: String,
     onAction: () -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val cs = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = scheme.surfaceVariant,
-        border = BorderStroke(1.dp, scheme.outlineVariant),
+        shape = RoundedCornerShape(22.dp),
+        color = cs.surfaceVariant,
+        border = BorderStroke(1.dp, cs.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -956,23 +1309,19 @@ private fun EmptyPantryCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                Icons.Default.Kitchen,
-                null,
-                tint = scheme.primary,
-                modifier = Modifier.size(36.dp)
-            )
-            Text(title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(4.dp))
-            Button(onClick = onAction, shape = RoundedCornerShape(12.dp)) {
-                Text(buttonLabel)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(cs.surface),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Kitchen, null, tint = cs.primary, modifier = Modifier.size(26.dp))
             }
+            Text(title, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            SpPrimaryGradientButton(text = buttonLabel, onClick = onAction, modifier = Modifier.widthIn(max = 200.dp))
         }
     }
-
 }

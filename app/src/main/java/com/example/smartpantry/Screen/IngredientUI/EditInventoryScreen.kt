@@ -27,6 +27,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.platform.LocalLocale
 
 @Composable
 fun EditInventoryScreen(
@@ -78,7 +79,7 @@ fun EditInventoryScreen(
             return@Column
         }
 
-        val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+        val dateFormat = SimpleDateFormat("dd MMM yyyy", LocalLocale.current.platformLocale)
         val currentExpiry = dateFormat.format(Date(item.expiredDate))
 
         Column(

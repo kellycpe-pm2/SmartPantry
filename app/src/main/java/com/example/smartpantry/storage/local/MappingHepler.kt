@@ -16,7 +16,8 @@ fun IngredientEntity.toModel() = Ingredient(
     createAt = createAt,
     updateAt = updateAt,
     isPublish = isPublish,
-    userId = userId
+    userId = userId,
+    legacyCustomIngredientId = legacyCustomIngredientId
 )
 
 fun Ingredient.toEntity() = IngredientEntity(
@@ -33,5 +34,6 @@ fun Ingredient.toEntity() = IngredientEntity(
     createAt = createAt,
     updateAt = updateAt,
     isPublish = isPublish,
-    userId = userId
+    userId = userId,
+    legacyCustomIngredientId = legacyCustomIngredientId
 )

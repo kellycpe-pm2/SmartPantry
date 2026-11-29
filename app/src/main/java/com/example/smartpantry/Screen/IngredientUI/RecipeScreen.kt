@@ -226,7 +226,7 @@ fun RecipeScreen(
                                                     )
                                                 }
                                             }
-                                            if (recipe.isVegan) {
+                                            if (recipe.isVegan == true) {
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = Color(0xFFE4F4EA)

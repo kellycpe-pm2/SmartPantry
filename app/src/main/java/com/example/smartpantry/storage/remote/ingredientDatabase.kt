@@ -6,7 +6,6 @@ import android.util.Log
 import com.example.smartpantry.model.Ingredient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
-import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.storage.storage
 import io.ktor.http.ContentType
 import kotlinx.coroutines.Dispatchers
@@ -45,13 +44,20 @@ suspend fun getIngredients(): List<Ingredient> =
             .decodeList()
     }
 
-suspend fun updateIngredient(id: Long, ingredient: Ingredient): Ingredient? =
+suspend fun updateIngredient(id: Long?, ingredient: Ingredient): Ingredient? =
     withContext(Dispatchers.IO) {
+        if (id == null) return@withContext null
         try {
             supabase.from(TABLE)
-                .update(ingredient) { filter { eq("ingredientId", id) }; select() }
+                .update(ingredient) {
+                    filter { eq("ingredientId", id) }
+                    select()
+                }
                 .decodeSingleOrNull<Ingredient>()
-        } catch (e: Exception) { Log.e(TAG, "Update failed", e); null }
+        } catch (e: Exception) {
+            Log.e(TAG, "Update failed", e)
+            null
+        }
     }
 
 suspend fun deleteIngredient(id: Long): Boolean =

@@ -24,7 +24,7 @@ interface IngredientDao {
     suspend fun getAll(): List<IngredientEntity>
 
     @Query("SELECT * FROM ingredient WHERE id = :id")
-    suspend fun getById(id: Long): IngredientEntity?
+    suspend fun getById(id: Long?): IngredientEntity?
 
     @Query("SELECT * FROM ingredient WHERE ingredientName LIKE '%' || :query || '%'")
     suspend fun searchByName(query: String): List<IngredientEntity>

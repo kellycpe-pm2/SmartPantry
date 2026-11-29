@@ -10,20 +10,29 @@ import kotlinx.serialization.json.Json
 data class RecipeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val recipeName: String,
-    val recipeCategory: String?,
-    val isVegan: Boolean,
-    val description: String?,
+    val recipeCategory: String? = null,
+    val image: Long? = null,
+    val isVegan: Boolean? = false,
+    val description: String? = null,
     val cookingStepsJson: String = "[]",
     val createAt: Long,
-    val localRecipeImage: String?,
-    val recipeImage: String?,
-    val userId: String?
+    val localRecipeImage: String? = null,
+    val recipeImage: String? = null,
+    val userId: String? = null,
+    val communityRequestId: String? = null,
+    val cuisine: String? = null,
+    val dishType: String? = null,
+    val dietaryPreference: String? = null,
+    val cookingVideoUrl: String? = null,
+    val stepTimersJson: String? = null,
+    val mealTypesJson: String = "[]"
 )
 
 fun RecipeEntity.toModel() = Recipe(
     recipeId = id,
     recipeName = recipeName,
     recipeCategory = recipeCategory,
+    image = image,
     isVegan = isVegan,
     description = description,
     cookingSteps = runCatching { Json.decodeFromString<List<String>>(cookingStepsJson) }
@@ -31,18 +40,34 @@ fun RecipeEntity.toModel() = Recipe(
     createAt = createAt,
     localRecipeImage = localRecipeImage,
     recipeImage = recipeImage,
-    userId = userId
+    userId = userId,
+    communityRequestId = communityRequestId,
+    cuisine = cuisine,
+    dishType = dishType,
+    dietaryPreference = dietaryPreference,
+    cookingVideoUrl = cookingVideoUrl,
+    stepTimers = stepTimersJson?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() },
+    mealTypes = runCatching { Json.decodeFromString<List<String>>(mealTypesJson) }
+        .getOrDefault(emptyList())
 )
 
 fun Recipe.toEntity() = RecipeEntity(
     id = recipeId ?: 0,
     recipeName = recipeName,
     recipeCategory = recipeCategory,
+    image = image,
     isVegan = isVegan,
     description = description,
     cookingStepsJson = Json.encodeToString(cookingSteps),
     createAt = createAt ?: System.currentTimeMillis(),
     localRecipeImage = localRecipeImage,
     recipeImage = recipeImage,
-    userId = userId
+    userId = userId,
+    communityRequestId = communityRequestId,
+    cuisine = cuisine,
+    dishType = dishType,
+    dietaryPreference = dietaryPreference,
+    cookingVideoUrl = cookingVideoUrl,
+    stepTimersJson = stepTimers?.toString(),
+    mealTypesJson = Json.encodeToString(mealTypes)
 )

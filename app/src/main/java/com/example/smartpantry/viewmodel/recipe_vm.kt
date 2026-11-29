@@ -194,12 +194,12 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
             recipeItems.map { item ->
                 val master = masterIngredients[item.ingredientId]
-                val today=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kuala_Lumpur"))
+                val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kuala_Lumpur"))
                 val stocks = pantryByIngredient[item.ingredientId].orEmpty().filter {
-                    (it.quantity ?: 0.0)>0 && java.time.Instant.ofEpochMilli(it.expiredDate).atZone(java.time.ZoneId.of("Asia/Kuala_Lumpur")).toLocalDate()>=today
+                    (it.quantity ?: 0.0) > 0 && java.time.Instant.ofEpochMilli(it.expiredDate).atZone(java.time.ZoneId.of("Asia/Kuala_Lumpur")).toLocalDate() >= today
                 }
-                val availableQuantity = stocks.sumOf { com.example.smartpantry.core.PurchaseReviewRules.convert(it.quantity ?: 0.0,it.quantityUnit.orEmpty(),item.unit.orEmpty()) ?: 0.0 }
-                val expiry = stocks.filter { com.example.smartpantry.core.PurchaseReviewRules.convert(1.0,it.quantityUnit.orEmpty(),item.unit.orEmpty())!=null }.map { it.expiredDate }.minOrNull()
+                val availableQuantity = stocks.sumOf { com.example.smartpantry.core.PurchaseReviewRules.convert(it.quantity ?: 0.0, it.quantityUnit.orEmpty(), item.unit.orEmpty()) ?: 0.0 }
+                val expiry = stocks.filter { com.example.smartpantry.core.PurchaseReviewRules.convert(1.0, it.quantityUnit.orEmpty(), item.unit.orEmpty()) != null }.map { it.expiredDate }.minOrNull()
 
                 RecipeDetailIngredient(
                     ingredientId = item.ingredientId,
@@ -285,7 +285,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 return@withContext Result.failure(IllegalArgumentException("Unit mismatch for $name. Recipe uses '${requirement.second}' but pantry uses '$unit'."))
             }
         }
-        // Validation completed for every ingredient. Now deduct each requirement.
         for ((ingredientId, requirement) in requirements) {
             var remaining = requirement.first
             val batches = allBatches.filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > 0.0 }
@@ -394,7 +393,22 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     // ==========================================
     fun createFullRecipe(ingredients: List<RecipeIngredient> = emptyList()) {
         val s = _uiState.value
-        if (s.recipeName.isBlank() || s.isSaving) return
+        if (s.isSaving) return
+
+        val cleanName = s.recipeName.trim()
+        if (cleanName.isBlank()) {
+            _uiState.update { it.copy(error = "Recipe name is required.") }
+            return
+        }
+
+        val isDuplicate = _recipes.value.any {
+            it.recipeName.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (isDuplicate) {
+            _uiState.update { it.copy(error = "A recipe named \"$cleanName\" already exists.") }
+            return
+        }
+
         _uiState.update { it.copy(isSaving = true, error = null) }
 
         viewModelScope.launch {
@@ -418,7 +432,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
                 val newRecipe = Recipe(
                     recipeId = null,
-                    recipeName = s.recipeName.trim(),
+                    recipeName = cleanName,
                     recipeCategory = s.category.takeIf { it.isNotEmpty() },
                     isVegan = s.isVegan,
                     description = s.description.takeIf { it.isNotEmpty() },
@@ -466,7 +480,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 return@withContext
             }
 
-            // 1) image
             var remoteUrl = entity.recipeImage
             val localPath = entity.localRecipeImage
             if (remoteUrl == null && localPath != null) {
@@ -476,7 +489,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            // 2) create recipe on Supabase (recipeId = null → server auto-generates)
             val savedRemote = try {
                 createRecipe(entity.toModel().copy(recipeId = null, recipeImage = remoteUrl))
             } catch (e: Exception) {
@@ -489,7 +501,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             }
             Log.d("RecipeSync", "createRecipe: $localRecipeId → $serverRecipeId")
 
-            // 3) push ingredients with the server recipe id, and re-key each one
             val localIngredients = ingredientDao.getIngredientsForRecipeOnce(localRecipeId)
             localIngredients.forEach { local ->
                 val created = createRecipeIngredient(
@@ -507,7 +518,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            // 4) re-key recipe
             dao.replaceId(localRecipeId, entity.copy(id = serverRecipeId, recipeImage = remoteUrl))
             Log.d("RecipeSync", "recipe re-keyed: $localRecipeId → $serverRecipeId")
         } catch (e: Exception) {
@@ -519,6 +529,20 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     // UPDATE
     // ==========================================
     fun updateRecipe(recipeId: Long, updated: Recipe) {
+        val cleanName = updated.recipeName.trim()
+        if (cleanName.isBlank()) {
+            _uiState.update { it.copy(error = "Recipe name is required.") }
+            return
+        }
+
+        val isDuplicate = _recipes.value.any {
+            it.recipeId != recipeId && it.recipeName.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (isDuplicate) {
+            _uiState.update { it.copy(error = "A recipe named \"$cleanName\" already exists.") }
+            return
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val uid = supabase.auth.currentUserOrNull()?.id
@@ -543,6 +567,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
                 val merged = updated.copy(
                     recipeId = existing.id,
+                    recipeName = cleanName,
                     userId = existing.userId ?: uid,
                     createAt = existing.createAt,
                     localRecipeImage = finalLocalPath,
@@ -702,7 +727,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             try {
                 val uid = supabase.auth.currentUserOrNull()?.id.orEmpty()
 
-                // 1. Get active user's pantry (grouped so multiple batches sum properly)
                 val userPantry = if (uid.isNotBlank()) {
                     ingredientUserDao.getAllByUser(uid)
                 } else {
@@ -718,14 +742,12 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 val currentTime = System.currentTimeMillis()
                 val oneDayMs = 24 * 60 * 60 * 1000L
 
-                // 2. Get active user's recipes & recipe ingredients
                 val allRecipes = _recipes.value
                 val allRecipeIngredients = ingredientDao.getAll().map { it.toModel() }
                 val ingredientsByRecipe = allRecipeIngredients.groupBy { it.recipeId }
 
                 val results = mutableListOf<RecommendedRecipeResult>()
 
-                // 3. Loop each recipe
                 for (recipe in allRecipes) {
                     val recipeId = recipe.recipeId ?: continue
                     val ingredients = ingredientsByRecipe[recipeId] ?: emptyList()
@@ -736,7 +758,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     var matchingCount = 0
                     val missingList = mutableListOf<String>()
 
-                    // Loop recipe ingredients
                     for (item in ingredients) {
                         val requiredQty = item.quantity ?: 1.0
                         totalQuantityIngredients += requiredQty
@@ -751,7 +772,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                                 .filter { it > 0L }
                                 .minOrNull() ?: Long.MAX_VALUE
 
-                            // 1. Calculate how much of the ingredient you have (0.0 to 1.0)
                             val quantityRatio = if (requiredQty > 0) {
                                 (availableQty / requiredQty).coerceIn(0.0, 1.0)
                             } else 1.0
@@ -763,7 +783,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                                 missingList.add(name)
                             }
 
-                            // 2. Calculate Expiry Base Score
                             val diffMs = earliestExpiry - currentTime
                             val leftDay = diffMs / oneDayMs
 
@@ -775,18 +794,16 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                                 else -> 1
                             }
 
-                            // 3. Scale score by quantity ratio
                             baseScore * quantityRatio
                         } else {
                             val name = masterIngredients[item.ingredientId]?.ingredientName ?: "Ingredient #${item.ingredientId}"
                             missingList.add(name)
-                            0.0 // Missing from pantry
+                            0.0
                         }
 
                         totalScore += requiredQty * score
                     }
 
-                    // Formula: rate = total_score / (total_quantity_ingredients * 5)
                     val maxScore = totalQuantityIngredients * 5.0
                     val expiredRate = if (maxScore > 0) totalScore / maxScore else 0.0
 
@@ -803,7 +820,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     )
                 }
 
-                // 4. Sort by descending (highest expiredRate first)
                 val sortedList = results.sortedByDescending { it.expiredRate }
                 _recommendedRecipes.value = sortedList
             } catch (e: Exception) {

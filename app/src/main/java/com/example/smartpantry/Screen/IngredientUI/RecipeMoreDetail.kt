@@ -108,7 +108,7 @@ fun RecipeDetailScreen(
     fun recipeText(r: Recipe, list: List<RecipeDetailIngredient>): String = buildString {
         appendLine(r.recipeName)
         appendLine(r.recipeCategory ?: "Recipe")
-        if (r.isVegan) appendLine("Vegan")
+        if (r.isVegan == true) appendLine("Vegan")
         appendLine()
         r.description?.takeIf { it.isNotBlank() }?.let {
             appendLine("INSTRUCTIONS")
@@ -217,7 +217,7 @@ fun RecipeDetailScreen(
                         Text(recipe.recipeName, fontSize = 25.sp, fontWeight = FontWeight.Bold, color = scheme.onBackground)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             recipe.recipeCategory?.let { AssistChip(onClick = {}, label = { Text(it) }) }
-                            if (recipe.isVegan) AssistChip(onClick = {}, label = { Text("🌱 Vegan") })
+                            if (recipe.isVegan == true) AssistChip(onClick = {}, label = { Text("🌱 Vegan") })
                         }
                         recipe.description?.takeIf { it.isNotBlank() }?.let {
                             Text("Instructions", fontWeight = FontWeight.Bold, fontSize = 16.sp)

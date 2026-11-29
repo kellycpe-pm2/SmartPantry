@@ -1,7 +1,7 @@
 package com.example.smartpantry.storage.remote
 
 import android.util.Log
-import com.example.models.IngredientUser
+import com.example.smartpantry.model.IngredientUser
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import kotlinx.coroutines.Dispatchers

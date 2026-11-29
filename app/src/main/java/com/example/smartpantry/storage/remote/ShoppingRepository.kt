@@ -2,7 +2,6 @@ package com.example.smartpantry.storage.remote
 
 import android.content.Context
 import android.net.Uri
-import com.example.models.IngredientUser
 import com.example.smartpantry.model.Ingredient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
@@ -12,6 +11,7 @@ import io.ktor.http.ContentType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.smartpantry.core.isConnectionFailure
+import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.remote.CommunityRepository
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock

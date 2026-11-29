@@ -18,5 +18,6 @@ data class Ingredient(
     @SerialName("create_at") val createAt: Long? = null,
     @SerialName("update_at") val updateAt: Long? = null,
     @SerialName("is_publish") val isPublish: Boolean? = false,
-    @SerialName("userId") val userId: String? = null
+    @SerialName("userId") val userId: String? = null,
+    @SerialName("legacy_custom_ingredient_id") val legacyCustomIngredientId: Long? = null
 )

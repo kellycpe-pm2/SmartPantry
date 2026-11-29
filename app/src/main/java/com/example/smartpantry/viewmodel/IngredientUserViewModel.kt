@@ -4,9 +4,9 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.models.IngredientUser
 import com.example.smartpantry.hardware.NotificationHelper
 import com.example.smartpantry.model.Ingredient
+import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.toEntity
 import com.example.smartpantry.storage.local.toModel
@@ -27,8 +27,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -176,17 +174,23 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         location: String,
         expiredDate: Long,
         userId: String? = null
-    ) {
+    ): String? {
+        if (ingredientId <= 0L) return "Please select an ingredient."
+        if (!qty.isFinite() || qty <= 0.0) return "Quantity must be greater than 0."
+        if (unit.isBlank()) return "Unit is required."
+        if (location.isBlank()) return "Storage location is required."
+
         val activeUid = supabase.auth.currentUserOrNull()?.id ?: userId
         val newItem = IngredientUser(
             ingredientId = ingredientId,
             quantity = qty,
-            quantityUnit = unit,
-            locationStorage = location,
+            quantityUnit = unit.trim(),
+            locationStorage = location.trim(),
             expiredDate = expiredDate,
             userId = activeUid
         )
         _stagedItems.update { it + newItem }
+        return null
     }
 
     fun removeStagedItem(item: IngredientUser) {
@@ -231,15 +235,30 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         category: String,
         weight: Double,
         unit: String,
+        onError: (String) -> Unit = {},
         callback: (Ingredient) -> Unit
     ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            onError("Ingredient name is required.")
+            return
+        }
+
+        val isDuplicate = _allIngredients.value.any {
+            it.ingredientName.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (isDuplicate) {
+            onError("An ingredient named \"$cleanName\" already exists.")
+            return
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
             try {
                 val newIngredient = Ingredient(
-                    ingredientName = name,
+                    ingredientName = cleanName,
                     category = category,
-                    weight = weight.takeIf { it > 0.0 },
+                    weight = weight.takeIf { it.isFinite() && it > 0.0 },
                     unit = unit,
                     createAt = System.currentTimeMillis(),
                     updateAt = System.currentTimeMillis(),
@@ -266,6 +285,9 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 Log.e("Inventory", "Failed to create ingredient", e)
+                withContext(Dispatchers.Main) {
+                    onError(com.example.smartpantry.core.userMessage(e))
+                }
             }
         }
     }
@@ -311,23 +333,16 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val uid = supabase.auth.currentUserOrNull()?.id
-                if (uid.isNullOrBlank()) {
-                    withContext(Dispatchers.Main) {
-                        onResult("Please sign in again.", false)
-                    }
-                    return@launch
-                }
-
                 val itemId = item.id
-                val currentQuantity = item.quantity ?: 0.0
-
                 if (itemId == null) {
                     withContext(Dispatchers.Main) {
                         onResult("This inventory item has no saved ID.", false)
                     }
                     return@launch
                 }
-                if (amountToUse <= 0.0 || amountToUse > currentQuantity) {
+
+                val currentQuantity = item.quantity ?: 0.0
+                if (!amountToUse.isFinite() || amountToUse <= 0.0 || amountToUse > currentQuantity) {
                     withContext(Dispatchers.Main) {
                         onResult("Please enter an amount greater than zero and no more than the available quantity.", false)
                     }
@@ -394,7 +409,6 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
 
     fun addOrMergeInventoryBatch(
         ingredientId: Long,

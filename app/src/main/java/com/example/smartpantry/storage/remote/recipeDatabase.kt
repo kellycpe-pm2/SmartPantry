@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.example.smartpantry.model.Recipe
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.storage.storage
 import io.ktor.http.ContentType
@@ -16,8 +17,12 @@ private const val TABLE = "Recipe"
 
 suspend fun createRecipe(recipe: Recipe): Recipe =
     withContext(Dispatchers.IO) {
+        val uid = recipe.userId
+            ?: supabase.auth.currentUserOrNull()?.id
+            ?: throw IllegalStateException("Cannot create recipe: user not authenticated")
+
         supabase.from(TABLE)
-            .insert(recipe.copy(recipeId = null)) { select() }
+            .insert(recipe.copy(recipeId = null, userId = uid)) { select() }
             .decodeSingle<Recipe>()
     }
 

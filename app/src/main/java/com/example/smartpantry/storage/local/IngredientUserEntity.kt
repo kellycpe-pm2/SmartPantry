@@ -3,7 +3,7 @@ package com.example.smartpantry.storage.local
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import com.example.models.IngredientUser
+import com.example.smartpantry.model.IngredientUser
 
 @Entity(tableName = "ingredient_user")
 data class IngredientUserEntity(
@@ -14,7 +14,12 @@ data class IngredientUserEntity(
     @ColumnInfo(name = "location_storage") val locationStorage: String? = null,
     @ColumnInfo(name = "expiredDate") val expiredDate: Long,
     @ColumnInfo(name = "user_id") val userId: String? = null,
-    @ColumnInfo(name = "ingredientId") val ingredientId: Long? = null
+    @ColumnInfo(name = "ingredientId") val ingredientId: Long? = null,
+    @ColumnInfo(name = "source_shopping_item_id") val sourceShoppingItemId: Long? = null,
+    @ColumnInfo(name = "purchase_date") val purchaseDate: String? = null,
+    @ColumnInfo(name = "note") val note: String? = null,
+    @ColumnInfo(name = "batch_name") val batchName: String? = null,
+    @ColumnInfo(name = "photo_path") val photoPath: String? = null
 )
 
 fun IngredientUserEntity.toModel() = IngredientUser(
@@ -25,7 +30,12 @@ fun IngredientUserEntity.toModel() = IngredientUser(
     locationStorage = locationStorage,
     expiredDate = expiredDate,
     userId = userId,
-    ingredientId = ingredientId
+    ingredientId = ingredientId,
+    sourceShoppingItemId = sourceShoppingItemId,
+    purchaseDate = purchaseDate,
+    note = note,
+    batchName = batchName,
+    photoPath = photoPath
 )
 
 fun IngredientUser.toEntity() = IngredientUserEntity(
@@ -36,5 +46,10 @@ fun IngredientUser.toEntity() = IngredientUserEntity(
     locationStorage = locationStorage,
     expiredDate = expiredDate,
     userId = userId,
-    ingredientId = ingredientId
+    ingredientId = ingredientId,
+    sourceShoppingItemId = sourceShoppingItemId,
+    purchaseDate = purchaseDate,
+    note = note,
+    batchName = batchName,
+    photoPath = photoPath
 )

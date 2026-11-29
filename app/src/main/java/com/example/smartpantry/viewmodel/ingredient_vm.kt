@@ -5,11 +5,9 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.models.IngredientUser
 import com.example.smartpantry.Ai.IngredientAiChatMessage
 import com.example.smartpantry.Ai.IngredientAiRepository
 import com.example.smartpantry.Ai.IngredientAiSuggestion
-import com.example.smartpantry.hardware.NotificationHelper
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.deleteLocalImage
@@ -108,16 +106,16 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // --- Form Updaters ---
-    fun onNameChange(v: String) = _uiState.update { it.copy(ingredientName = v) }
-    fun onCategoryChange(v: String) = _uiState.update { it.copy(category = v) }
-    fun onQuantityChange(v: String) = _uiState.update { it.copy(quantityText = v) }
-    fun onUnitChange(v: String) = _uiState.update { it.copy(unit = v) }
+    fun onNameChange(v: String)        = _uiState.update { it.copy(ingredientName = v, error = null) }
+    fun onQuantityChange(v: String)    = _uiState.update { it.copy(quantityText = v, error = null) }
+    fun onMinExpiryChange(v: String)   = _uiState.update { it.copy(minExpiryDays = v, error = null) }
+    fun onMaxExpiryChange(v: String)   = _uiState.update { it.copy(maxExpiryDays = v, error = null) }
+    fun onCategoryChange( v : String) = _uiState.update { it.copy(category = v, error = null) }
+    fun onUnitChange(v: String)        = _uiState.update { it.copy(unit = v) }
     fun onDescriptionChange(v: String) = _uiState.update { it.copy(description = v) }
-    fun onMinExpiryChange(v: String) = _uiState.update { it.copy(minExpiryDays = v) }
-    fun onMaxExpiryChange(v: String) = _uiState.update { it.copy(maxExpiryDays = v) }
-    fun onImagePicked(path: String?) = _uiState.update { it.copy(imagePath = path) }
-    fun clearError() = _uiState.update { it.copy(error = null) }
-    fun consumeSaved() = _uiState.update { it.copy(saved = false) }
+    fun onImagePicked(path: String?)   = _uiState.update { it.copy(imagePath = path) }
+    fun clearError()                   = _uiState.update { it.copy(error = null) }
+    fun consumeSaved()                 = _uiState.update { it.copy(saved = false) }
     fun setPublishOnCreate(publish: Boolean) { publishOnCreate = publish }
 
     /** True only if the active user created this ingredient. */
@@ -189,8 +187,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                 aiError = null
             )
         }
-        // Storage advice is appended to the existing description field so no new
-        // database column or migration is required.
     }
 
     fun sendAiChatMessage() {
@@ -239,6 +235,52 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         val s = _uiState.value
         if (s.ingredientName.isBlank() || s.isSaving) return
 
+        val name = s.ingredientName.trim()
+        if (name.isBlank()) {
+            _uiState.update { it.copy(error = "Ingredient name is required.") }
+            return
+        }
+
+        val isDuplicate = _ingredients.value.any {
+            it.ingredientName.trim().equals(name, ignoreCase = true)
+        }
+        if (isDuplicate) {
+            _uiState.update { it.copy(error = "An ingredient named \"$name\" already exists.") }
+            return
+        }
+
+        val weight: Double? = if (s.quantityText.isNotBlank()) {
+            val parsed = s.quantityText.trim().toDoubleOrNull()
+            if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
+                _uiState.update { it.copy(error = "Quantity must be a number greater than 0.") }
+                return
+            }
+            parsed
+        } else null
+
+        val minDays: Short? = if (s.minExpiryDays.isNotBlank()) {
+            val parsed = s.minExpiryDays.trim().toIntOrNull()
+            if (parsed == null || parsed <= 0 || parsed > Short.MAX_VALUE) {
+                _uiState.update { it.copy(error = "Min expiry days must be a positive whole number.") }
+                return
+            }
+            parsed.toShort()
+        } else null
+
+        val maxDays: Short? = if (s.maxExpiryDays.isNotBlank()) {
+            val parsed = s.maxExpiryDays.trim().toIntOrNull()
+            if (parsed == null || parsed <= 0 || parsed > Short.MAX_VALUE) {
+                _uiState.update { it.copy(error = "Max expiry days must be a positive whole number.") }
+                return
+            }
+            parsed.toShort()
+        } else null
+
+        if (minDays != null && maxDays != null && minDays > maxDays) {
+            _uiState.update { it.copy(error = "Min expiry days cannot be greater than max expiry days.") }
+            return
+        }
+
         val uid = currentUserId()
         if (uid.isNullOrBlank()) {
             _uiState.update { it.copy(error = "Please sign in before creating an ingredient.") }
@@ -264,15 +306,15 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
 
                 // 2. Build model scoped to active user
                 val ingredient = Ingredient(
-                    ingredientName = s.ingredientName.trim(),
+                    ingredientName = name,
                     category = s.category.takeIf { it.isNotEmpty() },
-                    weight = s.quantityText.toDoubleOrNull(),
+                    weight = weight,
                     unit = s.unit.takeIf { it.isNotEmpty() },
                     description = s.description.takeIf { it.isNotEmpty() },
                     image = null,
                     localImagePath = persistedPath,
-                    minExpiredDuration = s.minExpiryDays.toShortOrNull(),
-                    maxExpiredDuration = s.maxExpiryDays.toShortOrNull(),
+                    minExpiredDuration = minDays,
+                    maxExpiredDuration = maxDays,
                     createAt = System.currentTimeMillis(),
                     updateAt = System.currentTimeMillis(),
                     isPublish = publishOnCreate,
@@ -370,7 +412,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val uid = currentUserId() ?: return@launch
                 val all = dao.observeForUser(uid).first()
-                // Retry any ingredient owned by this user that has a local image but no remote URL
                 all.filter { it.userId == uid && it.localImagePath != null && it.image == null }
                     .forEach { uploadImageOnly(it.id) }
             } catch (e: Exception) {
@@ -410,7 +451,24 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     // ==========================================
     // UPDATE (Creator-Only)
     // ==========================================
-    fun updateIngredient(id: Long, updated: Ingredient) {
+    fun updateIngredient(id: Long?, updated: Ingredient) {
+        if (id == null || id <= 0L) return
+        val cleanName = updated.ingredientName.trim()
+        if (cleanName.isBlank()) return
+
+        val isDuplicate = _ingredients.value.any {
+            it.ingredientId != id && it.ingredientName.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (isDuplicate) {
+            _uiState.update { it.copy(error = "An ingredient named \"$cleanName\" already exists.") }
+            return
+        }
+
+        if (updated.weight != null && (!updated.weight.isFinite() || updated.weight <= 0.0)) return
+        val minD = updated.minExpiredDuration
+        val maxD = updated.maxExpiredDuration
+        if (minD != null && maxD != null && minD > maxD) return
+
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val uid = currentUserId() ?: return@launch
@@ -419,6 +477,7 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
 
                 val merged = updated.copy(
                     ingredientId = id,
+                    ingredientName = cleanName,
                     userId = uid,
                     updateAt = System.currentTimeMillis()
                 )
@@ -469,7 +528,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             dao.insert(updated.copy(ingredientId = id).toEntity())
 
             if (newState) {
-                // Publishing: upload image if not yet, then push data
                 uploadImageOnly(id)
                 try {
                     createIngredient(updated.copy(ingredientId = id))
@@ -477,7 +535,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     Log.e("IngredientSync", "Publish failed", e)
                 }
             } else {
-                // Unpublishing: delete from Supabase
                 try {
                     com.example.smartpantry.storage.remote.deleteIngredient(id)
                 } catch (e: Exception) {
@@ -486,7 +543,4 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
-
-
 }

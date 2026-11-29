@@ -19,5 +19,6 @@ data class IngredientEntity(
     val createAt: Long? = null,
     val updateAt: Long? = null,
     val isPublish: Boolean? = null,
-    val userId: String? = null
+    val userId: String? = null,
+    val legacyCustomIngredientId: Long? = null
 )

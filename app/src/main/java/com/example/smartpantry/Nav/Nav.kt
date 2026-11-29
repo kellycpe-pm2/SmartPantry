@@ -61,11 +61,11 @@ import com.example.smartpantry.Screen.IngredientUI.CreateIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditInventoryScreen
 import com.example.smartpantry.Screen.IngredientUI.IngredientDetailScreen
+import com.example.smartpantry.Screen.IngredientUI.InventoryScreen
 import com.example.smartpantry.Screen.Profile.AccountSecurityScreen
 import com.example.smartpantry.Screen.Profile.ProfileScreen
 import com.example.smartpantry.viewmodel.ProfileViewModel
 import com.example.smartpantry.Screen.InventoryUI.AddInventoryFlowScreen
-import com.example.smartpantry.Screen.InventoryUI.InventoryScreen
 import com.example.smartpantry.Screen.RecipeUI.CreateRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.EditRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeDetailScreen
@@ -535,8 +535,13 @@ fun AppNavHost(
                                 navController.popBackStack(route = "add_ingredient", inclusive = true)
                             }
                         }
-                    },
-                    ingredientUserVm
+                    },{navController.navigate("add")},
+                    onEditIngredientClick = { id -> navController.navigate("edit_ingredient/$id") },
+
+                    vm =ingredientUserVm
+                    ,
+                    ingredientVm =  ingredientVm
+
                 )
             }
 

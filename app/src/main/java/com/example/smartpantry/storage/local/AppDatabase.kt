@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
         RecipeEntity::class,
         RecipeIngredientEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
