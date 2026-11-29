@@ -541,11 +541,14 @@ fun AppNavHost(
                     vm =ingredientUserVm
                     ,
                     ingredientVm =  ingredientVm,
-                    onTogglePublish = { ingredient, _ ->
+                    onTogglePublish = { ingredient, makePublic ->
                         val id = ingredient.ingredientId ?: return@AddInventoryFlowScreen
-                        ingredientVm.togglePublish(id, ingredient)
+                        ingredientVm.togglePublish(
+                            id = id,
+                            ing = ingredient,
+                            targetPublish = makePublic
+                        )
                     }
-
                 )
             }
 
