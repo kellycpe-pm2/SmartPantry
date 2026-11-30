@@ -6,12 +6,14 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -20,14 +22,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import com.example.smartpantry.Screen.RecipeUI.buildRecipePdf
-import com.example.smartpantry.Screen.RecipeUI.buildRecipeShareImage
+import com.example.smartpantry.Screen.RecipeUI.buildIngredientPdf
+import com.example.smartpantry.Screen.RecipeUI.buildIngredientShareImage
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
-import com.example.smartpantry.model.Recipe
-import com.example.smartpantry.viewmodel.RecipeDetailIngredient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -46,6 +47,7 @@ fun IngredientExportMenu(
     batches: List<IngredientUser> = emptyList(),
     onDismiss: () -> Unit
 ) {
+    val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pending by rememberSaveable { mutableStateOf<ByteArray?>(null) }
@@ -53,80 +55,35 @@ fun IngredientExportMenu(
     var error by remember { mutableStateOf<String?>(null) }
 
     val totalStock = batches.sumOf { it.quantity ?: 0.0 }
-    val primaryUnit = batches.firstOrNull()?.quantityUnit ?: ingredient.unit.orEmpty().ifBlank { "pcs" }
+    val primaryUnit = batches.firstOrNull()?.quantityUnit.orEmpty().ifBlank { ingredient.unit.orEmpty().ifBlank { "pcs" } }
+    val totalStockText = CommunityAlignedIngredientValidator.formatQuantity(totalStock, primaryUnit)
     val shelfLife = spFormatShelfLife(ingredient.minExpiredDuration, ingredient.maxExpiredDuration)
     val dateFmt = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
 
-    val descriptionText = buildString {
-        ingredient.category?.takeIf { it.isNotBlank() }?.let { appendLine("Category: $it") }
-        if (shelfLife != null) appendLine("Typical Shelf Life: $shelfLife")
-        if (batches.isNotEmpty()) appendLine("Current Stock: $totalStock $primaryUnit")
-        ingredient.description?.takeIf { it.isNotBlank() }?.let {
-            appendLine()
-            appendLine(it)
-        }
-    }.trim()
-
-    // Reuse existing Recipe card/PDF generators cleanly for Ingredient details & batches
-    val pseudoRecipe = remember(ingredient, batches) {
-        Recipe(
-            recipeId = ingredient.ingredientId,
-            recipeName = ingredient.ingredientName,
-            recipeCategory = ingredient.category ?: "Ingredient",
-            recipeImage = ingredient.localImagePath ?: ingredient.image,
-            description = descriptionText
-        )
-    }
-
-    val batchRows = remember(key1 = batches, key2 = ingredient) {
-        if (batches.isEmpty()) {
-            listOf(
-                RecipeDetailIngredient(
-                    ingredientId = ingredient.ingredientId ?: 0L,
-                    ingredientName = ingredient.ingredientName,
-                    requiredQuantity = ingredient.weight ?: 1.0,
-                    requiredUnit = ingredient.unit.orEmpty().ifBlank { "pcs" },
-                    availableQuantity = 0.0,
-                    availableUnit = ingredient.unit.orEmpty().ifBlank { "pcs" },
-                    description = descriptionText,
-                    expiryDate = 0L,
-                    image = ingredient.localImagePath ?: ingredient.image,
-                    category = ingredient.category ?: "Uncategorized"
-                )
-            )
-        } else {
-            batches.map { b ->
-                val expLabel = if (b.expiredDate > 0L) " (Exp: ${dateFmt.format(Date(b.expiredDate))})" else ""
-                RecipeDetailIngredient(
-                    ingredientId = ingredient.ingredientId ?: 0L,
-                    ingredientName = "${b.locationStorage ?: "Pantry"}$expLabel",
-                    requiredQuantity = b.quantity ?: 0.0,
-                    requiredUnit = b.quantityUnit.orEmpty(),
-                    availableQuantity = b.quantity ?: 0.0,
-                    availableUnit = b.quantityUnit.orEmpty(),
-                    description = descriptionText,
-                    expiryDate = b.expiredDate,
-                    image = ingredient.localImagePath ?: ingredient.image,
-                    category = ingredient.category ?: "Uncategorized"
-                )
-            }
-        }
-    }
-
-    val plain = remember(ingredient, batches) {
+    val plain = remember(ingredient, batches, totalStockText, shelfLife) {
         buildString {
             appendLine(ingredient.ingredientName)
-            if (descriptionText.isNotBlank()) appendLine(descriptionText)
+            appendLine("Category: ${ingredient.category?.takeIf { it.isNotBlank() } ?: "Uncategorized"}")
+            if (shelfLife != null) appendLine("Shelf Life: $shelfLife")
+            appendLine("Total Stock: $totalStockText $primaryUnit")
+            ingredient.description?.takeIf { it.isNotBlank() }?.let {
+                appendLine()
+                appendLine("ABOUT & STORAGE")
+                appendLine(it)
+            }
             if (batches.isNotEmpty()) {
                 appendLine()
-                appendLine("PANTRY BATCHES")
-                batches.forEach { b ->
+                appendLine("BATCHES & LOCATIONS")
+                batches.forEachIndexed { idx, b ->
+                    val loc = b.locationStorage.orEmpty().ifBlank { "Pantry" }
+                    val qtyFormatted = CommunityAlignedIngredientValidator.formatQuantity(b.quantity ?: 0.0, b.quantityUnit.orEmpty().ifBlank { primaryUnit })
+                    val unitFormatted = b.quantityUnit.orEmpty().ifBlank { primaryUnit }
                     val exp = if (b.expiredDate > 0L) " • Expires ${dateFmt.format(Date(b.expiredDate))}" else ""
-                    appendLine("• ${b.quantity ?: 0.0} ${b.quantityUnit.orEmpty()} in ${b.locationStorage ?: "Pantry"}$exp")
+                    appendLine("• Batch ${idx + 1} ($loc): $qtyFormatted $unitFormatted$exp")
                 }
             }
             appendLine("Created with SmartPantry")
-        }
+        }.trim()
     }
 
     val fileName = ingredient.ingredientName
@@ -182,147 +139,207 @@ fun IngredientExportMenu(
         )
     }
 
-    ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }) {
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = cs.surface
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Share & export", style = MaterialTheme.typography.titleLarge)
-            Text(ingredient.ingredientName, style = MaterialTheme.typography.bodyMedium)
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Share & export",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = cs.onSurface
+                )
+                Text(
+                    "${ingredient.ingredientName} • $totalStockText $primaryUnit across ${batches.size} ${if (batches.size == 1) "batch" else "batches"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
 
-            Button(
-                enabled = !busy,
-                onClick = {
-                    work {
-                        val bitmap = withContext(Dispatchers.Default) {
-                            buildRecipeShareImage(pseudoRecipe, batchRows)
-                        }
-                        val file = File(context.cacheDir, "ingredient_${UUID.randomUUID()}.png")
-                        try {
-                            withContext(Dispatchers.IO) {
-                                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+
+            // Group 1: Share actions grouped together
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = cs.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Share",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.primary
+                    )
+
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            work {
+                                val bitmap = withContext(Dispatchers.Default) {
+                                    buildIngredientShareImage(ingredient, batches, shelfLife, totalStockText)
+                                }
+                                val file = File(context.cacheDir, "ingredient_${UUID.randomUUID()}.png")
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                                    }
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                                shareFile(file, "image/png")
                             }
-                        } finally {
-                            bitmap.recycle()
-                        }
-                        shareFile(file, "image/png")
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Image, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Share Info & Batches Image", fontWeight = FontWeight.Bold)
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp),
-                shape = RoundedCornerShape(50)
-            ) {
-                Icon(Icons.Default.Share, null, Modifier.size(21.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Share Ingredient Image")
-            }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = {
-                        work {
-                            context.startActivity(
-                                Intent.createChooser(
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, plain)
-                                    },
-                                    "Share ingredient"
-                                )
-                            )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                work {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, plain)
+                                            },
+                                            "Share ingredient"
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.Share, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share Text", fontWeight = FontWeight.SemiBold)
                         }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Default.Share, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share")
-                }
 
-                Button(
-                    enabled = !busy,
-                    onClick = {
-                        work {
-                            pending = withContext(Dispatchers.Default) {
-                                buildRecipePdf(pseudoRecipe, batchRows)
-                            }
-                            savePdf.launch("$fileName.pdf")
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                work {
+                                    val bytes = withContext(Dispatchers.Default) {
+                                        buildIngredientPdf(ingredient, batches, shelfLife, totalStockText)
+                                    }
+                                    val file = File(context.cacheDir, "ingredient_${UUID.randomUUID()}.pdf")
+                                    withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+                                    shareFile(file, "application/pdf")
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share PDF", fontWeight = FontWeight.SemiBold)
                         }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save PDF")
+                    }
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Group 2: Save / Download file actions grouped together
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = cs.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = {
-                        pending = plain.toByteArray(Charsets.UTF_8)
-                        saveTxt.launch("$fileName.txt")
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.Download, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save TXT")
-                }
+                    Text(
+                        "Save to device",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.primary
+                    )
 
-                OutlinedButton(
-                    enabled = !busy,
-                    onClick = {
-                        work {
-                            val bytes = withContext(Dispatchers.Default) {
-                                buildRecipePdf(pseudoRecipe, batchRows)
-                            }
-                            val file = File(context.cacheDir, "ingredient_${UUID.randomUUID()}.pdf")
-                            withContext(Dispatchers.IO) { file.writeBytes(bytes) }
-                            shareFile(file, "application/pdf")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            enabled = !busy,
+                            onClick = {
+                                work {
+                                    pending = withContext(Dispatchers.Default) {
+                                        buildIngredientPdf(ingredient, batches, shelfLife, totalStockText)
+                                    }
+                                    savePdf.launch("$fileName.pdf")
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Save PDF", fontWeight = FontWeight.SemiBold)
                         }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Default.PictureAsPdf, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share PDF")
+
+                        FilledTonalButton(
+                            enabled = !busy,
+                            onClick = {
+                                pending = plain.toByteArray(Charsets.UTF_8)
+                                saveTxt.launch("$fileName.txt")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.Download, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Save TXT", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
 
             Text(
-                "Sharing options depend on which apps are installed and support the selected format.",
+                "Includes ingredient info, shelf life, and pantry batch locations/expiry. Available apps depend on your device.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = cs.onSurfaceVariant
             )
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            error?.let { Text(it, color = cs.error, style = MaterialTheme.typography.bodySmall) }
+            Spacer(Modifier.height(6.dp))
         }
     }
 }

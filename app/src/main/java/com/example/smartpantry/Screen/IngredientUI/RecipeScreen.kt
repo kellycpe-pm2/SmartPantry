@@ -31,7 +31,7 @@ import java.io.File
 @Composable
 fun RecipeScreen(
     onCreateClick: () -> Unit,
-    onRecipeClick: (Long) -> Unit,
+    onRecipeClick: @Composable (Long) -> Unit,
     onEditClick: (Long) -> Unit,
     recipeVm: recipe_vm = viewModel(),
     onBackClick: () -> Unit
