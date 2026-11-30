@@ -1,14 +1,13 @@
 package com.example.smartpantry.community
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -26,9 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.smartpantry.viewmodel.CommunityViewModel
 import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
+import com.example.smartpantry.viewmodel.CommunityViewModel
 import com.example.smartpantry.viewmodel.recipe_vm
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import java.io.File
 
@@ -110,6 +111,29 @@ internal fun CommunityHub(
   mine.associateBy { it.long("recipeId") }
  }
 
+ // Shared search query filter applied per section/part
+ val filteredRecs = remember(recs, search, mode) {
+  if (search.isBlank() || mode == "for_me") recs
+  else recs.filter { row ->
+   row.str("title").contains(search, ignoreCase = true) ||
+           row.str("recipeName").contains(search, ignoreCase = true) ||
+           row.str("description").contains(search, ignoreCase = true) ||
+           row.str("caption").contains(search, ignoreCase = true) ||
+           row.words("soonNames").any { it.contains(search, ignoreCase = true) }
+  }
+ }
+
+ val filteredPosts = remember(posts, search) {
+  if (search.isBlank()) posts
+  else posts.filter { row ->
+   row.str("title").contains(search, ignoreCase = true) ||
+           row.str("recipeName").contains(search, ignoreCase = true) ||
+           row.str("description").contains(search, ignoreCase = true) ||
+           row.str("caption").contains(search, ignoreCase = true) ||
+           row.str("author").contains(search, ignoreCase = true)
+  }
+ }
+
  val filteredLocalRecs = remember(localRecs, mine, publication, search) {
   localRecs.filter { rec ->
    val recId = rec.recipe.recipeId ?: 0L
@@ -127,17 +151,41 @@ internal fun CommunityHub(
   }
  }
 
+ val filteredMine = remember(mine, publication, search) {
+  mine.filter { row ->
+   val isPublished = row.flag("published")
+   val matchesPub = when (publication) {
+    "Published" -> isPublished
+    "Private" -> !isPublished
+    else -> true
+   }
+   val title = row.str("title").ifBlank { row.str("recipeName") }
+   val desc = row.str("description").ifBlank { row.str("caption") }
+   val matchesSearch = search.isBlank() ||
+           title.contains(search, ignoreCase = true) ||
+           desc.contains(search, ignoreCase = true)
+   matchesPub && matchesSearch
+  }
+ }
+
  Box(Modifier.fillMaxSize()) {
   Column {
    AnimatedVisibility(visible = showTools || mode != "post") {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
      Row(verticalAlignment = Alignment.CenterVertically) {
       OutlinedTextField(
-       search,
-       { onSearch(it.take(80)) },
-       Modifier.weight(1f),
+       value = search,
+       onValueChange = { onSearch(it.take(80)) },
+       modifier = Modifier.weight(1f),
        singleLine = true,
-       placeholder = { Text("Search recipes & ingredients") },
+       placeholder = {
+        Text(
+         text = "Search recipes & ingredients",
+         style = MaterialTheme.typography.labelMedium,
+         maxLines = 1,
+         overflow = TextOverflow.Ellipsis
+        )
+       },
        leadingIcon = { Icon(Icons.Default.Search, null) },
        trailingIcon = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -209,46 +257,59 @@ internal fun CommunityHub(
      if (mode == "post" || mode == "for_me") {
       item(key = "remote_rec_header") {
        Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("From your pantry", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(
+         "From your pantry",
+         Modifier.weight(1f),
+         style = MaterialTheme.typography.titleMedium,
+         fontWeight = FontWeight.Bold
+        )
         if (mode == "post") TextButton(onClick = { onMode("for_me") }) { Text("See all") }
        }
       }
       when {
-       recLoading && recs.isEmpty() -> item(key = "rec_loading") {
+       recLoading && filteredRecs.isEmpty() -> item(key = "rec_loading") {
         LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text("Checking pantry quantities and recipe ingredients…", style = MaterialTheme.typography.bodySmall)
+        Text(
+         "Checking pantry quantities and recipe ingredients…",
+         style = MaterialTheme.typography.bodySmall
+        )
        }
-       recFailed && recs.isEmpty() -> item(key = "rec_failed") {
+
+       recFailed && filteredRecs.isEmpty() -> item(key = "rec_failed") {
         HubNotice("Recommendations could not be refreshed. Check your connection and pull down to retry. Previously loaded results may be out of date.")
        }
-       recs.isEmpty() && !recLoading -> item(key = "rec_empty") {
+
+       filteredRecs.isEmpty() && !recLoading -> item(key = "rec_empty") {
         HubNotice(
-         if (pantryEmpty) "There is no available stock synced to the server. Add or sync stock in Pantry, then pull down to refresh."
+         if (search.isNotBlank()) "No pantry recommendations match \"$search\"."
+         else if (pantryEmpty) "There is no available stock synced to the server. Add or sync stock in Pantry, then pull down to refresh."
          else if (filters.words("mealTypes").isNotEmpty()) "No pantry recommendations match the selected meal types. Clear the Meal type filter or add meal types to your recipes."
-         else if (search.isNotBlank() && mode == "for_me") "No pantry recommendations match this search. Try another recipe name."
          else "No saved or published recipes match your available stock. Browse the community or add a recipe with ingredients."
         )
        }
       }
-      if (recs.isNotEmpty()) {
+      if (filteredRecs.isNotEmpty()) {
        if (mode == "post") item(key = "remote_rec_carousel") {
         Row(
          Modifier.horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min),
          horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-         pantryCarousel(recs).forEach { row ->
+         pantryCarousel(filteredRecs).forEach { row ->
           PantryImageCard(row, Modifier.width(176.dp)) { open(row) }
          }
         }
        } else {
-        items(recs, key = { "recommend_${it.long("recipeId")}" }) { row ->
+        items(filteredRecs, key = { "recommend_${it.long("recipeId")}" }) { row ->
          HubPost(
           row = row,
           userId = vm.userId,
           busy = busy,
           onOpen = { open(row) },
           onFavourite = {
-           vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", !row.flag("favourite")) }) {
+           vm.action(
+            "favourite",
+            row.long("id"),
+            buildJsonObject { put("enabled", !row.flag("favourite")) }) {
             vm.loadRecommendations(search)
            }
           },
@@ -272,31 +333,54 @@ internal fun CommunityHub(
 
      if (mode == "post" || mode == "saved") {
       if (mode == "post") item {
-       Text("Community posts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+       Text(
+        "Community posts",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold
+       )
       }
       if (failed) item {
        HubNotice("Recipes could not be refreshed. Check your connection and pull down to retry. Your saved forms are unchanged.")
       }
-      if (posts.isEmpty() && !loading && !failed) item {
+      if (filteredPosts.isEmpty() && !loading && !failed) item {
        HubNotice(
         if (mode == "saved") "No favourites match this search. Save a community recipe using its bookmark."
         else if (search.isNotBlank() || filters.isNotEmpty() || category != "All") "No published recipes match your search and filters. Try Reset in the filter panel."
         else "No recipes have been published yet. Tap + to create your first recipe."
        )
       }
-      items(posts, key = { "post_${it.long("id")}" }) { row ->
+      items(filteredPosts, key = { "post_${it.long("id")}" }) { row ->
        HubPost(
         row = row,
         userId = vm.userId,
         busy = busy,
         onOpen = { onOpenPost(row.long("id")) },
         onFavourite = {
-         vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", !row.flag("favourite")) }) {
-          if (mode == "saved") vm.feed("saved", search, category, keepVisible = true, filters = filters)
+         vm.action(
+          "favourite",
+          row.long("id"),
+          buildJsonObject { put("enabled", !row.flag("favourite")) }) {
+          if (mode == "saved") vm.feed(
+           "saved",
+           search,
+           category,
+           keepVisible = true,
+           filters = filters
+          )
           if (row.flag("favourite")) scope.launch {
-           if (snackbar.showSnackbar("Removed from favourites", "Undo") == SnackbarResult.ActionPerformed) {
+           if (snackbar.showSnackbar(
+             "Removed from favourites",
+             "Undo"
+            ) == SnackbarResult.ActionPerformed
+           ) {
             vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", true) }) {
-             if (mode == "saved") vm.feed("saved", search, category, keepVisible = true, filters = filters)
+             if (mode == "saved") vm.feed(
+              "saved",
+              search,
+              category,
+              keepVisible = true,
+              filters = filters
+             )
             }
            }
           }
@@ -311,7 +395,15 @@ internal fun CommunityHub(
       }
       if (more) item {
        OutlinedButton(
-        onClick = { vm.feed(if (mode == "saved") "saved" else "feed", search, category, true, filters = filters) },
+        onClick = {
+         vm.feed(
+          if (mode == "saved") "saved" else "feed",
+          search,
+          category,
+          true,
+          filters = filters
+         )
+        },
         enabled = !loading,
         modifier = Modifier.fillMaxWidth()
        ) { Text("Load more recipes") }
@@ -328,131 +420,140 @@ internal fun CommunityHub(
          color = c.primary
         )
        }
-       items(
-        items = filteredLocalRecs,
-        key = { "local_rec_${it.recipe.recipeId ?: it.recipe.recipeName.hashCode()}" }
-       ) { rec ->
-        val recId = rec.recipe.recipeId ?: 0L
-        val imgSource = rec.recipe.localRecipeImage?.takeIf { File(it).exists() }
-         ?: rec.recipe.recipeImage.orEmpty()
-        Surface(
-         shape = RoundedCornerShape(14.dp),
-         color = c.surface,
-         border = BorderStroke(1.dp, c.outlineVariant),
-         modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(14.dp))
-          .recipeCardLongPress(
-           onOpen = { if (recId > 0L) onOpenPersonal(recId) },
-           onLongPress = onLongPressPersonal?.let { cb ->
-            { if (recId > 0L) cb(recId, rec.recipe.recipeName) }
-           }
-          )
+       item(key = "local_rec_row") {
+        LazyRow(
+         modifier = Modifier.fillMaxWidth(),
+         horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-         Row(
-          modifier = Modifier.padding(10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp)
-         ) {
-          RecipePhoto(
-           url = imgSource,
-           modifier = Modifier
-            .size(74.dp)
-            .clip(RoundedCornerShape(12.dp))
-          )
-          Column(
-           modifier = Modifier.weight(1f),
-           verticalArrangement = Arrangement.spacedBy(2.dp)
-          ) {
-           Text(
-            text = rec.recipe.recipeName,
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-           )
-           Text(
-            text = "Matched ${rec.matchingCount}/${rec.totalIngredients} ingredients",
-            style = MaterialTheme.typography.bodySmall,
-            color = c.onSurfaceVariant
-           )
-           if (rec.missingIngredients.isNotEmpty()) {
-            Text(
-             text = "Missing: ${rec.missingIngredients.joinToString(", ")}",
-             style = MaterialTheme.typography.labelSmall,
-             color = c.error,
-             maxLines = 1,
-             overflow = TextOverflow.Ellipsis
-            )
-           }
-          }
+         items(
+          items = filteredLocalRecs,
+          key = { "local_rec_${it.recipe.recipeId ?: it.recipe.recipeName.hashCode()}" }
+         ) { rec ->
+          val recId = rec.recipe.recipeId ?: 0L
+          val imgSource = rec.recipe.localRecipeImage?.takeIf { File(it).exists() }
+           ?: rec.recipe.recipeImage.orEmpty()
           Surface(
-           shape = RoundedCornerShape(50),
-           color = c.primaryContainer
+           shape = RoundedCornerShape(14.dp),
+           color = c.surface,
+           border = BorderStroke(1.dp, c.outlineVariant),
+           modifier = Modifier
+            .width(280.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .recipeCardLongPress(
+             onOpen = { if (recId > 0L) onOpenPersonal(recId) },
+             onLongPress = onLongPressPersonal?.let { cb ->
+              { if (recId > 0L) cb(recId, rec.recipe.recipeName) }
+             }
+            )
           ) {
-           Text(
-            text = "${rec.displayPercentage}%",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = c.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-           )
+           Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+           ) {
+            RecipePhoto(
+             url = imgSource,
+             modifier = Modifier
+              .size(64.dp)
+              .clip(RoundedCornerShape(12.dp))
+            )
+            Column(
+             modifier = Modifier.weight(1f),
+             verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+             Text(
+              text = rec.recipe.recipeName,
+              fontWeight = FontWeight.Bold,
+              style = MaterialTheme.typography.titleSmall,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+             )
+             Text(
+              text = "Matched ${rec.matchingCount}/${rec.totalIngredients} ingredients",
+              style = MaterialTheme.typography.bodySmall,
+              color = c.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+             )
+             if (rec.missingIngredients.isNotEmpty()) {
+              Text(
+               text = "Missing: ${rec.missingIngredients.joinToString(", ")}",
+               style = MaterialTheme.typography.labelSmall,
+               color = c.error,
+               maxLines = 1,
+               overflow = TextOverflow.Ellipsis
+              )
+             }
+            }
+            Surface(
+             shape = RoundedCornerShape(50),
+             color = c.primaryContainer
+            ) {
+             Text(
+              text = "${rec.displayPercentage}%",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = c.onPrimaryContainer,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+             )
+            }
+           }
           }
          }
         }
        }
       }
 
-      val rows = mine
-       .filter { publication == "All" || (publication == "Published" && it.flag("published")) || (publication == "Private" && !it.flag("published")) }
-       .filter {
-        search.isBlank() ||
-                it.str("title").contains(search, true) ||
-                it.words("ingredientNames").any { name -> name.contains(search, true) }
-       }
-      if (rows.isNotEmpty() && filteredLocalRecs.isNotEmpty()) {
-       item(key = "all_personal_header") {
-        Text(
-         "All personal recipes",
-         style = MaterialTheme.typography.titleMedium,
-         fontWeight = FontWeight.Bold
+      item(key = "my_recipes_header") {
+       Text(
+        "My recipes",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold
+       )
+      }
+
+      if (filteredMine.isEmpty() && !loading) {
+       item(key = "my_recipes_empty") {
+        HubNotice(
+         if (search.isNotBlank() || publication != "All") {
+          "No personal recipes match your current search or status filter."
+         } else {
+          "You haven't created any recipes yet. Tap + to create your first recipe."
+         }
         )
        }
-      }
-      if (rows.isEmpty() && filteredLocalRecs.isEmpty() && !loading && !localRecLoading) item {
-       HubNotice("No personal recipes match. Tap + to create a recipe, then publish it when you are ready.")
-      }
-      items(rows, key = { "mine_${it.long("id")}" }) { row ->
-       val personalId = row.long("id")
-       val titleText = row.str("title")
-       val card = buildJsonObject {
-        row.forEach { (k, v) -> put(k, v) }
-        put("id", row.long("postId"))
-        put("recipeId", personalId)
-        put("author", "You")
-        put("owner", vm.userId)
-        put("showFavourite", false)
+      } else {
+       items(
+        items = filteredMine,
+        key = {
+         val pid = it.long("id")
+         val rid = it.long("recipeId")
+         "mine_${if (pid > 0L) "p_$pid" else "r_$rid"}_${it.hashCode()}"
+        }
+       ) { row ->
+        val personalId = row.long("recipeId").takeIf { it > 0L } ?: row.long("id")
+        val title = row.str("title").ifBlank { row.str("recipeName") }
+        HubPost(
+         row = row,
+         userId = vm.userId,
+         busy = busy,
+         onOpen = { open(row) },
+         onFavourite = {},
+         onEditPost = { onEditPost(row) },
+         onEditRecipe = { onEditRecipe(row) },
+         onRemove = { onRemovePost(row) },
+         compact = true,
+         onLongPress = onLongPressPersonal?.let { cb ->
+          { if (personalId > 0L) cb(personalId, title) }
+         }
+        )
        }
-       HubPost(
-        row = card,
-        userId = vm.userId,
-        busy = busy,
-        onOpen = {
-         if (row.flag("published")) onOpenPost(row.long("postId"))
-         else onOpenPersonal(personalId)
-        },
-        onFavourite = {},
-        onEditPost = {},
-        onEditRecipe = {},
-        onRemove = {},
-        compact = true,
-        onLongPress = onLongPressPersonal?.let { cb -> { cb(personalId, titleText) } }
-       )
       }
      }
     }
    }
   }
+
   SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
   FloatingActionButton(
    onClick = onCreate,
