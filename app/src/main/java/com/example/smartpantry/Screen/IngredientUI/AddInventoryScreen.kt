@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.smartpantry.Screen.IngredientUI.CommunityAlignedIngredientValidator
 import com.example.smartpantry.Screen.IngredientUI.SpPillBadge
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
@@ -1214,7 +1215,7 @@ fun AddInventoryFlowScreen(
 
                 OutlinedTextField(
                     value = editName,
-                    onValueChange = { editName = it.take(100); editError = "" },
+                    onValueChange = { editName = CommunityAlignedIngredientValidator.sanitizeName(it); editError = "" },
                     label = { Text("Ingredient name *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1224,7 +1225,23 @@ fun AddInventoryFlowScreen(
                 CompactDropdownField(
                     label = "Category",
                     value = editCategory,
-                    options = listOf("Vegetable", "Fruit", "Meat", "Dairy", "Grain", "Spice", "Other"),
+                    options = listOf(
+                        "Vegetable",
+                        "Fruit",
+                        "Meat",
+                        "Poultry",
+                        "Seafood",
+                        "Dairy & Eggs",
+                        "Grains & Noodles",
+                        "Legumes & Nuts",
+                        "Oils & Fats",
+                        "Spices & Herbs",
+                        "Condiments & Sauces",
+                        "Baking & Sweeteners",
+                        "Canned & Jarred",
+                        "Frozen Foods",
+                        "Beverages",
+                        "Other"),
                     onSelected = { editCategory = it }
                 )
 
@@ -1260,7 +1277,7 @@ fun AddInventoryFlowScreen(
 
                 OutlinedTextField(
                     value = editDescription,
-                    onValueChange = { editDescription = it.take(300) },
+                    onValueChange = { editDescription = CommunityAlignedIngredientValidator.sanitizeDescription(it); editError = "" },
                     label = { Text("Storage notes / description") },
                     minLines = 2,
                     maxLines = 4,
@@ -1306,27 +1323,31 @@ fun AddInventoryFlowScreen(
                     text = "Update Ingredient",
                     icon = Icons.Default.Check,
                     onClick = {
-                        val cleanName = editName.trim()
-                        val parsedW = editWeight.toDoubleOrNull()
+                        val check = CommunityAlignedIngredientValidator.validate(
+                            rawName = editName,
+                            rawQuantity = editWeight,
+                            rawUnit = editUnit,
+                            rawDescription = editDescription,
+                            allowZero = false
+                        )
                         val duplicate = allIngredients.any {
                             it.ingredientId != targetIng.ingredientId &&
-                                    it.ingredientName.equals(cleanName, ignoreCase = true)
+                                    it.ingredientName.equals(check.name, ignoreCase = true)
                         }
                         when {
-                            cleanName.length < 2 -> editError = "Ingredient name must be at least 2 characters."
-                            duplicate -> editError = "\"$cleanName\" already exists in the catalogue."
-                            parsedW == null || parsedW <= 0.0 -> editError = "Default quantity must be greater than 0."
+                            !check.isValid -> editError = check.nameError ?: check.quantityError ?: check.descriptionError ?: "Invalid input."
+                            duplicate -> editError = "\"${check.name}\" already exists in the catalogue."
                             else -> {
                                 val updated = targetIng.copy(
-                                    ingredientName = cleanName,
+                                    ingredientName = check.name,
                                     category = editCategory,
-                                    weight = parsedW,
-                                    unit = editUnit,
-                                    description = editDescription.trim(),
+                                    weight = check.quantityValue,
+                                    unit = check.unit,
+                                    description = check.description,
                                     isPublish = editIsPublish
                                 )
                                 editingIngredient = null
-                                performUpdateIngredient(updated, "Successfully updated \"$cleanName\".")
+                                performUpdateIngredient(updated, "Successfully updated \"${check.name}\".")
                             }
                         }
                     }
@@ -1672,13 +1693,20 @@ fun AddInventoryFlowScreen(
                     text = "Confirm & add to batch list",
                     icon = Icons.Default.Check,
                     onClick = {
-                        val parsedQty = qty.toDoubleOrNull()
-                        if (parsedQty == null || parsedQty <= 0.0) {
-                            fieldError = "Please enter a valid quantity greater than 0."
+                        val batchCheck = CommunityAlignedIngredientValidator.validate(
+                            rawName = ingredient.ingredientName,
+                            rawQuantity = qty,
+                            rawUnit = unit,
+                            rawDescription = ingredient.description.orEmpty(),
+                            allowZero = false
+                        )
+                        val parsedQty = batchCheck.quantityValue
+                        if (!batchCheck.isValid || parsedQty == null || parsedQty <= 0.0) {
+                            fieldError = batchCheck.quantityError ?: "Please enter a valid quantity greater than 0."
                             return@SpPrimaryGradientButton
                         }
                         val targetId = ingredient.ingredientId ?: return@SpPrimaryGradientButton
-                        val cleanUnit = unit.ifBlank { "pcs" }
+                        val cleanUnit = batchCheck.unit
                         val cleanLoc = location.ifBlank { "Pantry" }
                         vm.stageItem(
                             ingredientId = targetId,
@@ -1689,7 +1717,7 @@ fun AddInventoryFlowScreen(
                             userId = currentUserId
                         )
                         configuringIngredient = null
-                        successMessage = "Staged ${quantityText(parsedQty)} $cleanUnit of \"${ingredient.ingredientName}\" ($cleanLoc)."
+                        successMessage = "Staged ${batchCheck.quantityText} $cleanUnit of \"${ingredient.ingredientName}\" ($cleanLoc)."
                     }
                 )
             }

@@ -54,7 +54,6 @@ private fun convertCreateIngredientQuantity(
     }
     return quantityText(converted)
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateIngredientScreen(
@@ -65,19 +64,26 @@ fun CreateIngredientScreen(
     val palette = spSemanticPalette()
 
     val state by vm.uiState.collectAsState()
-    val unitOptions = listOf( "g", "kg", "mL", "L")
+    val unitOptions = listOf("g", "kg", "mL", "L")
     val categoryOptions = listOf(
-        "Vegetables",
-        "Fruits",
-        "Meat & Poultry",
+        "Vegetable",
+        "Fruit",
+        "Meat",
+        "Poultry",
         "Seafood",
         "Dairy & Eggs",
-        "Grains & Staples",
-        "Condiments",
+        "Grains & Noodles",
+        "Legumes & Nuts",
+        "Oils & Fats",
+        "Spices & Herbs",
+        "Condiments & Sauces",
+        "Baking & Sweeteners",
+        "Canned & Jarred",
+        "Frozen Foods",
+        "Beverages",
         "Other"
     )
 
-    // No default values: saved across back navigation via rememberSaveable
     var name by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("") }
     var quantity by rememberSaveable { mutableStateOf("") }
@@ -94,6 +100,7 @@ fun CreateIngredientScreen(
     var unitError by remember { mutableStateOf<String?>(null) }
     var minExpiryError by remember { mutableStateOf<String?>(null) }
     var maxExpiryError by remember { mutableStateOf<String?>(null) }
+    var descriptionError by remember { mutableStateOf<String?>(null) }
 
     fun resetAllFields() {
         name = ""
@@ -111,6 +118,7 @@ fun CreateIngredientScreen(
         unitError = null
         minExpiryError = null
         maxExpiryError = null
+        descriptionError = null
         vm.clearError()
         vm.onNameChange("")
         vm.onCategoryChange("")
@@ -150,19 +158,24 @@ fun CreateIngredientScreen(
             onApply = {
                 vm.applyAiSuggestion()
                 val updated = vm.uiState.value
-                if (updated.ingredientName.isNotBlank()) name = updated.ingredientName
+                if (updated.ingredientName.isNotBlank()) {
+                    name = CommunityAlignedIngredientValidator.sanitizeName(updated.ingredientName)
+                }
                 if (updated.category.isNotBlank()) category = updated.category
                 if (updated.quantityText.isNotBlank()) quantity = updated.quantityText
                 if (updated.unit.isNotBlank()) unit = updated.unit
                 if (updated.minExpiryDays.isNotBlank()) minExpiry = updated.minExpiryDays
                 if (updated.maxExpiryDays.isNotBlank()) maxExpiry = updated.maxExpiryDays
-                if (updated.description.isNotBlank()) description = updated.description
+                if (updated.description.isNotBlank()) {
+                    description = CommunityAlignedIngredientValidator.sanitizeDescription(updated.description)
+                }
                 nameError = null
                 categoryError = null
                 quantityError = null
                 unitError = null
                 minExpiryError = null
                 maxExpiryError = null
+                descriptionError = null
             },
             onChatInputChange = vm::onAiChatInputChange,
             onSendChat = vm::sendAiChatMessage
@@ -170,31 +183,28 @@ fun CreateIngredientScreen(
     }
 
     fun validateAndSubmit() {
-        val cleanName = name.trim()
-        nameError = when {
-            cleanName.isBlank() -> "Required"
-            cleanName.length < 2 -> "At least 2 chars"
-            cleanName.length > 100 -> "Max 100 chars"
-            else -> null
+        val coreCheck = CommunityAlignedIngredientValidator.validate(
+            rawName = name,
+            rawQuantity = quantity,
+            rawUnit = unit,
+            rawDescription = description,
+            allowZero = false
+        )
+        name = CommunityAlignedIngredientValidator.sanitizeName(name)
+        description = coreCheck.description
+        if (coreCheck.isValid && coreCheck.quantityText.isNotBlank()) {
+            quantity = coreCheck.quantityText
         }
 
+        nameError = coreCheck.nameError
+        descriptionError = coreCheck.descriptionError
         categoryError = if (category.isBlank()) "Required" else null
-
-        val parsedQty = quantity.trim().toDoubleOrNull()
-        quantityError = when {
-            quantity.isBlank() -> "Required"
-            parsedQty == null || parsedQty.isNaN() || !parsedQty.isFinite() -> "Invalid number"
-            parsedQty <= 0.0 -> "Must be > 0"
-            parsedQty > 100000.0 -> "Max 100,000"
-            else -> null
-        }
-
+        quantityError = if (quantity.isBlank()) "Required" else coreCheck.quantityError
         unitError = if (unit.isBlank()) "Required" else null
 
         val minD = minExpiry.trim().toIntOrNull()
         val maxD = maxExpiry.trim().toIntOrNull()
 
-        // Non-null required validation for both min and max shelf life
         minExpiryError = when {
             minExpiry.isBlank() -> "Min days required"
             minD == null || minD < 1 -> "Must be >= 1 day"
@@ -210,7 +220,9 @@ fun CreateIngredientScreen(
             else -> null
         }
 
-        val isValid = nameError == null &&
+        val isValid = coreCheck.isValid &&
+                nameError == null &&
+                descriptionError == null &&
                 categoryError == null &&
                 quantityError == null &&
                 unitError == null &&
@@ -219,13 +231,13 @@ fun CreateIngredientScreen(
 
         if (!isValid) return
 
-        vm.onNameChange(cleanName)
+        vm.onNameChange(coreCheck.name)
         vm.onCategoryChange(category.trim())
-        vm.onQuantityChange(quantity.trim())
-        vm.onUnitChange(unit.trim())
+        vm.onQuantityChange(coreCheck.quantityText)
+        vm.onUnitChange(coreCheck.unit)
         vm.onMinExpiryChange(minExpiry.trim())
         vm.onMaxExpiryChange(maxExpiry.trim())
-        vm.onDescriptionChange(description.trim())
+        vm.onDescriptionChange(coreCheck.description)
         if (imageUriText.isNotBlank()) vm.onImagePicked(imageUriText)
         vm.setPublishOnCreate(!isPrivate)
         vm.create()
@@ -236,7 +248,6 @@ fun CreateIngredientScreen(
             .fillMaxSize()
             .background(cs.background)
     ) {
-        // 1. Top Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -337,7 +348,6 @@ fun CreateIngredientScreen(
             }
         }
 
-        // 2. Scrollable Balanced Form Card
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -356,7 +366,6 @@ fun CreateIngredientScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Photo row
                     val previewUrl = imageUriText.ifBlank { state.imagePath.orEmpty() }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -427,20 +436,18 @@ fun CreateIngredientScreen(
                         }
                     }
 
-                    // Name field (full width)
                     CreateBalancedField(
                         label = "Ingredient Name *",
                         value = name,
                         onValueChange = {
-                            name = it.take(100)
+                            name = CommunityAlignedIngredientValidator.sanitizeName(it)
                             nameError = null
                             vm.onNameChange(name)
                         },
-                        placeholder = "Enter ingredient name",
+                        placeholder = "Enter ingredient name (max 50 chars)",
                         errorText = nameError
                     )
 
-                    // Row 1: Category & Unit (equal 50/50 split)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -478,7 +485,6 @@ fun CreateIngredientScreen(
                         }
                     }
 
-                    // Row 2: Quantity (full width or paired with unit conversion)
                     CreateBalancedField(
                         label = "Quantity *",
                         value = quantity,
@@ -492,7 +498,6 @@ fun CreateIngredientScreen(
                         errorText = quantityError
                     )
 
-                    // Row 3: Min Shelf Life & Max Shelf Life (equal 50/50 split, both non-null required)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -529,20 +534,20 @@ fun CreateIngredientScreen(
                         }
                     }
 
-                    // Storage Advice
                     CreateBalancedField(
                         label = "Storage Advice",
                         value = description,
                         onValueChange = {
-                            description = it.take(500)
+                            description = CommunityAlignedIngredientValidator.sanitizeDescription(it)
+                            descriptionError = null
                             vm.onDescriptionChange(description)
                         },
-                        placeholder = "Optional storage notes",
+                        placeholder = "Optional storage notes (max 5000 chars)",
                         singleLine = false,
-                        minLines = 2
+                        minLines = 2,
+                        errorText = descriptionError
                     )
 
-                    // Privacy toggle row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
