@@ -1458,9 +1458,8 @@ fun AddInventoryFlowScreen(
         )
     }
 
-    // ========================================================================
-    // BOTTOM SHEET 1: CONFIGURE PANTRY BATCH (ERROR AT TOP + UNIT QTY CONV)
-    // ========================================================================
+
+
     configuringIngredient?.let { ingredient ->
         val defaultQty = ingredient.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1"
         var qty by remember(ingredient) { mutableStateOf(defaultQty) }
@@ -1474,19 +1473,7 @@ fun AddInventoryFlowScreen(
                 }
             )
         }
-
-        val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
-        val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
-
-        fun zoneMaxDaysFor(loc: String): Int = when (loc.trim().lowercase()) {
-            "freezer" -> 365
-            "fridge" -> 30
-            else -> 1095
-        }
-
-        val zoneMaxDays = zoneMaxDaysFor(location)
-        val initialDays = (maxD ?: minD ?: 7).coerceIn(1, zoneMaxDays.coerceAtLeast(1))
-
+        val initialDays = (ingredient.maxExpiredDuration ?: ingredient.minExpiredDuration)?.toInt()?.takeIf { it > 0 } ?: 7
         var daysText by remember(ingredient) { mutableStateOf(initialDays.toString()) }
         var expiryMillis by remember(ingredient) {
             mutableLongStateOf(
@@ -1499,35 +1486,7 @@ fun AddInventoryFlowScreen(
         }
         var fieldError by remember { mutableStateOf("") }
         val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
-
-        fun setExpiryFromDays(days: Int) {
-            val clamped = days.coerceIn(0, 3650)
-            expiryMillis = Calendar.getInstance().apply {
-                add(Calendar.DAY_OF_YEAR, clamped)
-                set(Calendar.HOUR_OF_DAY, 23)
-                set(Calendar.MINUTE, 59)
-            }.timeInMillis
-        }
-
-        fun validateExpiryDays(days: Int?): String {
-            if (days == null) return "Enter a valid number of days (0 or more)."
-            if (days < 0) return "Expiry days cannot be negative."
-            if (days > 3650) return "Expiry days cannot exceed 3,650 days."
-            if (minD != null && maxD != null && (days < minD || days > maxD)) {
-                return "Recommended shelf life for ${ingredient.ingredientName} is minD–maxD days."
-            }
-            if (minD != null && days < minD) {
-                return "Minimum recommended shelf life is $minD days."
-            }
-            if (maxD != null && days > maxD) {
-                return "Maximum recommended shelf life is $maxD days."
-            }
-            val currentZoneMax = zoneMaxDaysFor(location)
-            if (days > currentZoneMax) {
-                return "For $location storage, enter up to $currentZoneMax days or change storage zone."
-            }
-            return ""
-        }
+        val allUnits = remember { listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch") }
 
         ModalBottomSheet(
             onDismissRequest = { configuringIngredient = null },
@@ -1573,52 +1532,74 @@ fun AddInventoryFlowScreen(
                     }
                 }
 
-                if (minD != null || maxD != null) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cs.surfaceVariant,
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                ingredient.weight?.takeIf { it > 0.0 }?.let { w ->
+                    val u = ingredient.unit.orEmpty().ifBlank { "pcs" }
+                    Text(
+                        text = "Unit reference: 1 count/pack unit = ${quantityText(w)} $u",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (ingredient.minExpiredDuration != null || ingredient.maxExpiredDuration != null) {
+                    val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
+                    val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
+                    if (minD != null || maxD != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = cs.surfaceVariant,
+                            border = BorderStroke(1.dp, cs.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = when {
-                                    minD != null && maxD != null -> "Shelf life: minD–{maxD}d"
-                                    maxD != null -> "Max shelf life: ${maxD}d"
-                                    else -> "Min shelf life: ${minD}d"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = cs.primary
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (minD != null) {
-                                    SpPillBadge(
-                                        text = "Min ${minD}d",
-                                        bg = if (daysText == minD.toString()) cs.primary else cs.surface,
-                                        fg = if (daysText == minD.toString()) cs.onPrimary else cs.primary,
-                                        modifier = Modifier.clickable {
-                                            daysText = minD.toString()
-                                            setExpiryFromDays(minD)
-                                            fieldError = validateExpiryDays(minD)
-                                        }
-                                    )
-                                }
-                                if (maxD != null) {
-                                    SpPillBadge(
-                                        text = "Max ${maxD}d",
-                                        bg = if (daysText == maxD.toString()) cs.primary else cs.surface,
-                                        fg = if (daysText == maxD.toString()) cs.onPrimary else cs.primary,
-                                        modifier = Modifier.clickable {
-                                            daysText = maxD.toString()
-                                            setExpiryFromDays(maxD)
-                                            fieldError = validateExpiryDays(maxD)
-                                        }
-                                    )
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = when {
+                                        minD != null && maxD != null -> "Shelf life: $minD–${maxD}d"
+                                        maxD != null -> "Max shelf life: ${maxD}d"
+                                        else -> "Min shelf life: ${minD}d"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.primary
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (minD != null) {
+                                        SpPillBadge(
+                                            text = "Min ${minD}d",
+                                            bg = if (daysText == minD.toString()) cs.primary else cs.surface,
+                                            fg = if (daysText == minD.toString()) cs.onPrimary else cs.primary,
+                                            modifier = Modifier.clickable {
+                                                daysText = minD.toString()
+                                                fieldError = ""
+                                                expiryMillis = Calendar.getInstance().apply {
+                                                    add(Calendar.DAY_OF_YEAR, minD)
+                                                    set(Calendar.HOUR_OF_DAY, 23)
+                                                    set(Calendar.MINUTE, 59)
+                                                }.timeInMillis
+                                            }
+                                        )
+                                    }
+                                    if (maxD != null) {
+                                        SpPillBadge(
+                                            text = "Max ${maxD}d",
+                                            bg = if (daysText == maxD.toString()) cs.primary else cs.surface,
+                                            fg = if (daysText == maxD.toString()) cs.onPrimary else cs.primary,
+                                            modifier = Modifier.clickable {
+                                                daysText = maxD.toString()
+                                                fieldError = ""
+                                                expiryMillis = Calendar.getInstance().apply {
+                                                    add(Calendar.DAY_OF_YEAR, maxD)
+                                                    set(Calendar.HOUR_OF_DAY, 23)
+                                                    set(Calendar.MINUTE, 59)
+                                                }.timeInMillis
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1639,7 +1620,7 @@ fun AddInventoryFlowScreen(
                         CompactDropdownField(
                             label = "Unit",
                             value = unit,
-                            options = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch"),
+                            options = allUnits,
                             onSelected = { newUnit ->
                                 qty = convertQuantityWithUnitWeight(
                                     currentText = qty,
@@ -1653,6 +1634,41 @@ fun AddInventoryFlowScreen(
                             }
                         )
                     }
+                }
+
+                val parsedQtyNum = qty.trim().toDoubleOrNull()
+                val equivalentLines = remember(qty, unit, ingredient.weight, ingredient.unit) {
+                    if (parsedQtyNum == null || !parsedQtyNum.isFinite() || parsedQtyNum <= 0.0) {
+                        emptyList()
+                    } else {
+                        allUnits
+                            .filterNot { it.equals(unit, ignoreCase = true) }
+                            .mapNotNull { target ->
+                                val converted = convertQuantityWithUnitWeight(
+                                    currentText = qty,
+                                    fromUnit = unit,
+                                    toUnit = target,
+                                    unitQuantity = ingredient.weight,
+                                    unitQuantityUnit = ingredient.unit
+                                )
+                                if (converted != qty.trim() && converted.toDoubleOrNull() != null) {
+                                    "$converted $target"
+                                } else {
+                                    null
+                                }
+                            }
+                            .distinct()
+                            .take(3)
+                    }
+                }
+
+                if (equivalentLines.isNotEmpty() && parsedQtyNum != null) {
+                    Text(
+                        text = "${quantityText(parsedQtyNum)} $unit ≈ ${equivalentLines.joinToString(" · ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
 
                 Text(
@@ -1671,11 +1687,7 @@ fun AddInventoryFlowScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    location = spot
-                                    val d = daysText.toIntOrNull()
-                                    fieldError = if (d != null) validateExpiryDays(d) else ""
-                                }
+                                .clickable { location = spot; fieldError = "" }
                         ) {
                             Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                 Text(
@@ -1689,31 +1701,26 @@ fun AddInventoryFlowScreen(
                     }
                 }
 
-                val parsedDaysForCheck = daysText.toIntOrNull()
-                val expiryValidationMsg = if (daysText.isBlank()) "" else validateExpiryDays(parsedDaysForCheck)
-
                 OutlinedTextField(
                     value = daysText,
                     onValueChange = { input ->
                         val digits = input.filter(Char::isDigit).take(4)
                         daysText = digits
+                        fieldError = ""
                         val d = digits.toIntOrNull()
                         if (d != null) {
-                            setExpiryFromDays(d)
-                            fieldError = validateExpiryDays(d)
+                            expiryMillis = Calendar.getInstance().apply {
+                                add(Calendar.DAY_OF_YEAR, d.coerceIn(0, 3650))
+                                set(Calendar.HOUR_OF_DAY, 23)
+                                set(Calendar.MINUTE, 59)
+                            }.timeInMillis
                         } else {
                             expiryMillis = 0L
-                            fieldError = ""
                         }
                     },
-                    isError = expiryValidationMsg.isNotBlank(),
                     label = { Text("Expires in (days)") },
                     supportingText = {
-                        when {
-                            expiryValidationMsg.isNotBlank() -> Text(expiryValidationMsg, color = cs.error)
-                            expiryMillis > 0L -> Text("Expiry date: ${dateFormat.format(Date(expiryMillis))} (max ${zoneMaxDays}d in $location)")
-                            else -> Text("Enter days (0 = today) or tap calendar")
-                        }
+                        Text(if (expiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(expiryMillis))}" else "Enter days or tap calendar")
                     },
                     trailingIcon = {
                         IconButton(onClick = {
@@ -1729,7 +1736,7 @@ fun AddInventoryFlowScreen(
                                         (picked.timeInMillis - System.currentTimeMillis()).coerceAtLeast(0L)
                                     ).toInt()
                                     daysText = diffDays.toString()
-                                    fieldError = validateExpiryDays(diffDays)
+                                    fieldError = ""
                                 },
                                 cal.get(Calendar.YEAR),
                                 cal.get(Calendar.MONTH),
@@ -1763,14 +1770,6 @@ fun AddInventoryFlowScreen(
                             fieldError = batchCheck.quantityError ?: "Please enter a valid quantity greater than 0."
                             return@SpPrimaryGradientButton
                         }
-
-                        val daysVal = daysText.toIntOrNull()
-                        val expErr = validateExpiryDays(daysVal)
-                        if (expErr.isNotBlank() || daysVal == null) {
-                            fieldError = expErr.ifBlank { "Enter a valid number of days." }
-                            return@SpPrimaryGradientButton
-                        }
-
                         val targetId = ingredient.ingredientId ?: return@SpPrimaryGradientButton
                         val cleanUnit = batchCheck.unit
                         val cleanLoc = location.ifBlank { "Pantry" }
@@ -1788,8 +1787,7 @@ fun AddInventoryFlowScreen(
                 )
             }
         }
-    }
-}
+    }}
 
 @Composable
 private fun ManageActionRow(

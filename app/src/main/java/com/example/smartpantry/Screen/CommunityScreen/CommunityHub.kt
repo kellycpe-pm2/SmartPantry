@@ -537,7 +537,7 @@ internal fun CommunityHub(
          row = row,
          userId = vm.userId,
          busy = busy,
-         onOpen = { open(row) },
+         onOpen = { if (personalId > 0L) onOpenPersonal(personalId) },
          onFavourite = {},
          onEditPost = { onEditPost(row) },
          onEditRecipe = { onEditRecipe(row) },
