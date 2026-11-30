@@ -54,6 +54,7 @@ private fun convertCreateIngredientQuantity(
     }
     return quantityText(converted)
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateIngredientScreen(
@@ -119,15 +120,15 @@ fun CreateIngredientScreen(
         minExpiryError = null
         maxExpiryError = null
         descriptionError = null
-        vm.clearError()
-        vm.onNameChange("")
-        vm.onCategoryChange("")
-        vm.onQuantityChange("")
-        vm.onUnitChange("")
-        vm.onMinExpiryChange("")
-        vm.onMaxExpiryChange("")
-        vm.onDescriptionChange("")
-        vm.onImagePicked("")
+        vm.clearForm()
+        vm.onImagePicked(null)
+    }
+
+    val handleBack: () -> Unit = {
+        if (!state.isSaving) {
+            resetAllFields()
+            onBackClick()
+        }
     }
 
     val openCamera = rememberCameraCapture { uri: Uri ->
@@ -262,7 +263,7 @@ fun CreateIngredientScreen(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onBackClick)
+                    .clickable(onClick = handleBack)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -749,3 +750,4 @@ private fun CreateBalancedDropdown(
         }
     }
 }
+
