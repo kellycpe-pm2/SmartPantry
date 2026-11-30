@@ -80,6 +80,7 @@ import com.example.smartpantry.viewmodel.IngredientViewModel
 import com.example.smartpantry.viewmodel.recipe_vm
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.serialization.json.longOrNull
 
 data class BottomNavItem(
     val route: String,
@@ -302,7 +303,10 @@ fun AppNavHost(
                     onBackClick = { navController.popBackStack() },
                     onEditClick = { navController.navigate("edit_ingredient/$id") },
                     onAddInventoryClick = { _ -> navController.navigate("add_ingredient") },
-                    onRecipeClick = { recipeId -> navController.navigate("recipe_detail/$recipeId") },
+                    onRecipeClick = { rId ->
+                            navController.navigate("community_post/${-rId}")
+
+                    },
                     ingredientVm = ingredientVm,
                     inventoryVm = ingredientUserVm,
                     recipeVm = recipeVm

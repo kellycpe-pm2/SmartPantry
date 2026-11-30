@@ -516,7 +516,7 @@ fun CreateIngredientScreen(
                                     maxExpiryError = null
                                     vm.onMinExpiryChange(minExpiry)
                                 },
-                                placeholder = "Min days",
+                                placeholder = "Min days (1–3650)",
                                 keyboardType = KeyboardType.Number,
                                 errorText = minExpiryError
                             )
@@ -531,7 +531,7 @@ fun CreateIngredientScreen(
                                     maxExpiryError = null
                                     vm.onMaxExpiryChange(maxExpiry)
                                 },
-                                placeholder = "Max days",
+                                placeholder = "Max days (1–3650)",
                                 keyboardType = KeyboardType.Number,
                                 errorText = maxExpiryError
                             )
@@ -753,3 +753,6 @@ private fun CreateBalancedDropdown(
         }
     }
 }
+
+
+

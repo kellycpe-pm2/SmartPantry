@@ -706,6 +706,31 @@ fun IngredientDetailScreen(
             val unitOptions = listOf("pcs", "g", "kg", "mL", "L", "pack", "bunch")
             val locationOptions = listOf("Fridge", "Freezer", "Pantry")
 
+
+            fun zoneMaxDaysForDetail(loc: String): Int = when (loc.trim().lowercase()) {
+                "freezer" -> 365
+                "fridge" -> 30
+                else -> 1095
+            }
+
+
+            fun validateBatchExpiryDays(days: Int?): String? {
+                if (days == null) return "Enter valid days (0 or more)."
+                if (days < 0) return "Expiry days cannot be negative."
+                if (days > 3650) return "Expiry days cannot exceed 3,650 days."
+                val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
+                val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
+                if (minD != null && maxD != null && (days < minD || days > maxD)) {
+                    return "Recommended shelf life is minD–maxD days."
+                }
+                if (minD != null && days < minD) return "Minimum shelf life is $minD days."
+                if (maxD != null && days > maxD) return "Maximum shelf life is $maxD days."
+                val maxForLoc = zoneMaxDaysForDetail(sheetLocation)
+                if (days > maxForLoc) return "Max $maxForLoc days for $sheetLocation storage."
+                return null
+            }
+
+
             ModalBottomSheet(
                 onDismissRequest = {
                     showAddSheet = false
@@ -729,6 +754,7 @@ fun IngredientDetailScreen(
                         color = cs.onSurface
                     )
 
+
                     if (shelfLife != null) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -742,10 +768,10 @@ fun IngredientDetailScreen(
                                     ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }?.let { minD ->
                                         AssistChip(
                                             onClick = {
-                                                sheetErrorText = null
                                                 sheetExpiryDaysText = minD.toString()
                                                 val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, minD) }
                                                 sheetExpiryMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+                                                sheetErrorText = validateBatchExpiryDays(minD)
                                             },
                                             label = { Text("Min (${minD}d)", fontWeight = FontWeight.Bold) }
                                         )
@@ -753,10 +779,10 @@ fun IngredientDetailScreen(
                                     ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }?.let { maxD ->
                                         AssistChip(
                                             onClick = {
-                                                sheetErrorText = null
                                                 sheetExpiryDaysText = maxD.toString()
                                                 val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, maxD) }
                                                 sheetExpiryMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+                                                sheetErrorText = validateBatchExpiryDays(maxD)
                                             },
                                             label = { Text("Max (${maxD}d)", fontWeight = FontWeight.Bold) }
                                         )
@@ -765,6 +791,7 @@ fun IngredientDetailScreen(
                             }
                         }
                     }
+
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
@@ -808,6 +835,7 @@ fun IngredientDetailScreen(
                         }
                     }
 
+
                     Text("Storage location", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = cs.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         locationOptions.forEach { spot ->
@@ -816,7 +844,11 @@ fun IngredientDetailScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) palette.accentChipBg else cs.surfaceVariant,
                                 border = BorderStroke(1.dp, if (selected) cs.primary else cs.outlineVariant),
-                                modifier = Modifier.weight(1f).clickable { sheetLocation = spot }
+                                modifier = Modifier.weight(1f).clickable {
+                                    sheetLocation = spot
+                                    val d = sheetExpiryDaysText.toIntOrNull()
+                                    sheetErrorText = if (d != null) validateBatchExpiryDays(d) else null
+                                }
                             ) {
                                 Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                     Text(spot, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = if (selected) palette.accentChipFg else cs.onSurface)
@@ -824,6 +856,7 @@ fun IngredientDetailScreen(
                             }
                         }
                     }
+
 
                     OutlinedTextField(
                         value = sheetExpiryDaysText,
@@ -835,17 +868,11 @@ fun IngredientDetailScreen(
                                 sheetErrorText = null
                             } else {
                                 val d = digits.toIntOrNull()
-                                if (d == null) {
-                                    sheetErrorText = "Enter valid days (0 or more)."
-                                } else {
+                                val err = validateBatchExpiryDays(d)
+                                sheetErrorText = err
+                                if (d != null && err == null) {
                                     val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, d) }
-                                    val candidateMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
-                                    if (candidateMillis < startOfTodayMillis()) {
-                                        sheetErrorText = "Expiry date cannot be in the past."
-                                    } else {
-                                        sheetErrorText = null
-                                        sheetExpiryMillis = candidateMillis
-                                    }
+                                    sheetExpiryMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
                                 }
                             }
                         },
@@ -866,10 +893,14 @@ fun IngredientDetailScreen(
                                         if (pickedEnd < startOfTodayMillis()) {
                                             sheetErrorText = "Expiry date cannot be in the past."
                                         } else {
-                                            sheetErrorText = null
-                                            sheetExpiryMillis = pickedEnd
                                             val diffMs = (pickedEnd - System.currentTimeMillis()).coerceAtLeast(0L)
-                                            sheetExpiryDaysText = TimeUnit.MILLISECONDS.toDays(diffMs).coerceAtLeast(0L).toString()
+                                            val diffDays = TimeUnit.MILLISECONDS.toDays(diffMs).coerceAtLeast(0L).toInt()
+                                            val err = validateBatchExpiryDays(diffDays)
+                                            sheetErrorText = err
+                                            if (err == null) {
+                                                sheetExpiryMillis = pickedEnd
+                                                sheetExpiryDaysText = diffDays.toString()
+                                            }
                                         }
                                     },
                                     cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)
@@ -883,6 +914,7 @@ fun IngredientDetailScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
 
                     sheetErrorText?.let { errMsg ->
                         Surface(
@@ -907,6 +939,7 @@ fun IngredientDetailScreen(
                         }
                     }
 
+
                     SpPrimaryGradientButton(
                         text = if (isEditing) "Save Changes" else "Confirm & Add Batch",
                         icon = Icons.Default.Check,
@@ -928,11 +961,19 @@ fun IngredientDetailScreen(
                                 sheetErrorText = "Expiry date cannot be in the past."
                                 return@SpPrimaryGradientButton
                             }
+                            val daysVal = sheetExpiryDaysText.toIntOrNull()
+                            val expErr = validateBatchExpiryDays(daysVal)
+                            if (daysVal != null && expErr != null) {
+                                sheetErrorText = expErr
+                                return@SpPrimaryGradientButton
+                            }
+
 
                             val targetEdit = editingBatch
                             showAddSheet = false
                             editingBatch = null
                             sheetErrorText = null
+
 
                             if (targetEdit != null) {
                                 inventoryVm.updateAndMergeInventoryBatch(
@@ -957,6 +998,7 @@ fun IngredientDetailScreen(
                 }
             }
         }
+
 
         useSheetBatch?.let { targetBatch ->
             val batchQty = targetBatch.quantity ?: 0.0

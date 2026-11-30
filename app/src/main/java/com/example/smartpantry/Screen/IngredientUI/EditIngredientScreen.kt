@@ -491,7 +491,7 @@ fun EditIngredientScreen(
                                     minExpiryError = null
                                     maxExpiryError = null
                                 },
-                                placeholder = "Min days",
+                                placeholder = "Min days (1–3650)",
                                 keyboardType = KeyboardType.Number,
                                 errorText = minExpiryError
                             )
@@ -505,7 +505,7 @@ fun EditIngredientScreen(
                                     minExpiryError = null
                                     maxExpiryError = null
                                 },
-                                placeholder = "Max days",
+                                placeholder = "Max days (1–3650)",
                                 keyboardType = KeyboardType.Number,
                                 errorText = maxExpiryError
                             )
@@ -753,3 +753,5 @@ private fun BalancedDropdown(
         }
     }
 }
+
+

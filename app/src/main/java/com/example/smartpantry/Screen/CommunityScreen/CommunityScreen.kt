@@ -68,7 +68,6 @@ import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
-
 private data class RecipeActionTarget(
     val recipeId: Long,
     val title: String,
@@ -372,8 +371,7 @@ fun CommunityScreen(
                         IconButton(onClick = { vm.action("favourite", postId, buildJsonObject { put("enabled", !p.flag("favourite")) }) }, enabled = !busy) {
                             Icon(if (p.flag("favourite")) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, "Favourite")
                         }
-                        val onSharePost: () -> Unit = { exportDetails = true }
-                        IconButton(onClick = onSharePost) {
+                        IconButton(onClick = { exportDetails = true }) {
                             Icon(Icons.Default.Share, "Share recipe")
                         }
                         if (p.str("owner") == vm.userId) {
@@ -383,8 +381,7 @@ fun CommunityScreen(
                         }
                     }
                     if (screen == "personal_detail") {
-                        val onSharePersonal: () -> Unit = { exportPrivate = true }
-                        IconButton(onClick = onSharePersonal) {
+                        IconButton(onClick = { exportPrivate = true }) {
                             Icon(Icons.Default.Share, "Share recipe")
                         }
                         IconButton(onClick = { screen = "editor" }) {
@@ -520,7 +517,7 @@ fun CommunityScreen(
                                 } else {
                                     errorMessage = null
                                     if (wasCreatingNew) {
-                                        successMessage = "success0"
+                                        successMessage = "success"
                                     } else {
                                         successMessage = "Recipe saved."
                                     }
@@ -1006,464 +1003,6 @@ fun CommunityScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun CommunityHub(
-    vm: CommunityViewModel,
-    recipeVm: recipe_vm,
-    mode: String,
-    search: String,
-    onSearch: (String) -> Unit,
-    category: String,
-    onCategory: (String) -> Unit,
-    filters: JsonObject,
-    onFilters: (JsonObject) -> Unit,
-    onMode: (String) -> Unit,
-    onOpenPost: (Long) -> Unit,
-    onOpenPersonal: (Long) -> Unit,
-    onEditPost: (JsonObject) -> Unit,
-    onEditRecipe: (JsonObject) -> Unit,
-    onRemovePost: (JsonObject) -> Unit,
-    onCreate: () -> Unit,
-    onEditPersonal: (Long) -> Unit,
-    onPublish: (Long, String) -> Unit,
-    onDeletePersonal: (Long) -> Unit,
-    listState: LazyListState,
-    onLongPressPost: ((JsonObject) -> Unit)? = null,
-    onLongPressPersonal: ((Long, String) -> Unit)? = null
-) {
-    val posts by vm.posts.collectAsState()
-    val mine by vm.mine.collectAsState()
-    val recs by vm.recommendations.collectAsState()
-    val localRecs by recipeVm.recommendedRecipes.collectAsState()
-    val loading by vm.loading.collectAsState()
-    val recLoading by vm.recommendationLoading.collectAsState()
-    val localRecLoading by recipeVm.isLoading.collectAsState()
-    val failed by vm.feedFailed.collectAsState()
-    val recFailed by vm.recommendationFailed.collectAsState()
-    val pantryEmpty by vm.pantryEmpty.collectAsState()
-    val busy by vm.busy.collectAsState()
-    val more by vm.more.collectAsState()
-    val recMore by vm.recommendationMore.collectAsState()
-    var publication by rememberSaveable { mutableStateOf("All") }
-    var filterOpen by remember { mutableStateOf(false) }
-    var showTools by remember { mutableStateOf(true) }
-
-    LaunchedEffect(listState) {
-        var previousIndex = 0
-        var previousOffset = 0
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .distinctUntilChanged()
-            .collect { (index, offset) ->
-                if (index == 0 && offset < 24) showTools = true
-                else if (index != previousIndex || kotlin.math.abs(offset - previousOffset) > 6) {
-                    showTools = index < previousIndex || (index == previousIndex && offset < previousOffset)
-                }
-                previousIndex = index
-                previousOffset = offset
-            }
-    }
-
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val c = MaterialTheme.colorScheme
-
-    fun open(row: JsonObject) {
-        if (row.flag("published")) onOpenPost(row.long("id")) else onOpenPersonal(row.long("recipeId"))
-    }
-
-    LaunchedEffect(mode, search, filters) {
-        if (mode == "post" || mode == "for_me") {
-            recipeVm.loadRecommendedRecipes()
-            vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
-        }
-    }
-
-    val filteredLocalRecs = remember(localRecs, search, mode) {
-        if (mode == "for_me" && search.isNotBlank()) {
-            localRecs.filter { it.recipe.recipeName.contains(search, ignoreCase = true) }
-        } else {
-            localRecs
-        }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        Column {
-            AnimatedVisibility(visible = showTools || mode != "post") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            search,
-                            { onSearch(it.take(80)) },
-                            Modifier.weight(1f),
-                            singleLine = true,
-                            placeholder = { Text("Search recipes & ingredients") },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (search.isNotBlank()) IconButton(onClick = { onSearch("") }) {
-                                        Icon(Icons.Default.Close, "Clear search")
-                                    }
-                                    if (mode in setOf("post", "saved")) IconButton(onClick = { filterOpen = true }) {
-                                        Icon(
-                                            Icons.Default.Tune,
-                                            if (mode == "saved") "Filter favourites" else "Filter recipes",
-                                            tint = c.primary
-                                        )
-                                    }
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            textStyle = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(selected = mode == "post", onClick = { onMode("post") }, label = { Text("Community") })
-                        FilterChip(selected = mode == "for_me", onClick = { onMode("for_me") }, label = { Text("For Me") })
-                        FilterChip(selected = mode == "saved", onClick = { onMode("saved") }, label = { Text("Saved") })
-                        FilterChip(selected = mode == "personal", onClick = { onMode("personal") }, label = { Text("Personal") })
-                        AssistChip(
-                            onClick = onCreate,
-                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Post") }
-                        )
-                    }
-                    if (mode == "post") Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(
-                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("All", "Malaysian", "Malay", "Chinese", "Indian").forEach { label ->
-                                FilterChip(
-                                    selected = category == label && (label != "All" || filters.isEmpty()),
-                                    onClick = { onCategory(label) },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-                    }
-                    if (mode == "personal") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("All", "Published", "Private").forEach { label ->
-                            FilterChip(
-                                selected = publication == label,
-                                onClick = { publication = label },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                    if (mode in setOf("post", "saved") && filters.isNotEmpty()) Text(
-                        "Filters: " + filters.entries.joinToString(" · ") {
-                            if (it.value is JsonArray) it.value.jsonArray.map { v -> v.jsonPrimitive.content }.joinToString(", ")
-                            else it.value.jsonPrimitive.content
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = c.primary
-                    )
-                }
-            }
-
-            PullToRefreshBox(
-                isRefreshing = loading || recLoading || localRecLoading,
-                onRefresh = {
-                    recipeVm.refreshRecipes()
-                    recipeVm.loadRecommendedRecipes()
-                    vm.feed(if (mode == "saved") "saved" else "feed", search, category, keepVisible = true, filters = filters)
-                    vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
-                }
-            ) {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = listState,
-                    contentPadding = PaddingValues(18.dp, 4.dp, 18.dp, 154.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (mode == "post" || mode == "for_me") {
-                        item {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (mode == "for_me") "For Me · From your pantry" else "From your pantry",
-                                    Modifier.weight(1f),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (mode == "post") TextButton(onClick = { onMode("for_me") }) { Text("View more") }
-                            }
-                        }
-                        if (filteredLocalRecs.isNotEmpty()) {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        "Pantry & expiry match",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = c.primary
-                                    )
-                                    val visibleLocalRecs = if (mode == "post") filteredLocalRecs.take(3) else filteredLocalRecs
-                                    visibleLocalRecs.forEach { rec ->
-                                        val recId = rec.recipe.recipeId ?: 0L
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = c.surface,
-                                            border = BorderStroke(1.dp, c.outlineVariant),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { if (recId > 0L) onOpenPersonal(recId) }
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(
-                                                        text = rec.recipe.recipeName,
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = "Matched ${rec.matchingCount}/${rec.totalIngredients} ingredients",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = c.onSurfaceVariant
-                                                    )
-                                                    if (rec.missingIngredients.isNotEmpty()) {
-                                                        Text(
-                                                            text = "Missing: ${rec.missingIngredients.joinToString(", ")}",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = c.error,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                                Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = c.primaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = "${rec.displayPercentage}%",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = c.onPrimaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        when {
-                            (recLoading || localRecLoading) && recs.isEmpty() && filteredLocalRecs.isEmpty() -> item {
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
-                                Text("Checking pantry quantities and recipe ingredients…", style = MaterialTheme.typography.bodySmall)
-                            }
-                            recFailed && filteredLocalRecs.isEmpty() -> item {
-                                HubNotice("Recommendations could not be refreshed. Check your connection and pull down to retry. Previously loaded results may be out of date.")
-                            }
-                            recs.isEmpty() && filteredLocalRecs.isEmpty() -> item {
-                                HubNotice(
-                                    if (pantryEmpty) "There is no available stock synced to the server. Add or sync stock in Pantry, then pull down to refresh."
-                                    else if (filters.words("mealTypes").isNotEmpty()) "No pantry recommendations match the selected meal types. Clear the Meal type filter or add meal types to your recipes."
-                                    else if (search.isNotBlank() && mode == "for_me") "No pantry recommendations match this search. Try another recipe name."
-                                    else "No saved or published recipes match your available stock. Browse the community or add a recipe with ingredients."
-                                )
-                            }
-                        }
-                        if (recs.isNotEmpty()) {
-                            if (mode == "post") item {
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    pantryCarousel(recs).forEach { row ->
-                                        PantryImageCard(row, Modifier.width(176.dp)) { open(row) }
-                                    }
-                                }
-                            } else {
-                                items(recs, key = { "recommend_${it.long("recipeId")}" }) { row ->
-                                    HubPost(
-                                        row = row,
-                                        userId = vm.userId,
-                                        busy = busy,
-                                        onOpen = { open(row) },
-                                        onFavourite = {
-                                            vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", !row.flag("favourite")) }) {
-                                                vm.loadRecommendations(search)
-                                            }
-                                        },
-                                        onEditPost = { onEditPost(row) },
-                                        onEditRecipe = { onEditRecipe(row) },
-                                        onRemove = { onRemovePost(row) },
-                                        compact = mode == "saved",
-                                        onLongPress = onLongPressPost?.let { cb -> { cb(row) } }
-                                    )
-                                }
-                                if (recMore) item {
-                                    OutlinedButton(
-                                        onClick = { vm.loadRecommendations(search, true) },
-                                        enabled = !recLoading,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) { Text("Load more recommendations") }
-                                }
-                            }
-                        }
-                    }
-
-                    if (mode == "post" || mode == "saved") {
-                        if (mode == "post") item {
-                            Text("Community posts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        if (failed) item {
-                            HubNotice("Recipes could not be refreshed. Check your connection and pull down to retry. Your saved forms are unchanged.")
-                        }
-                        if (posts.isEmpty() && !loading && !failed) item {
-                            HubNotice(
-                                if (mode == "saved") "No favourites match this search. Save a community recipe using its bookmark."
-                                else if (search.isNotBlank() || filters.isNotEmpty() || category != "All") "No published recipes match your search and filters. Try Reset in the filter panel."
-                                else "No recipes have been published yet. Tap + to create your first recipe."
-                            )
-                        }
-                        items(posts, key = { "post_${it.long("id")}" }) { row ->
-                            HubPost(
-                                row = row,
-                                userId = vm.userId,
-                                busy = busy,
-                                onOpen = { onOpenPost(row.long("id")) },
-                                onFavourite = {
-                                    vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", !row.flag("favourite")) }) {
-                                        if (mode == "saved") vm.feed("saved", search, category, keepVisible = true, filters = filters)
-                                        if (row.flag("favourite")) scope.launch {
-                                            if (snackbar.showSnackbar("Removed from favourites", "Undo") == SnackbarResult.ActionPerformed) {
-                                                vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", true) }) {
-                                                    if (mode == "saved") vm.feed("saved", search, category, keepVisible = true, filters = filters)
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-                                onEditPost = { onEditPost(row) },
-                                onEditRecipe = { onEditRecipe(row) },
-                                onRemove = { onRemovePost(row) },
-                                compact = mode == "saved",
-                                onLongPress = onLongPressPost?.let { cb -> { cb(row) } }
-                            )
-                        }
-                        if (more) item {
-                            OutlinedButton(
-                                onClick = { vm.feed(if (mode == "saved") "saved" else "feed", search, category, true, filters = filters) },
-                                enabled = !loading,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Load more recipes") }
-                        }
-                    }
-
-                    if (mode == "personal") {
-                        val rows = mine
-                            .filter { publication == "All" || (publication == "Published" && it.flag("published")) || (publication == "Private" && !it.flag("published")) }
-                            .filter {
-                                search.isBlank() ||
-                                        it.str("title").contains(search, true) ||
-                                        it.words("ingredientNames").any { name -> name.contains(search, true) }
-                            }
-                        if (rows.isEmpty() && !loading) item {
-                            HubNotice("No personal recipes match. Tap + to create a recipe, then publish it when you are ready.")
-                        }
-                        items(rows, key = { "mine_${it.long("id")}" }) { row ->
-                            val personalId = row.long("id")
-                            val titleText = row.str("title")
-                            val card = buildJsonObject {
-                                row.forEach { (k, v) -> put(k, v) }
-                                put("id", row.long("postId"))
-                                put("recipeId", personalId)
-                                put("author", "You")
-                                put("owner", vm.userId)
-                                put("showFavourite", false)
-                            }
-                            val dismissState = rememberSwipeToDismissBoxState(
-                                confirmValueChange = { value ->
-                                    if (value == SwipeToDismissBoxValue.EndToStart && !busy && personalId > 0L) {
-                                        onDeletePersonal(personalId)
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                            )
-                            SwipeToDismissBox(
-                                state = dismissState,
-                                enableDismissFromStartToEnd = false,
-                                enableDismissFromEndToStart = !busy && personalId > 0L,
-                                backgroundContent = {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(c.errorContainer)
-                                            .padding(horizontal = 20.dp),
-                                        contentAlignment = Alignment.CenterEnd
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.DeleteOutline,
-                                                contentDescription = "Delete $titleText",
-                                                tint = c.onErrorContainer
-                                            )
-                                            Text(
-                                                "Delete",
-                                                color = c.onErrorContainer,
-                                                fontWeight = FontWeight.Bold,
-                                                style = MaterialTheme.typography.labelLarge
-                                            )
-                                        }
-                                    }
-                                },
-                                content = {
-                                    HubPost(
-                                        row = card,
-                                        userId = vm.userId,
-                                        busy = busy,
-                                        onOpen = {
-                                            if (row.flag("published")) onOpenPost(row.long("postId"))
-                                            else onOpenPersonal(personalId)
-                                        },
-                                        onFavourite = {},
-                                        onEditPost = {},
-                                        onEditRecipe = {},
-                                        onRemove = {},
-                                        compact = true,
-                                        onLongPress = onLongPressPersonal?.let { cb -> { cb(personalId, titleText) } }
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
-        FloatingActionButton(
-            onClick = onCreate,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 104.dp),
-            containerColor = c.primary,
-            contentColor = c.onPrimary,
-            shape = CircleShape
-        ) { Icon(Icons.Default.Add, "Create recipe") }
-    }
-    if (filterOpen) RecipeFilterSheet(vm, filters, onDismiss = { filterOpen = false }, onApply = { onFilters(it); filterOpen = false })
-}
 
 @Composable
 private fun HubNotice(message: String) {
@@ -1471,8 +1010,6 @@ private fun HubNotice(message: String) {
         Text(message, Modifier.fillMaxWidth().padding(14.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }
-
-
 
 @Composable
 private fun RecommendationLabel(row: JsonObject) {
@@ -1606,19 +1143,6 @@ private fun HubPost(
                                 color = c.primary
                             )
                         }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onOpen,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("View more", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -2110,6 +1634,7 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+
 private fun RecipeEditor(
     vm: CommunityViewModel,
     modifier: Modifier,
@@ -2121,6 +1646,7 @@ private fun RecipeEditor(
     val catalog by vm.catalog.collectAsState()
     var helperVisible by rememberSaveable { mutableStateOf(false) }
     val draftError by vm.error.collectAsState()
+    var titleError by rememberSaveable { mutableStateOf("") }
     var resolvingIngredient by rememberSaveable { mutableIntStateOf(-1) }
     var pickingIngredient by rememberSaveable { mutableStateOf(initialAddIngredient) }
     var ingredientQuery by rememberSaveable { mutableStateOf("") }
@@ -2184,8 +1710,21 @@ private fun RecipeEditor(
         }.toSet()
     }
 
+    fun validateTitle(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.isEmpty() -> "Recipe name is required."
+            raw.length > 150 || trimmed.length > 150 -> "Recipe name must be 150 characters or fewer."
+            else -> ""
+        }
+    }
+
     fun submitRecipeSave() {
+        val nextTitleError = validateTitle(draft.title)
+        titleError = nextTitleError
+        if (nextTitleError.isNotEmpty()) return
         if (busy || uploadingVideo || draft.unresolved.isNotEmpty() || conflictNames.isNotEmpty()) return
+
         val localUri = pendingLocalVideoUri ?: draft.videoUrl.trim().takeIf {
             it.startsWith("content://", ignoreCase = true) || it.startsWith("file://", ignoreCase = true)
         }?.let(Uri::parse)
@@ -2239,7 +1778,6 @@ private fun RecipeEditor(
             }
         }
 
-        // 1. Photo & Title Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2249,7 +1787,7 @@ private fun RecipeEditor(
             Row(
                 modifier = Modifier.padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
                 Box(modifier = Modifier.size(92.dp)) {
                     RecipePhoto(
@@ -2269,20 +1807,69 @@ private fun RecipeEditor(
                     }
                 }
 
-                OutlinedTextField(
-                    value = draft.title,
-                    onValueChange = { vm.editDraft(draft.copy(title = it.take(150))) },
-                    label = { Text("Recipe title *") },
-                    placeholder = { Text("e.g. Spicy Garlic Noodles") },
-                    supportingText = { Text("${draft.title.length}/150") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val hasTitleError = titleError.isNotBlank()
+                    OutlinedTextField(
+                        value = draft.title,
+                        onValueChange = { input ->
+                            val capped = input.take(150)
+                            vm.editDraft(draft.copy(title = capped))
+                            if (titleError.isNotBlank()) {
+                                titleError = if (capped.trim().isEmpty()) "Recipe name is required." else ""
+                            }
+                        },
+                        label = { Text("Recipe name *") },
+                        placeholder = { Text("e.g. Spicy Garlic Noodles") },
+                        supportingText = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (hasTitleError) "" else "Max 150 characters",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${draft.title.length}/150",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hasTitleError) c.error else c.onSurfaceVariant
+                                )
+                            }
+                        },
+                        isError = hasTitleError,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            color = if (hasTitleError) c.error else c.onSurface
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    if (hasTitleError) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Error,
+                                contentDescription = null,
+                                tint = c.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = titleError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.error,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // 2. Publishing, Recipe Tags & AI Assist Card (AI Assist replaces Description position)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2393,7 +1980,6 @@ private fun RecipeEditor(
             }
         }
 
-        // 3. Ingredients Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2531,7 +2117,6 @@ private fun RecipeEditor(
             }
         }
 
-        // 4. Cooking Video Card (icon beside text field; uploads to Supabase when saving)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2585,7 +2170,6 @@ private fun RecipeEditor(
             }
         }
 
-        // 5. Description Card (placed below Cooking video)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2610,7 +2194,6 @@ private fun RecipeEditor(
             }
         }
 
-        // 6. Cooking Steps Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2863,8 +2446,20 @@ private fun RecipeEditor(
                                     ingredientQuery = ingredientName
                                     ingredientImage = row.str("image")
                                     if (resolvingIngredient < 0) {
-                                        ingredientUnit = UnitConversionHelper.canonicalUnitName(row.str("unit"))
+                                        val nextUnit = UnitConversionHelper.canonicalUnitName(row.str("unit"))
                                             .takeIf { it in recipeUnits } ?: "pcs"
+                                        val prevUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
+                                        val currentQty = ingredientQuantity.toDoubleOrNull()
+                                        if (currentQty != null && currentQty.isFinite() && prevUnit != nextUnit) {
+                                            UnitConversionHelper.convert(currentQty, prevUnit, nextUnit)?.let { conv ->
+                                                if (conv.isFinite()) {
+                                                    ingredientQuantity = java.math.BigDecimal.valueOf(conv)
+                                                        .stripTrailingZeros()
+                                                        .toPlainString()
+                                                }
+                                            }
+                                        }
+                                        ingredientUnit = nextUnit
                                     }
                                     ingredientExpanded = false
                                 }
@@ -2889,20 +2484,52 @@ private fun RecipeEditor(
                     )
                 }
                 if (selectedIngredient > 0) Text("Selected: $ingredientName", fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     OutlinedTextField(
                         value = ingredientQuantity,
-                        onValueChange = { ingredientQuantity = it.take(12) },
+                        onValueChange = {
+                            ingredientQuantity = it.take(12)
+                            fieldError = ""
+                        },
                         label = { Text("Quantity") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 56.dp),
                         shape = RoundedCornerShape(12.dp)
                     )
-                    Box(Modifier.weight(1f)) {
-                        UnitDropdown("Unit", UnitConversionHelper.canonicalUnitName(ingredientUnit), recipeUnits) {
-                            ingredientUnit = UnitConversionHelper.canonicalUnitName(it)
-                        }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 56.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        UnitDropdown(
+                            label = "Unit",
+                            value = UnitConversionHelper.canonicalUnitName(ingredientUnit),
+                            options = recipeUnits,
+                            enabled = !busy,
+                            onSelected = { nextRawUnit ->
+                                val prevCanonical = UnitConversionHelper.canonicalUnitName(ingredientUnit)
+                                val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
+                                val currentQty = ingredientQuantity.toDoubleOrNull()
+                                if (currentQty != null && currentQty.isFinite() && prevCanonical != nextCanonical) {
+                                    val converted = UnitConversionHelper.convert(currentQty, prevCanonical, nextCanonical)
+                                    if (converted != null && converted.isFinite()) {
+                                        ingredientQuantity = java.math.BigDecimal.valueOf(converted)
+                                            .stripTrailingZeros()
+                                            .toPlainString()
+                                        fieldError = ""
+                                    }
+                                }
+                                ingredientUnit = nextCanonical
+                            }
+                        )
                     }
                 }
                 if (fieldError.isNotBlank()) Text(fieldError, color = c.error, style = MaterialTheme.typography.bodySmall)
