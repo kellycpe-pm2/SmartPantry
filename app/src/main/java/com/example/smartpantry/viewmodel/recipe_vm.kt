@@ -766,7 +766,11 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     masterIngredientDao.getAll().associateBy { it.id }
                 }
 
-                val currentTime = System.currentTimeMillis()
+                val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
+                val startOfTodayMs = java.time.LocalDate.now(zone)
+                    .atStartOfDay(zone)
+                    .toInstant()
+                    .toEpochMilli()
                 val oneDayMs = 24 * 60 * 60 * 1000L
 
                 val allRecipes = _recipes.value
@@ -787,34 +791,55 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
                     for (item in ingredients) {
                         val requiredQty = item.quantity ?: 1.0
+                        val requiredUnit = item.unit.orEmpty()
                         totalQuantityIngredients += requiredQty
 
-                        val batches = pantryGrouped[item.ingredientId]
-                            ?.filter { (it.quantity ?: 0.0) > 0.0 }
+                        val validBatches = pantryGrouped[item.ingredientId]
                             .orEmpty()
+                            .filter { batch ->
+                                (batch.quantity ?: 0.0) > 0.0 &&
+                                        (batch.expiredDate <= 0L || batch.expiredDate >= startOfTodayMs)
+                            }
 
-                        val score = if (batches.isNotEmpty()) {
-                            val availableQty = batches.sumOf { it.quantity ?: 0.0 }
-                            val earliestExpiry = batches.map { it.expiredDate }
-                                .filter { it > 0L }
+                        val convertedBatches = validBatches.mapNotNull { batch ->
+                            val rawQty = batch.quantity ?: 0.0
+                            val rawUnit = batch.quantityUnit.orEmpty()
+                            val convertedQty = com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+                                .convert(rawQty, rawUnit, requiredUnit)
+                            if (convertedQty != null && convertedQty > 0.0) {
+                                batch to convertedQty
+                            } else {
+                                null
+                            }
+                        }
+
+                        val score = if (convertedBatches.isNotEmpty()) {
+                            val availableQty = convertedBatches.sumOf { it.second }
+                            val earliestExpiry = convertedBatches
+                                .mapNotNull { (batch, _) -> batch.expiredDate.takeIf { it > 0L } }
                                 .minOrNull() ?: Long.MAX_VALUE
 
-                            val quantityRatio = if (requiredQty > 0) {
+                            val quantityRatio = if (requiredQty > 0.0) {
                                 (availableQty / requiredQty).coerceIn(0.0, 1.0)
-                            } else 1.0
+                            } else {
+                                1.0
+                            }
 
-                            if (quantityRatio >= 1.0) {
+                            if (availableQty + 1e-6 >= requiredQty) {
                                 matchingCount++
                             } else {
-                                val name = masterIngredients[item.ingredientId]?.ingredientName ?: "Ingredient #${item.ingredientId}"
+                                val name = masterIngredients[item.ingredientId]?.ingredientName
+                                    ?: "Ingredient #${item.ingredientId}"
                                 missingList.add(name)
                             }
 
-                            val diffMs = earliestExpiry - currentTime
-                            val leftDay = diffMs / oneDayMs
+                            val leftDay = if (earliestExpiry == Long.MAX_VALUE) {
+                                7L
+                            } else {
+                                ((earliestExpiry - startOfTodayMs) / oneDayMs).coerceAtLeast(0L)
+                            }
 
                             val baseScore = when {
-                                leftDay < 0 -> 0
                                 leftDay == 0L -> 5
                                 leftDay < 4 -> 4
                                 leftDay < 7 -> 2
@@ -823,7 +848,8 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
                             baseScore * quantityRatio
                         } else {
-                            val name = masterIngredients[item.ingredientId]?.ingredientName ?: "Ingredient #${item.ingredientId}"
+                            val name = masterIngredients[item.ingredientId]?.ingredientName
+                                ?: "Ingredient #${item.ingredientId}"
                             missingList.add(name)
                             0.0
                         }
@@ -832,7 +858,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     }
 
                     val maxScore = totalQuantityIngredients * 5.0
-                    val expiredRate = if (maxScore > 0) totalScore / maxScore else 0.0
+                    val expiredRate = if (maxScore > 0.0) totalScore / maxScore else 0.0
 
                     results.add(
                         RecommendedRecipeResult(
@@ -847,8 +873,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     )
                 }
 
-                val sortedList = results.sortedByDescending { it.expiredRate }
-                _recommendedRecipes.value = sortedList
+                _recommendedRecipes.value = results.sortedByDescending { it.expiredRate }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Failed to calculate recommended recipes", e)
             } finally {

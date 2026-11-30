@@ -1,6 +1,7 @@
 package com.example.smartpantry.Screen.IngredientUI
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -130,6 +131,8 @@ fun CreateIngredientScreen(
             onBackClick()
         }
     }
+
+    BackHandler(enabled = !state.isSaving, onBack = handleBack)
 
     val openCamera = rememberCameraCapture { uri: Uri ->
         val uriStr = uri.toString()
@@ -449,22 +452,35 @@ fun CreateIngredientScreen(
                         errorText = nameError
                     )
 
+                    CreateBalancedDropdown(
+                        label = "Category *",
+                        value = category,
+                        placeholder = "Select category",
+                        options = categoryOptions,
+                        errorText = categoryError,
+                        onSelected = { selected ->
+                            category = selected
+                            categoryError = null
+                            vm.onCategoryChange(selected)
+                        }
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            CreateBalancedDropdown(
-                                label = "Category *",
-                                value = category,
-                                placeholder = "Select category",
-                                options = categoryOptions,
-                                errorText = categoryError,
-                                onSelected = { selected ->
-                                    category = selected
-                                    categoryError = null
-                                    vm.onCategoryChange(selected)
-                                }
+                            CreateBalancedField(
+                                label = "Quantity *",
+                                value = quantity,
+                                onValueChange = {
+                                    quantity = it.take(12)
+                                    quantityError = null
+                                    vm.onQuantityChange(quantity)
+                                },
+                                placeholder = "Enter quantity",
+                                keyboardType = KeyboardType.Decimal,
+                                errorText = quantityError
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
@@ -485,19 +501,6 @@ fun CreateIngredientScreen(
                             )
                         }
                     }
-
-                    CreateBalancedField(
-                        label = "Quantity *",
-                        value = quantity,
-                        onValueChange = {
-                            quantity = it.take(12)
-                            quantityError = null
-                            vm.onQuantityChange(quantity)
-                        },
-                        placeholder = "Enter quantity",
-                        keyboardType = KeyboardType.Decimal,
-                        errorText = quantityError
-                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -750,4 +753,3 @@ private fun CreateBalancedDropdown(
         }
     }
 }
-

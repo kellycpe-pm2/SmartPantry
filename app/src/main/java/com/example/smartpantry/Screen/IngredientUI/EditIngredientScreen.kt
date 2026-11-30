@@ -1,6 +1,7 @@
 package com.example.smartpantry.Screen.IngredientUI
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -143,6 +144,16 @@ fun EditIngredientScreen(
     var maxExpiryError by remember { mutableStateOf<String?>(null) }
     var descriptionError by remember { mutableStateOf<String?>(null) }
 
+    val handleBack: () -> Unit = {
+        if (!isSaving) {
+            vm.onImagePicked(null)
+            vm.clearError()
+            onBackClick()
+        }
+    }
+
+    BackHandler(enabled = !isSaving, onBack = handleBack)
+
     fun handleCategorySelected(selectedCategory: String) {
         category = selectedCategory
         val inferred = inferStorage(selectedCategory)
@@ -150,12 +161,14 @@ fun EditIngredientScreen(
     }
 
     val openCamera = rememberCameraCapture { uri: Uri ->
-        imagePath = uri.toString()
-        vm.onImagePicked(uri.toString())
+        val uriStr = uri.toString()
+        imagePath = uriStr
+        vm.onImagePicked(uriStr)
     }
     val openGallery = rememberGalleryPicker { uri: Uri ->
-        imagePath = uri.toString()
-        vm.onImagePicked(uri.toString())
+        val uriStr = uri.toString()
+        imagePath = uriStr
+        vm.onImagePicked(uriStr)
     }
 
     if (aiState.aiDialogVisible) {
@@ -263,7 +276,7 @@ fun EditIngredientScreen(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onBackClick)
+                    .clickable(onClick = handleBack)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -418,29 +431,13 @@ fun EditIngredientScreen(
                         errorText = nameError
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            BalancedDropdown(
-                                label = "Category",
-                                value = category,
-                                placeholder = "Select category",
-                                options = categoryOptions,
-                                onSelected = ::handleCategorySelected
-                            )
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
-                            BalancedDropdown(
-                                label = "Storage",
-                                value = defaultStorage,
-                                placeholder = "Select storage",
-                                options = storageOptions,
-                                onSelected = { defaultStorage = it }
-                            )
-                        }
-                    }
+                    BalancedDropdown(
+                        label = "Category",
+                        value = category,
+                        placeholder = "Select category",
+                        options = categoryOptions,
+                        onSelected = ::handleCategorySelected
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -472,6 +469,14 @@ fun EditIngredientScreen(
                             )
                         }
                     }
+
+                    BalancedDropdown(
+                        label = "Storage",
+                        value = defaultStorage,
+                        placeholder = "Select storage",
+                        options = storageOptions,
+                        onSelected = { defaultStorage = it }
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -581,6 +586,7 @@ fun EditIngredientScreen(
                         isPublish = !isPrivate,
                         updateAt = System.currentTimeMillis()
                     )
+                    vm.onImagePicked(null)
                     vm.updateIngredient(targetId, updated)
                     onBackClick()
                 },

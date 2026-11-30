@@ -5,15 +5,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -40,10 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.smartpantry.Screen.CommunityScreen.DietaryCheckHelper
 import com.example.smartpantry.Screen.CommunityScreen.DietaryMode
@@ -57,11 +61,13 @@ import com.example.smartpantry.viewmodel.CommunityViewModel
 import com.example.smartpantry.viewmodel.RecommendedRecipeResult
 import com.example.smartpantry.viewmodel.recipe_vm
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
+
 
 private data class RecipeActionTarget(
     val recipeId: Long,
@@ -152,6 +158,8 @@ fun CommunityScreen(
     var usingWholeRecipe by remember { mutableStateOf(false) }
     var useRecipeFeedback by remember { mutableStateOf<String?>(null) }
     var useRecipeFeedbackIsError by remember { mutableStateOf(false) }
+    var successMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     var dialog by rememberSaveable { mutableStateOf("") }
     var dialogId by rememberSaveable { mutableLongStateOf(0L) }
@@ -206,6 +214,7 @@ fun CommunityScreen(
     LaunchedEffect(Unit) {
         vm.bindUser()
         recipeVm.refreshRecipes()
+        recipeVm.loadRecommendedRecipes()
         vm.loadRecommendations()
         vm.feed("feed", "", "All")
     }
@@ -215,10 +224,16 @@ fun CommunityScreen(
             vm.feed(if (activeFilter == "saved") "saved" else "feed", search, category, filters = Json.parseToJsonElement(filterSettings).jsonObject)
         }
     }
+    LaunchedEffect(screen, activeFilter, localRecipes.size) {
+        if (screen == "home" && activeFilter in listOf("post", "for_me")) {
+            recipeVm.loadRecommendedRecipes()
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, screen, activeFilter, search, category, filterSettings) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && screen == "home") {
+                recipeVm.loadRecommendedRecipes()
                 vm.loadRecommendations()
                 vm.feed(if (activeFilter == "saved") "saved" else "feed", search, category, keepVisible = true, filters = Json.parseToJsonElement(filterSettings).jsonObject)
             }
@@ -254,6 +269,37 @@ fun CommunityScreen(
             screen = "detail"
         }
     }
+    val refreshAllRecipes: () -> Unit = {
+        recipeVm.refreshRecipes()
+        recipeVm.loadRecommendedRecipes()
+        vm.loadRecommendations()
+        vm.feed(
+            if (activeFilter == "saved") "saved" else "feed",
+            search,
+            category,
+            keepVisible = true,
+            filters = Json.parseToJsonElement(filterSettings).jsonObject
+        )
+    }
+
+    val deletePersonalWithFeedback: (Long, () -> Unit) -> Unit = { targetId, onDone ->
+        if (targetId <= 0L) {
+            errorMessage = "Invalid recipe ID."
+        } else {
+            successMessage = null
+            errorMessage = null
+            vm.deletePersonal(targetId) {
+                if (vm.error.value != null) {
+                    errorMessage = vm.error.value ?: "Failed to delete recipe."
+                } else {
+                    successMessage = "Recipe deleted."
+                }
+                refreshAllRecipes()
+                onDone()
+            }
+        }
+    }
+
     val publish: (Long, String) -> Unit = { id, title ->
         dialogId = id
         dialogTitle = title
@@ -274,6 +320,7 @@ fun CommunityScreen(
                         useRecipeFeedback = msg.ifBlank { "Recipe ingredients deducted from pantry." }
                         useRecipeFeedbackIsError = false
                         recipeVm.refreshRecipes()
+                        recipeVm.loadRecommendedRecipes()
                         vm.loadRecommendations()
                         if (postId > 0L) vm.loadDetail(postId)
                         if (draft.recipeId > 0L) vm.loadPrivateNeeds(draft.recipeId)
@@ -352,6 +399,7 @@ fun CommunityScreen(
                 when (visibleScreen) {
                     "home" -> CommunityHub(
                         vm = vm,
+                        recipeVm = recipeVm,
                         mode = activeFilter,
                         search = search,
                         onSearch = { search = it },
@@ -368,7 +416,7 @@ fun CommunityScreen(
                         onCreate = { if (vm.startNew()) dialog = "resume" else { vm.resetDraft(); screen = "editor" } },
                         onEditPersonal = { id -> vm.openDraft(id) { screen = "editor" } },
                         onPublish = publish,
-                        onDeletePersonal = { id -> vm.deletePersonal(id) { recipeVm.refreshRecipes() } },
+                        onDeletePersonal = { id -> deletePersonalWithFeedback(id) {} },
                         listState = when (activeFilter) {
                             "saved" -> favouriteScroll
                             "personal" -> myScroll
@@ -458,14 +506,30 @@ fun CommunityScreen(
                         )
                     }
 
-                    "editor" -> RecipeEditor(
-                        vm = vm,
-                        initialAddIngredient = addIngredientOnOpen,
-                        modifier = Modifier.fillMaxSize(),
-                        onSaved = { _ ->
-                            recipeVm.refreshRecipes(); activeFilter = "personal"; search = ""; screen = "home"; vm.feed()
-                        }
-                    )
+                    "editor" -> {
+                        val wasCreatingNew = draft.recipeId <= 0L
+                        RecipeEditor(
+                            vm = vm,
+                            initialAddIngredient = addIngredientOnOpen,
+                            modifier = Modifier.fillMaxSize(),
+                            onSaved = { _ ->
+                                if (vm.error.value != null) {
+                                    errorMessage = vm.error.value ?: "Unable to save recipe."
+                                } else {
+                                    errorMessage = null
+                                    if (wasCreatingNew) {
+                                        successMessage = "success0"
+                                    } else {
+                                        successMessage = "Recipe saved."
+                                    }
+                                }
+                                activeFilter = "personal"
+                                search = ""
+                                screen = "home"
+                                refreshAllRecipes()
+                            }
+                        )
+                    }
 
                     "detail" -> {
                         val current = detail
@@ -561,26 +625,72 @@ fun CommunityScreen(
                 }
             }
         }
-        if (notice != null) Surface(
-            Modifier
+        Column(
+            modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(16.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = scheme.inverseSurface,
-            shadowElevation = 5.dp
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
+            if (errorMessage != null) Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = scheme.errorContainer,
+                shadowElevation = 5.dp
             ) {
-                Text(
-                    notice.orEmpty(),
-                    Modifier.weight(1f),
-                    color = scheme.inverseOnSurface,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                IconButton(onClick = vm::clearNotice) {
-                    Icon(Icons.Default.Close, "Dismiss message", tint = scheme.inverseOnSurface)
+                Row(
+                    Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        errorMessage.orEmpty(),
+                        Modifier.weight(1f),
+                        color = scheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    IconButton(onClick = { errorMessage = null; vm.clearError() }) {
+                        Icon(Icons.Default.Close, "Dismiss error message", tint = scheme.onErrorContainer)
+                    }
+                }
+            }
+            if (successMessage != null) Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = scheme.primaryContainer,
+                shadowElevation = 5.dp
+            ) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        successMessage.orEmpty(),
+                        Modifier.weight(1f),
+                        color = scheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    IconButton(onClick = { successMessage = null }) {
+                        Icon(Icons.Default.Close, "Dismiss success message", tint = scheme.onPrimaryContainer)
+                    }
+                }
+            }
+            if (notice != null) Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = scheme.inverseSurface,
+                shadowElevation = 5.dp
+            ) {
+                Row(
+                    Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        notice.orEmpty(),
+                        Modifier.weight(1f),
+                        color = scheme.inverseOnSurface,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    IconButton(onClick = vm::clearNotice) {
+                        Icon(Icons.Default.Close, "Dismiss message", tint = scheme.inverseOnSurface)
+                    }
                 }
             }
         }
@@ -769,8 +879,13 @@ fun CommunityScreen(
             text = { Text("Delete \"${target.recipeName}\" permanently from your personal recipes?") },
             confirmButton = {
                 TextButton(onClick = {
-                    target.recipeId?.let { recipeVm.deleteRecipeById(it) }
+                    val recId = target.recipeId
                     deleteConfirmRecipe = null
+                    if (recId != null && recId > 0L) {
+                        deletePersonalWithFeedback(recId) {}
+                    } else {
+                        errorMessage = "Unable to delete recipe."
+                    }
                 }) { Text("Delete", color = scheme.error) }
             },
             dismissButton = {
@@ -886,6 +1001,652 @@ fun CommunityScreen(
                 TextButton(onClick = { dialog = "" }, enabled = !busy) { Text("Cancel") }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CommunityHub(
+    vm: CommunityViewModel,
+    recipeVm: recipe_vm,
+    mode: String,
+    search: String,
+    onSearch: (String) -> Unit,
+    category: String,
+    onCategory: (String) -> Unit,
+    filters: JsonObject,
+    onFilters: (JsonObject) -> Unit,
+    onMode: (String) -> Unit,
+    onOpenPost: (Long) -> Unit,
+    onOpenPersonal: (Long) -> Unit,
+    onEditPost: (JsonObject) -> Unit,
+    onEditRecipe: (JsonObject) -> Unit,
+    onRemovePost: (JsonObject) -> Unit,
+    onCreate: () -> Unit,
+    onEditPersonal: (Long) -> Unit,
+    onPublish: (Long, String) -> Unit,
+    onDeletePersonal: (Long) -> Unit,
+    listState: LazyListState,
+    onLongPressPost: ((JsonObject) -> Unit)? = null,
+    onLongPressPersonal: ((Long, String) -> Unit)? = null
+) {
+    val posts by vm.posts.collectAsState()
+    val mine by vm.mine.collectAsState()
+    val recs by vm.recommendations.collectAsState()
+    val localRecs by recipeVm.recommendedRecipes.collectAsState()
+    val loading by vm.loading.collectAsState()
+    val recLoading by vm.recommendationLoading.collectAsState()
+    val localRecLoading by recipeVm.isLoading.collectAsState()
+    val failed by vm.feedFailed.collectAsState()
+    val recFailed by vm.recommendationFailed.collectAsState()
+    val pantryEmpty by vm.pantryEmpty.collectAsState()
+    val busy by vm.busy.collectAsState()
+    val more by vm.more.collectAsState()
+    val recMore by vm.recommendationMore.collectAsState()
+    var publication by rememberSaveable { mutableStateOf("All") }
+    var filterOpen by remember { mutableStateOf(false) }
+    var showTools by remember { mutableStateOf(true) }
+
+    LaunchedEffect(listState) {
+        var previousIndex = 0
+        var previousOffset = 0
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (index, offset) ->
+                if (index == 0 && offset < 24) showTools = true
+                else if (index != previousIndex || kotlin.math.abs(offset - previousOffset) > 6) {
+                    showTools = index < previousIndex || (index == previousIndex && offset < previousOffset)
+                }
+                previousIndex = index
+                previousOffset = offset
+            }
+    }
+
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val c = MaterialTheme.colorScheme
+
+    fun open(row: JsonObject) {
+        if (row.flag("published")) onOpenPost(row.long("id")) else onOpenPersonal(row.long("recipeId"))
+    }
+
+    LaunchedEffect(mode, search, filters) {
+        if (mode == "post" || mode == "for_me") {
+            recipeVm.loadRecommendedRecipes()
+            vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
+        }
+    }
+
+    val filteredLocalRecs = remember(localRecs, search, mode) {
+        if (mode == "for_me" && search.isNotBlank()) {
+            localRecs.filter { it.recipe.recipeName.contains(search, ignoreCase = true) }
+        } else {
+            localRecs
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column {
+            AnimatedVisibility(visible = showTools || mode != "post") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            search,
+                            { onSearch(it.take(80)) },
+                            Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("Search recipes & ingredients") },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (search.isNotBlank()) IconButton(onClick = { onSearch("") }) {
+                                        Icon(Icons.Default.Close, "Clear search")
+                                    }
+                                    if (mode in setOf("post", "saved")) IconButton(onClick = { filterOpen = true }) {
+                                        Icon(
+                                            Icons.Default.Tune,
+                                            if (mode == "saved") "Filter favourites" else "Filter recipes",
+                                            tint = c.primary
+                                        )
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (mode == "post") Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("All", "Malaysian", "Malay", "Chinese", "Indian").forEach { label ->
+                                FilterChip(
+                                    selected = category == label && (label != "All" || filters.isEmpty()),
+                                    onClick = { onCategory(label) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+                    if (mode == "personal") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("All", "Published", "Private").forEach { label ->
+                            FilterChip(
+                                selected = publication == label,
+                                onClick = { publication = label },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    if (mode in setOf("post", "saved") && filters.isNotEmpty()) Text(
+                        "Filters: " + filters.entries.joinToString(" · ") {
+                            if (it.value is JsonArray) it.value.jsonArray.map { v -> v.jsonPrimitive.content }.joinToString(", ")
+                            else it.value.jsonPrimitive.content
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.primary
+                    )
+                }
+            }
+
+            PullToRefreshBox(
+                isRefreshing = loading || recLoading || localRecLoading,
+                onRefresh = {
+                    recipeVm.refreshRecipes()
+                    recipeVm.loadRecommendedRecipes()
+                    vm.feed(if (mode == "saved") "saved" else "feed", search, category, keepVisible = true, filters = filters)
+                    vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
+                }
+            ) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = PaddingValues(18.dp, 4.dp, 18.dp, 154.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (mode == "post" || mode == "for_me") {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("From your pantry", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                if (mode == "post") TextButton(onClick = { onMode("for_me") }) { Text("See all") }
+                            }
+                        }
+                        if (filteredLocalRecs.isNotEmpty()) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Pantry & expiry match",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.primary
+                                    )
+                                    val visibleLocalRecs = if (mode == "post") filteredLocalRecs.take(3) else filteredLocalRecs
+                                    visibleLocalRecs.forEach { rec ->
+                                        val recId = rec.recipe.recipeId ?: 0L
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = c.surface,
+                                            border = BorderStroke(1.dp, c.outlineVariant),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { if (recId > 0L) onOpenPersonal(recId) }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        text = rec.recipe.recipeName,
+                                                        fontWeight = FontWeight.Bold,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "Matched ${rec.matchingCount}/${rec.totalIngredients} ingredients",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = c.onSurfaceVariant
+                                                    )
+                                                    if (rec.missingIngredients.isNotEmpty()) {
+                                                        Text(
+                                                            text = "Missing: ${rec.missingIngredients.joinToString(", ")}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = c.error,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = c.primaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = "${rec.displayPercentage}%",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = c.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        when {
+                            (recLoading || localRecLoading) && recs.isEmpty() && filteredLocalRecs.isEmpty() -> item {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                Text("Checking pantry quantities and recipe ingredients…", style = MaterialTheme.typography.bodySmall)
+                            }
+                            recFailed && filteredLocalRecs.isEmpty() -> item {
+                                HubNotice("Recommendations could not be refreshed. Check your connection and pull down to retry. Previously loaded results may be out of date.")
+                            }
+                            recs.isEmpty() && filteredLocalRecs.isEmpty() -> item {
+                                HubNotice(
+                                    if (pantryEmpty) "There is no available stock synced to the server. Add or sync stock in Pantry, then pull down to refresh."
+                                    else if (filters.words("mealTypes").isNotEmpty()) "No pantry recommendations match the selected meal types. Clear the Meal type filter or add meal types to your recipes."
+                                    else if (search.isNotBlank() && mode == "for_me") "No pantry recommendations match this search. Try another recipe name."
+                                    else "No saved or published recipes match your available stock. Browse the community or add a recipe with ingredients."
+                                )
+                            }
+                        }
+                        if (recs.isNotEmpty()) {
+                            if (mode == "post") item {
+                                Row(
+                                    Modifier.horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    pantryCarousel(recs).forEach { row ->
+                                        PantryImageCard(row, Modifier.width(176.dp)) { open(row) }
+                                    }
+                                }
+                            } else {
+                                items(recs, key = { "recommend_${it.long("recipeId")}" }) { row ->
+                                    HubPost(
+                                        row = row,
+                                        userId = vm.userId,
+                                        busy = busy,
+                                        onOpen = { open(row) },
+                                        onFavourite = {
+                                            vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", !row.flag("favourite")) }) {
+                                                vm.loadRecommendations(search)
+                                            }
+                                        },
+                                        onEditPost = { onEditPost(row) },
+                                        onEditRecipe = { onEditRecipe(row) },
+                                        onRemove = { onRemovePost(row) },
+                                        compact = mode == "saved",
+                                        onLongPress = onLongPressPost?.let { cb -> { cb(row) } }
+                                    )
+                                }
+                                if (recMore) item {
+                                    OutlinedButton(
+                                        onClick = { vm.loadRecommendations(search, true) },
+                                        enabled = !recLoading,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text("Load more recommendations") }
+                                }
+                            }
+                        }
+                    }
+
+                    if (mode == "post" || mode == "saved") {
+                        if (mode == "post") item {
+                            Text("Community posts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        if (failed) item {
+                            HubNotice("Recipes could not be refreshed. Check your connection and pull down to retry. Your saved forms are unchanged.")
+                        }
+                        if (posts.isEmpty() && !loading && !failed) item {
+                            HubNotice(
+                                if (mode == "saved") "No favourites match this search. Save a community recipe using its bookmark."
+                                else if (search.isNotBlank() || filters.isNotEmpty() || category != "All") "No published recipes match your search and filters. Try Reset in the filter panel."
+                                else "No recipes have been published yet. Tap + to create your first recipe."
+                            )
+                        }
+                        items(posts, key = { "post_${it.long("id")}" }) { row ->
+                            HubPost(
+                                row = row,
+                                userId = vm.userId,
+                                busy = busy,
+                                onOpen = { onOpenPost(row.long("id")) },
+                                onFavourite = {
+                                    vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", !row.flag("favourite")) }) {
+                                        if (mode == "saved") vm.feed("saved", search, category, keepVisible = true, filters = filters)
+                                        if (row.flag("favourite")) scope.launch {
+                                            if (snackbar.showSnackbar("Removed from favourites", "Undo") == SnackbarResult.ActionPerformed) {
+                                                vm.action("favourite", row.long("id"), buildJsonObject { put("enabled", true) }) {
+                                                    if (mode == "saved") vm.feed("saved", search, category, keepVisible = true, filters = filters)
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onEditPost = { onEditPost(row) },
+                                onEditRecipe = { onEditRecipe(row) },
+                                onRemove = { onRemovePost(row) },
+                                compact = mode == "saved",
+                                onLongPress = onLongPressPost?.let { cb -> { cb(row) } }
+                            )
+                        }
+                        if (more) item {
+                            OutlinedButton(
+                                onClick = { vm.feed(if (mode == "saved") "saved" else "feed", search, category, true, filters = filters) },
+                                enabled = !loading,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Load more recipes") }
+                        }
+                    }
+
+                    if (mode == "personal") {
+                        val rows = mine
+                            .filter { publication == "All" || (publication == "Published" && it.flag("published")) || (publication == "Private" && !it.flag("published")) }
+                            .filter {
+                                search.isBlank() ||
+                                        it.str("title").contains(search, true) ||
+                                        it.words("ingredientNames").any { name -> name.contains(search, true) }
+                            }
+                        if (rows.isEmpty() && !loading) item {
+                            HubNotice("No personal recipes match. Tap + to create a recipe, then publish it when you are ready.")
+                        }
+                        items(rows, key = { "mine_${it.long("id")}" }) { row ->
+                            val personalId = row.long("id")
+                            val titleText = row.str("title")
+                            val card = buildJsonObject {
+                                row.forEach { (k, v) -> put(k, v) }
+                                put("id", row.long("postId"))
+                                put("recipeId", personalId)
+                                put("author", "You")
+                                put("owner", vm.userId)
+                                put("showFavourite", false)
+                            }
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    if (value == SwipeToDismissBoxValue.EndToStart && !busy && personalId > 0L) {
+                                        onDeletePersonal(personalId)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                            )
+                            SwipeToDismissBox(
+                                state = dismissState,
+                                enableDismissFromStartToEnd = false,
+                                enableDismissFromEndToStart = !busy && personalId > 0L,
+                                backgroundContent = {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(c.errorContainer)
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = "Delete $titleText",
+                                                tint = c.onErrorContainer
+                                            )
+                                            Text(
+                                                "Delete",
+                                                color = c.onErrorContainer,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                        }
+                                    }
+                                },
+                                content = {
+                                    HubPost(
+                                        row = card,
+                                        userId = vm.userId,
+                                        busy = busy,
+                                        onOpen = {
+                                            if (row.flag("published")) onOpenPost(row.long("postId"))
+                                            else onOpenPersonal(personalId)
+                                        },
+                                        onFavourite = {},
+                                        onEditPost = {},
+                                        onEditRecipe = {},
+                                        onRemove = {},
+                                        compact = true,
+                                        onLongPress = onLongPressPersonal?.let { cb -> { cb(personalId, titleText) } }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 110.dp))
+        FloatingActionButton(
+            onClick = onCreate,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 104.dp),
+            containerColor = c.primary,
+            contentColor = c.onPrimary,
+            shape = CircleShape
+        ) { Icon(Icons.Default.Add, "Create recipe") }
+    }
+    if (filterOpen) RecipeFilterSheet(vm, filters, onDismiss = { filterOpen = false }, onApply = { onFilters(it); filterOpen = false })
+}
+
+@Composable
+private fun HubNotice(message: String) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Text(message, Modifier.fillMaxWidth().padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+
+
+@Composable
+private fun RecommendationLabel(row: JsonObject) {
+    val c = MaterialTheme.colorScheme
+    if (row.flag("useSoon")) {
+        Surface(shape = RoundedCornerShape(7.dp), color = Color(0xFFFFF1BA)) {
+            Text(
+                "Use up ${row.long("soonCount").coerceAtLeast(1)} ingredient${if (row.long("soonCount") == 1L) "" else "s"} expiring soon",
+                Modifier.padding(6.dp, 3.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color(0xFF76520C),
+                maxLines = 2
+            )
+        }
+        Text(row.words("soonNames").joinToString(" · "), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    } else Text(
+        "${if (row.long("required") > 0) row.long("covered") * 100 / row.long("required") else 0}% pantry match",
+        style = MaterialTheme.typography.labelMedium,
+        color = c.primary
+    )
+}
+
+@Composable
+private fun HubPost(
+    row: JsonObject,
+    userId: String,
+    busy: Boolean,
+    onOpen: () -> Unit,
+    onFavourite: () -> Unit,
+    onEditPost: () -> Unit,
+    onEditRecipe: () -> Unit,
+    onRemove: () -> Unit,
+    compact: Boolean = false,
+    onLongPress: (() -> Unit)? = null
+) {
+    val c = MaterialTheme.colorScheme
+    if (compact) {
+        Surface(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, c.outlineVariant),
+            color = c.surface
+        ) {
+            Row(
+                Modifier.padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                RecipePhoto(row.str("image"), Modifier.size(78.dp).clip(RoundedCornerShape(12.dp)))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(row.str("title"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(row.str("description").ifBlank { row.str("caption") }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.onSurfaceVariant)
+                    Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")) + " · " + row.str("author", "You"), style = MaterialTheme.typography.labelSmall, color = c.primary)
+                }
+                if (row["showFavourite"]?.jsonPrimitive?.booleanOrNull != false && row.flag("published")) {
+                    IconButton(onClick = onFavourite, enabled = !busy) {
+                        Icon(Icons.Default.Bookmark, "Remove favourite", tint = c.primary)
+                    }
+                } else {
+                    Surface(shape = RoundedCornerShape(8.dp), color = c.surfaceContainerLow) {
+                        Text(
+                            if (row.flag("published")) "Published" else "Private",
+                            Modifier.padding(7.dp, 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.primary
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    Surface(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, c.outlineVariant),
+        color = c.surface
+    ) {
+        Column {
+            Box {
+                RecipePhoto(row.str("image"), Modifier.fillMaxWidth().height(164.dp))
+                if (row.flag("published") && row["showFavourite"]?.jsonPrimitive?.booleanOrNull != false) {
+                    Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = CircleShape, color = c.surface) {
+                        IconButton(onClick = onFavourite, enabled = !busy) {
+                            Icon(
+                                if (row.flag("favourite")) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                if (row.flag("favourite")) "Remove favourite" else "Add favourite",
+                                tint = c.primary
+                            )
+                        }
+                    }
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(row.str("title"), Modifier.weight(1f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.onSurface)
+                }
+                val description = row.str("description").ifBlank { row.str("caption") }
+                if (description.isNotBlank()) Text(cleanDisplay(description), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                if (row.flag("forYou")) RecommendationLabel(row)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(30.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
+                        if (row.str("avatar").isNotBlank()) RecipePhoto(row.str("avatar"), Modifier.fillMaxSize(), false)
+                        else Surface(shape = CircleShape, color = c.primaryContainer, modifier = Modifier.fillMaxSize()) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(row.str("author", "Member").take(1).uppercase(), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(if (row.str("owner") == userId) "You" else row.str("author", "Member"), style = MaterialTheme.typography.labelMedium)
+                        Text(row.str("createdAt").take(10), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
+                    }
+                    if (row["showFavourite"]?.jsonPrimitive?.booleanOrNull == false) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (row.flag("published")) c.primaryContainer else c.surfaceContainerLow
+                        ) {
+                            Text(
+                                if (row.flag("published")) "Published" else "Private",
+                                Modifier.padding(7.dp, 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RecipeFilterSheet(
+    vm: CommunityViewModel,
+    initial: JsonObject,
+    onDismiss: () -> Unit,
+    onApply: (JsonObject) -> Unit
+) {
+    var cuisine by rememberSaveable { mutableStateOf(initial.str("cuisine", "Any")) }
+    var dish by rememberSaveable { mutableStateOf(initial.str("dishType", "Any")) }
+    var meals by rememberSaveable { mutableStateOf(initial.words("mealTypes")) }
+    var diet by rememberSaveable { mutableStateOf(initial.str("dietary", "Any")) }
+    var ingredient by rememberSaveable { mutableLongStateOf(initial.long("ingredientId")) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val catalog by vm.catalog.collectAsState()
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 650.dp).verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Filter recipes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            FilterGroup("Cuisine", listOf("Any", "Malaysian", "Malay", "Chinese", "Indian", "Asian", "Western"), cuisine) { cuisine = it }
+            FilterGroup("Dish type", listOf("Any", "Rice dishes", "Noodles", "Light meals", "Desserts"), dish) { dish = it }
+            MealTypeSelector(meals, { meals = it }, label = "Meal type · match any selected", hint = false)
+            Text("Unclassified recipes are excluded only while a meal type filter is selected.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilterGroup("Dietary preference", listOf("Any", "Halal", "Vegetarian", "Vegan"), diet) { diet = it }
+            Text("Groups combine. Halal information is provided by the author; it is not certification.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().padding(bottom = 24.dp).navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { cuisine = "Any"; dish = "Any"; diet = "Any"; meals = emptyList(); ingredient = 0; query = "" },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Reset") }
+                Button(
+                    onClick = {
+                        onApply(buildJsonObject {
+                            if (cuisine != "Any") put("cuisine", cuisine)
+                            if (dish != "Any") put("dishType", dish)
+                            if (diet != "Any") put("dietary", diet)
+                            if (meals.isNotEmpty()) put("mealTypes", JsonArray(meals.map { JsonPrimitive(it) }))
+                        })
+                    },
+                    modifier = Modifier.weight(2f)
+                ) { Text("Apply filters") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FilterGroup(label: String, options: List<String>, selected: String, onSelect: (String) -> Unit) {
+    Column {
+        Text(label, fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            options.forEach { value ->
+                FilterChip(selected = value == selected, onClick = { onSelect(value) }, label = { Text(value) })
+            }
+        }
     }
 }
 
@@ -1311,7 +2072,12 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RecipeEditor(vm: CommunityViewModel, modifier: Modifier, initialAddIngredient: Boolean = false, onSaved: (Long) -> Unit) {
+private fun RecipeEditor(
+    vm: CommunityViewModel,
+    modifier: Modifier,
+    initialAddIngredient: Boolean = false,
+    onSaved: (Long) -> Unit
+) {
     val draft by vm.draft.collectAsState()
     val busy by vm.busy.collectAsState()
     val catalog by vm.catalog.collectAsState()
@@ -1344,12 +2110,18 @@ private fun RecipeEditor(vm: CommunityViewModel, modifier: Modifier, initialAddI
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val c = MaterialTheme.colorScheme
-    val ingredientGallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) vm.ingredientPhoto(uri) { newIngredientImage = it } }
-    val ingredientCamera = com.example.smartpantry.hardware.rememberCameraCapture { uri -> vm.ingredientPhoto(uri) { newIngredientImage = it } }
+
+    val ingredientGallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.ingredientPhoto(uri) { newIngredientImage = it }
+    }
+    val ingredientCamera = com.example.smartpantry.hardware.rememberCameraCapture { uri ->
+        vm.ingredientPhoto(uri) { newIngredientImage = it }
+    }
     val localVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             pendingLocalVideoUri = uri
             videoUploadError = ""
+            vm.editDraft(draft.copy(videoUrl = uri.toString()))
         }
     }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -1362,306 +2134,522 @@ private fun RecipeEditor(vm: CommunityViewModel, modifier: Modifier, initialAddI
 
     val dietaryMode = DietaryCheckHelper.resolve(draft.vegan, draft.dietary)
     val selectedCatalogRow = catalog.firstOrNull { it.long("id") == selectedIngredient }
-    val dietaryConflicts = remember(dietaryMode, draft.ingredients, catalog) {
-        if (dietaryMode == DietaryMode.UNSPECIFIED) emptyList()
-        else draft.ingredients.filter { ing ->
+    val conflictNames = remember(dietaryMode, draft.ingredients, catalog) {
+        if (dietaryMode == DietaryMode.UNSPECIFIED) emptySet()
+        else draft.ingredients.mapNotNull { ing ->
             val catRow = catalog.firstOrNull { it.long("id") == ing.id }
             val candidate = catRow ?: buildJsonObject {
                 put("name", ing.name)
                 put("category", "")
             }
-            DietaryCheckHelper.isBlocked(dietaryMode, candidate)
+            if (DietaryCheckHelper.isBlocked(dietaryMode, candidate)) ing.name else null
+        }.toSet()
+    }
+
+    fun submitRecipeSave() {
+        if (busy || uploadingVideo || draft.unresolved.isNotEmpty() || conflictNames.isNotEmpty()) return
+        val localUri = pendingLocalVideoUri ?: draft.videoUrl.trim().takeIf {
+            it.startsWith("content://", ignoreCase = true) || it.startsWith("file://", ignoreCase = true)
+        }?.let(Uri::parse)
+
+        if (localUri != null) {
+            uploadingVideo = true
+            videoUploadError = ""
+            scope.launch {
+                CloudVideoUploader.uploadVideo(context, localUri)
+                    .onSuccess { cloudUrl ->
+                        pendingLocalVideoUri = null
+                        vm.editDraft(draft.copy(videoUrl = cloudUrl))
+                        uploadingVideo = false
+                        if (draft.wasPublished && !draft.publish) confirmHide = true else vm.saveDraft(onSaved)
+                    }
+                    .onFailure { err ->
+                        uploadingVideo = false
+                        videoUploadError = err.message ?: "Failed to upload video to Supabase."
+                    }
+            }
+        } else {
+            if (draft.wasPublished && !draft.publish) confirmHide = true else vm.saveDraft(onSaved)
         }
     }
 
     Column(
-        modifier
+        modifier = modifier
             .verticalScroll(rememberScrollState())
             .imePadding()
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (draft.source.isNotBlank()) Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = c.primaryContainer) {
-            Text(draft.source, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = c.onPrimaryContainer)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box {
-                RecipePhoto(draft.image, Modifier.size(86.dp).clip(RoundedCornerShape(14.dp)))
-                FilledIconButton(
-                    onClick = { photos = true },
-                    enabled = !busy,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(40.dp)
-                ) { Icon(Icons.Default.PhotoCamera, "Change recipe photo") }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = draft.title,
-                    onValueChange = { vm.editDraft(draft.copy(title = it.take(150))) },
-                    label = { Text("Recipe title *") },
-                    supportingText = { Text("${draft.title.length}/150") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                )
-            }
-        }
-        OutlinedTextField(
-            value = draft.description,
-            onValueChange = { vm.editDraft(draft.copy(description = cleanInput(it, 5000, 8))) },
-            label = { Text("Description (optional)") },
-            supportingText = { Text("${draft.description.length}/5000") },
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 2,
-            maxLines = 5,
-            shape = RoundedCornerShape(12.dp)
-        )
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Publish to community", fontWeight = FontWeight.SemiBold)
-                Text(if (draft.publish) "Visible to other users" else "Only visible in My recipes", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
-            }
-            Switch(checked = draft.publish, onCheckedChange = { vm.editDraft(draft.copy(publish = it)) }, enabled = !busy)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(1f)) {
-                UnitDropdown("Cuisine", draft.cuisine.ifBlank { "Unspecified" }, listOf("Unspecified", "Malaysian", "Malay", "Chinese", "Indian", "Asian", "Western")) {
-                    vm.editDraft(draft.copy(cuisine = if (it == "Unspecified") "" else it, category = if (it == "Unspecified") "Unspecified" else it))
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                UnitDropdown("Dietary", if (draft.vegan) "Vegan" else draft.dietary, listOf("Unspecified", "Halal", "Vegetarian", "Vegan")) {
-                    vm.editDraft(draft.copy(dietary = it, vegan = it == "Vegan"))
-                }
-            }
-        }
-        if (dietaryConflicts.isNotEmpty()) {
-            Surface(shape = RoundedCornerShape(12.dp), color = c.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Dietary conflict with: ${dietaryConflicts.joinToString(", ") { it.name }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.onErrorContainer,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-        }
-        MealTypeSelector(draft.mealTypes, { vm.editDraft(draft.copy(mealTypes = it)) }, enabled = !busy)
-        UnitDropdown("Dish type", draft.dishType.ifBlank { "Unspecified" }, listOf("Unspecified", "Rice dishes", "Noodles", "Light meals", "Desserts")) {
-            vm.editDraft(draft.copy(dishType = if (it == "Unspecified") "" else it))
-        }
-        FilledTonalButton(onClick = { vm.clearError(); helperVisible = true }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-            Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("AI Assist")
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Ingredients", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text("${draft.ingredients.size}/50", style = MaterialTheme.typography.labelMedium, color = c.onSurfaceVariant)
-        }
-        if (draft.unresolved.isNotEmpty()) Surface(shape = RoundedCornerShape(14.dp), color = c.errorContainer) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${draft.unresolved.size} ingredient(s) need a match", fontWeight = FontWeight.Bold, color = c.onErrorContainer)
-                Text("Match each row to an existing ingredient or create a catalogue entry.", style = MaterialTheme.typography.bodySmall, color = c.onErrorContainer)
-                draft.unresolved.forEachIndexed { index, row ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(row.name, fontWeight = FontWeight.Medium)
-                            Text("${row.quantity} ${UnitConversionHelper.canonicalUnitName(row.unit)}", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(onClick = {
-                            resolvingIngredient = index
-                            editingIngredient = -1
-                            ingredientQuery = row.name
-                            selectedIngredient = 0
-                            ingredientName = ""
-                            ingredientQuantity = row.quantity
-                            ingredientUnit = UnitConversionHelper.canonicalUnitName(row.unit)
-                            ingredientImage = ""
-                            fieldError = ""
-                            ingredientExpanded = true
-                            pickingIngredient = true
-                        }) { Text("Match") }
-                    }
-                }
-            }
-        }
-        draft.ingredients.forEachIndexed { index, row ->
-            val normUnit = UnitConversionHelper.canonicalUnitName(row.unit)
-            Surface(shape = RoundedCornerShape(12.dp), color = c.surfaceVariant, border = BorderStroke(1.dp, c.outlineVariant)) {
-                Row(
-                    Modifier.padding(start = 12.dp, end = 2.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(row.name, Modifier.weight(1f), fontWeight = FontWeight.Medium, maxLines = 2)
-                    Text("${row.quantity} $normUnit", style = MaterialTheme.typography.bodySmall)
-                    IconButton(onClick = {
-                        resolvingIngredient = -1
-                        editingIngredient = index
-                        selectedIngredient = row.id
-                        ingredientName = row.name
-                        ingredientQuantity = row.quantity
-                        ingredientUnit = normUnit
-                        ingredientImage = row.image
-                        fieldError = ""
-                        ingredientExpanded = true
-                        pickingIngredient = true
-                    }) { Icon(Icons.Default.Edit, "Edit ${row.name}", Modifier.size(19.dp)) }
-                    IconButton(onClick = {
-                        vm.editDraft(draft.copy(ingredients = draft.ingredients.filterIndexed { i, _ -> i != index }))
-                    }) { Icon(Icons.Default.DeleteOutline, "Remove ${row.name}", Modifier.size(19.dp)) }
-                }
-            }
-        }
-        OutlinedButton(
-            onClick = {
-                resolvingIngredient = -1
-                editingIngredient = -1
-                selectedIngredient = 0
-                ingredientQuery = ""
-                ingredientName = ""
-                ingredientQuantity = "1"
-                ingredientUnit = "pcs"
-                fieldError = ""
-                ingredientExpanded = true
-                pickingIngredient = true
-            },
-            enabled = draft.ingredients.size + draft.unresolved.size < 50 && !busy,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
-        ) { Icon(Icons.Default.Add, null); Text("Add ingredient") }
-        OutlinedTextField(
-            value = draft.videoUrl,
-            onValueChange = {
-                videoUploadError = ""
-                pendingLocalVideoUri = null
-                vm.editDraft(draft.copy(videoUrl = it.trim().take(2048)))
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Cooking video (optional)") },
-            placeholder = { Text("https://youtu.be/… or local/cloud video") },
-            leadingIcon = { Icon(Icons.Default.VideoLibrary, null) },
-            supportingText = {
-                Text(
-                    videoUploadError.ifBlank {
-                        "Select a video from local storage, send to cloud, or paste a link."
-                    }
-                )
-            },
-            singleLine = true,
-            isError = videoUploadError.isNotBlank() ||
-                    (draft.videoUrl.isNotBlank() && !isPlayableRecipeVideo(draft.videoUrl)),
-            shape = RoundedCornerShape(12.dp)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = { localVideoPicker.launch("video/*") },
-                enabled = !busy && !uploadingVideo,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("From storage", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            FilledTonalButton(
-                onClick = {
-                    val targetUri = pendingLocalVideoUri
-                    if (targetUri != null && !uploadingVideo) {
-                        uploadingVideo = true
-                        videoUploadError = ""
-                        scope.launch {
-                            CloudVideoUploader.uploadVideo(context, targetUri)
-                                .onSuccess { cloudUrl ->
-                                    pendingLocalVideoUri = null
-                                    vm.editDraft(draft.copy(videoUrl = cloudUrl))
-                                }
-                                .onFailure { err ->
-                                    videoUploadError = err.message ?: "Failed to upload video to cloud."
-                                }
-                            uploadingVideo = false
-                        }
-                    } else {
-                        localVideoPicker.launch("video/*")
-                    }
-                },
-                enabled = !busy && !uploadingVideo,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Default.CloudUpload, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    when {
-                        uploadingVideo -> "Uploading..."
-                        pendingLocalVideoUri != null -> "Send to cloud"
-                        else -> "Upload video"
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        pendingLocalVideoUri?.let { pickedUri ->
+        if (draft.source.isNotBlank()) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = c.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = c.primaryContainer
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Icon(Icons.Default.AutoAwesome, null, tint = c.onPrimaryContainer, modifier = Modifier.size(18.dp))
                     Text(
-                        text = "Local video: ${pickedUri.lastPathSegment ?: pickedUri}",
+                        draft.source,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = c.onPrimaryContainer
                     )
-                    TextButton(
-                        onClick = {
-                            vm.editDraft(draft.copy(videoUrl = pickedUri.toString()))
-                            pendingLocalVideoUri = null
-                        },
-                        enabled = !uploadingVideo
+                }
+            }
+        }
+
+        // 1. Photo & Title Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.size(92.dp)) {
+                    RecipePhoto(
+                        draft.image,
+                        Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                    FilledIconButton(
+                        onClick = { photos = true },
+                        enabled = !busy && !uploadingVideo,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(36.dp)
                     ) {
-                        Text("Use local")
+                        Icon(Icons.Default.PhotoCamera, "Change recipe photo", modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                OutlinedTextField(
+                    value = draft.title,
+                    onValueChange = { vm.editDraft(draft.copy(title = it.take(150))) },
+                    label = { Text("Recipe title *") },
+                    placeholder = { Text("e.g. Spicy Garlic Noodles") },
+                    supportingText = { Text("${draft.title.length}/150") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+        }
+
+        // 2. Publishing, Recipe Tags & AI Assist Card (AI Assist replaces Description position)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.surfaceVariant.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Publish to community", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (draft.publish) "Visible to other users" else "Only visible in My recipes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = draft.publish,
+                        onCheckedChange = { vm.editDraft(draft.copy(publish = it)) },
+                        enabled = !busy && !uploadingVideo
+                    )
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        UnitDropdown(
+                            label = "Cuisine",
+                            value = draft.cuisine.ifBlank { "Unspecified" },
+                            options = listOf("Unspecified", "Malaysian", "Malay", "Chinese", "Indian", "Asian", "Western"),
+                            enabled = !busy && !uploadingVideo
+                        ) {
+                            vm.editDraft(
+                                draft.copy(
+                                    cuisine = if (it == "Unspecified") "" else it,
+                                    category = if (it == "Unspecified") "Unspecified" else it
+                                )
+                            )
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        UnitDropdown(
+                            label = "Dietary",
+                            value = if (draft.vegan) "Vegan" else draft.dietary,
+                            options = listOf("Unspecified", "Halal", "Vegetarian", "Vegan"),
+                            enabled = !busy && !uploadingVideo
+                        ) {
+                            vm.editDraft(draft.copy(dietary = it, vegan = it == "Vegan"))
+                        }
+                    }
+                }
+
+                if (conflictNames.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = c.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.WarningAmber, null, tint = c.onErrorContainer, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Remove or replace conflicting ingredients: ${conflictNames.joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
+                MealTypeSelector(
+                    selected = draft.mealTypes,
+                    onChange = { vm.editDraft(draft.copy(mealTypes = it)) },
+                    enabled = !busy && !uploadingVideo
+                )
+
+                UnitDropdown(
+                    label = "Dish type",
+                    value = draft.dishType.ifBlank { "Unspecified" },
+                    options = listOf("Unspecified", "Rice dishes", "Noodles", "Light meals", "Desserts"),
+                    enabled = !busy && !uploadingVideo
+                ) {
+                    vm.editDraft(draft.copy(dishType = if (it == "Unspecified") "" else it))
+                }
+
+                FilledTonalButton(
+                    onClick = { vm.clearError(); helperVisible = true },
+                    enabled = !busy && !uploadingVideo,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("AI Assist")
+                }
+            }
+        }
+
+        // 3. Ingredients Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Ingredients", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = c.surfaceVariant
+                    ) {
+                        Text(
+                            "${draft.ingredients.size}/50",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (draft.unresolved.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = c.errorContainer) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${draft.unresolved.size} ingredient(s) need a match", fontWeight = FontWeight.Bold, color = c.onErrorContainer)
+                            Text(
+                                "Match each row to an existing ingredient or create a catalogue entry.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.onErrorContainer
+                            )
+                            draft.unresolved.forEachIndexed { index, row ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(row.name, fontWeight = FontWeight.Medium)
+                                        Text("${row.quantity} ${UnitConversionHelper.canonicalUnitName(row.unit)}", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    TextButton(onClick = {
+                                        resolvingIngredient = index
+                                        editingIngredient = -1
+                                        ingredientQuery = row.name
+                                        selectedIngredient = 0
+                                        ingredientName = ""
+                                        ingredientQuantity = row.quantity
+                                        ingredientUnit = UnitConversionHelper.canonicalUnitName(row.unit)
+                                        ingredientImage = ""
+                                        fieldError = ""
+                                        ingredientExpanded = true
+                                        pickingIngredient = true
+                                    }) { Text("Match") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (draft.ingredients.isEmpty() && draft.unresolved.isEmpty()) {
+                    Text(
+                        "No ingredients added yet. Tap below to pick or create one.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant
+                    )
+                }
+
+                draft.ingredients.forEachIndexed { index, row ->
+                    val normUnit = UnitConversionHelper.canonicalUnitName(row.unit)
+                    val hasConflict = row.name in conflictNames
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (hasConflict) c.errorContainer.copy(alpha = 0.45f) else c.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, if (hasConflict) c.error else c.outlineVariant)
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(row.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (hasConflict) "${row.quantity} $normUnit · Restricted by dietary"
+                                    else "${row.quantity} $normUnit",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (hasConflict) c.error else c.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = {
+                                resolvingIngredient = -1
+                                editingIngredient = index
+                                selectedIngredient = row.id
+                                ingredientName = row.name
+                                ingredientQuantity = row.quantity
+                                ingredientUnit = normUnit
+                                ingredientImage = row.image
+                                fieldError = ""
+                                ingredientExpanded = true
+                                pickingIngredient = true
+                            }) { Icon(Icons.Default.Edit, "Edit ${row.name}", Modifier.size(19.dp)) }
+                            IconButton(onClick = {
+                                vm.editDraft(draft.copy(ingredients = draft.ingredients.filterIndexed { i, _ -> i != index }))
+                            }) { Icon(Icons.Default.DeleteOutline, "Remove ${row.name}", Modifier.size(19.dp)) }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        resolvingIngredient = -1
+                        editingIngredient = -1
+                        selectedIngredient = 0
+                        ingredientQuery = ""
+                        ingredientName = ""
+                        ingredientQuantity = "1"
+                        ingredientUnit = "pcs"
+                        fieldError = ""
+                        ingredientExpanded = true
+                        pickingIngredient = true
+                    },
+                    enabled = draft.ingredients.size + draft.unresolved.size < 50 && !busy && !uploadingVideo,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Add, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add ingredient")
+                }
+            }
+        }
+
+        // 4. Cooking Video Card (icon beside text field; uploads to Supabase when saving)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Cooking video", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draft.videoUrl,
+                        onValueChange = {
+                            videoUploadError = ""
+                            pendingLocalVideoUri = null
+                            vm.editDraft(draft.copy(videoUrl = it.trim().take(2048)))
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Video URL or picked file (optional)") },
+                        placeholder = { Text("https://youtu.be/… or tap icon to pick") },
+                        leadingIcon = { Icon(Icons.Default.VideoLibrary, null) },
+                        supportingText = {
+                            Text(
+                                videoUploadError.ifBlank {
+                                    "Paste a link or tap the video icon to select a video (uploaded on save)."
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        isError = videoUploadError.isNotBlank() ||
+                                (draft.videoUrl.isNotBlank() && !isPlayableRecipeVideo(draft.videoUrl)),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    FilledTonalIconButton(
+                        onClick = { localVideoPicker.launch("video/*") },
+                        enabled = !busy && !uploadingVideo,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VideoFile,
+                            contentDescription = "Select cooking video"
+                        )
                     }
                 }
             }
         }
-        AuthorStepsEditor(draft.steps, draft.stepTimers, !busy) { newSteps, newTimers ->
-            vm.editDraft(draft.copy(steps = newSteps, stepTimers = newTimers))
+
+        // 5. Description Card (placed below Cooking video)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = draft.description,
+                    onValueChange = { vm.editDraft(draft.copy(description = cleanInput(it, 5000, 8))) },
+                    label = { Text("Description (optional)") },
+                    placeholder = { Text("Short note about flavor, prep tips, or serving style...") },
+                    supportingText = { Text("${draft.description.length}/5000") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
         }
-        Text("Timers are optional. For AI drafts, review each step and add a timer only where needed.", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
-        if (!helperVisible && !creatingIngredient) draftError?.let { Text(it, color = c.error) }
+
+        // 6. Cooking Steps Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = c.surface,
+            border = BorderStroke(1.dp, c.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AuthorStepsEditor(draft.steps, draft.stepTimers, !busy && !uploadingVideo) { newSteps, newTimers ->
+                    vm.editDraft(draft.copy(steps = newSteps, stepTimers = newTimers))
+                }
+                Text(
+                    "Timers are optional. For AI drafts, review each step and add a timer only where needed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.onSurfaceVariant
+                )
+            }
+        }
+
+        if (!helperVisible && !creatingIngredient) {
+            draftError?.let {
+                Surface(shape = RoundedCornerShape(12.dp), color = c.errorContainer) {
+                    Text(
+                        it,
+                        color = c.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
         Button(
-            onClick = { if (draft.wasPublished && !draft.publish) confirmHide = true else vm.saveDraft(onSaved) },
-            enabled = !busy && !uploadingVideo && draft.unresolved.isEmpty() && dietaryConflicts.isEmpty(),
+            onClick = ::submitRecipeSave,
+            enabled = !busy && !uploadingVideo && draft.unresolved.isEmpty() && conflictNames.isEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp),
             shape = RoundedCornerShape(14.dp)
-        ) { Text(if (draft.recipeId > 0) "Save changes" else if (draft.publish) "Publish recipe" else "Save recipe", fontWeight = FontWeight.Bold) }
-        if (draft.recipeId > 0) TextButton(onClick = { confirmDelete = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.DeleteOutline, null)
-            Text("Delete recipe", color = c.error)
+        ) {
+            if (uploadingVideo) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Uploading video...", fontWeight = FontWeight.Bold)
+            } else {
+                Text(
+                    if (draft.recipeId > 0) "Save changes" else if (draft.publish) "Publish recipe" else "Save recipe",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
+
+        if (draft.recipeId > 0) {
+            OutlinedButton(
+                onClick = { confirmDelete = true },
+                enabled = !busy && !uploadingVideo,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
+                border = BorderStroke(1.dp, c.error.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Delete recipe")
+            }
+        }
+
         Text(
             if (draft.publish) "Your recipe will be visible in the community." else "Your recipe is private until you publish it.",
             style = MaterialTheme.typography.bodySmall,
-            color = c.onSurfaceVariant
+            color = c.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp)
         )
     }
+
     if (confirmHide) AlertDialog(
         onDismissRequest = { confirmHide = false },
         title = { Text("Hide recipe from community?") },
@@ -1673,7 +2661,14 @@ private fun RecipeEditor(vm: CommunityViewModel, modifier: Modifier, initialAddI
         onDismissRequest = { confirmDelete = false },
         title = { Text("Delete recipe permanently?") },
         text = { Text("This also deletes its community post, comments, ratings and favourites. This cannot be undone.") },
-        confirmButton = { TextButton(onClick = { confirmDelete = false; vm.deletePersonal(draft.recipeId) { onSaved(0) } }) { Text("Delete", color = c.error) } },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmDelete = false
+                vm.deletePersonal(draft.recipeId) {
+                    onSaved(0)
+                }
+            }) { Text("Delete", color = c.error) }
+        },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
     )
     if (helperVisible) com.example.smartpantry.Ai.RecipeAiAssistantDialog(
@@ -1751,22 +2746,11 @@ private fun RecipeEditor(vm: CommunityViewModel, modifier: Modifier, initialAddI
                 "Category",
                 newIngredientCategory,
                 listOf(
-                    "Vegetable",
-                    "Fruit",
-                    "Meat",
-                    "Poultry",
-                    "Seafood",
-                    "Dairy & Eggs",
-                    "Grains & Noodles",
-                    "Legumes & Nuts",
-                    "Oils & Fats",
-                    "Spices & Herbs",
-                    "Condiments & Sauces",
-                    "Baking & Sweeteners",
-                    "Canned & Jarred",
-                    "Frozen Foods",
-                    "Beverages",
-                    "Other"
+                    "Vegetable", "Fruit", "Meat", "Poultry", "Seafood",
+                    "Dairy & Eggs", "Grains & Noodles", "Legumes & Nuts",
+                    "Oils & Fats", "Spices & Herbs", "Condiments & Sauces",
+                    "Baking & Sweeteners", "Canned & Jarred", "Frozen Foods",
+                    "Beverages", "Other"
                 ),
                 !busy
             ) { newIngredientCategory = it }
