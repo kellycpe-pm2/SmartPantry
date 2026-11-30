@@ -27,8 +27,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
+import com.example.smartpantry.Screen.InventoryUI.convertQuantityWithUnitWeight
 import com.example.smartpantry.community.RecipePhoto
 import com.example.smartpantry.community.SmartPantrySectionHeader
+import com.example.smartpantry.community.quantityText
 import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe
@@ -706,13 +708,11 @@ fun IngredientDetailScreen(
             val unitOptions = listOf("pcs", "g", "kg", "mL", "L", "pack", "bunch")
             val locationOptions = listOf("Fridge", "Freezer", "Pantry")
 
-
             fun zoneMaxDaysForDetail(loc: String): Int = when (loc.trim().lowercase()) {
                 "freezer" -> 365
                 "fridge" -> 30
                 else -> 1095
             }
-
 
             fun validateBatchExpiryDays(days: Int?): String? {
                 if (days == null) return "Enter valid days (0 or more)."
@@ -721,7 +721,7 @@ fun IngredientDetailScreen(
                 val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
                 val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
                 if (minD != null && maxD != null && (days < minD || days > maxD)) {
-                    return "Recommended shelf life is minD–maxD days."
+                    return "Recommended shelf life is $minD–$maxD days."
                 }
                 if (minD != null && days < minD) return "Minimum shelf life is $minD days."
                 if (maxD != null && days > maxD) return "Maximum shelf life is $maxD days."
@@ -729,7 +729,6 @@ fun IngredientDetailScreen(
                 if (days > maxForLoc) return "Max $maxForLoc days for $sheetLocation storage."
                 return null
             }
-
 
             ModalBottomSheet(
                 onDismissRequest = {
@@ -754,6 +753,15 @@ fun IngredientDetailScreen(
                         color = cs.onSurface
                     )
 
+                    ingredient.weight?.takeIf { it > 0.0 }?.let { w ->
+                        val refUnit = ingredient.unit.orEmpty().ifBlank { "pcs" }
+                        Text(
+                            text = "Unit reference: 1 count/pack unit = ${quantityText(w)} $refUnit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
                     if (shelfLife != null) {
                         Surface(
@@ -792,7 +800,6 @@ fun IngredientDetailScreen(
                         }
                     }
 
-
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             value = sheetQty,
@@ -825,9 +832,16 @@ fun IngredientDetailScreen(
                                     DropdownMenuItem(
                                         text = { Text(opt) },
                                         onClick = {
-                                            sheetQty = convertDetailBatchQuantity(sheetQty, sheetUnit, opt)
+                                            sheetQty = convertQuantityWithUnitWeight(
+                                                currentText = sheetQty,
+                                                fromUnit = sheetUnit,
+                                                toUnit = opt,
+                                                unitQuantity = ingredient.weight,
+                                                unitQuantityUnit = ingredient.unit
+                                            )
                                             sheetUnit = opt
                                             unitMenuExpanded = false
+                                            sheetErrorText = null
                                         }
                                     )
                                 }
@@ -835,6 +849,40 @@ fun IngredientDetailScreen(
                         }
                     }
 
+                    val parsedSheetQty = sheetQty.trim().toDoubleOrNull()
+                    val equivalents = remember(sheetQty, sheetUnit, ingredient.weight, ingredient.unit) {
+                        if (parsedSheetQty == null || !parsedSheetQty.isFinite() || parsedSheetQty <= 0.0) {
+                            emptyList()
+                        } else {
+                            unitOptions
+                                .filterNot { it.equals(sheetUnit, ignoreCase = true) }
+                                .mapNotNull { target ->
+                                    val converted = convertQuantityWithUnitWeight(
+                                        currentText = sheetQty,
+                                        fromUnit = sheetUnit,
+                                        toUnit = target,
+                                        unitQuantity = ingredient.weight,
+                                        unitQuantityUnit = ingredient.unit
+                                    )
+                                    if (converted != sheetQty.trim() && converted.toDoubleOrNull() != null) {
+                                        "$converted $target"
+                                    } else {
+                                        null
+                                    }
+                                }
+                                .distinct()
+                                .take(3)
+                        }
+                    }
+
+                    if (equivalents.isNotEmpty() && parsedSheetQty != null) {
+                        Text(
+                            text = "${quantityText(parsedSheetQty)} $sheetUnit ≈ ${equivalents.joinToString(" · ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
                     Text("Storage location", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = cs.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -856,7 +904,6 @@ fun IngredientDetailScreen(
                             }
                         }
                     }
-
 
                     OutlinedTextField(
                         value = sheetExpiryDaysText,
@@ -915,7 +962,6 @@ fun IngredientDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-
                     sheetErrorText?.let { errMsg ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -938,7 +984,6 @@ fun IngredientDetailScreen(
                             }
                         }
                     }
-
 
                     SpPrimaryGradientButton(
                         text = if (isEditing) "Save Changes" else "Confirm & Add Batch",
@@ -968,12 +1013,10 @@ fun IngredientDetailScreen(
                                 return@SpPrimaryGradientButton
                             }
 
-
                             val targetEdit = editingBatch
                             showAddSheet = false
                             editingBatch = null
                             sheetErrorText = null
-
 
                             if (targetEdit != null) {
                                 inventoryVm.updateAndMergeInventoryBatch(
