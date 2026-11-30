@@ -89,6 +89,7 @@ function sanitizeUnit(raw: unknown): string {
   if (lower === "l" || lower === "liter" || lower === "liters" || lower === "litre" || lower === "litres") return "L";
   if (lower === "kg" || lower === "kilogram" || lower === "kilograms") return "kg";
   if (lower === "g" || lower === "gram" || lower === "grams") return "g";
+  return "g";
 }
 
 function sanitizeUnitQuantity(raw: unknown, unit: string): number {

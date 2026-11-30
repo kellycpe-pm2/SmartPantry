@@ -1425,6 +1425,7 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+
 private fun RecipeEditor(
     vm: CommunityViewModel,
     modifier: Modifier,
@@ -1460,6 +1461,8 @@ private fun RecipeEditor(
     var photos by rememberSaveable { mutableStateOf(false) }
     var cameraUri by rememberSaveable { mutableStateOf("") }
     var photoError by rememberSaveable { mutableStateOf("") }
+    var scanningRecipeImage by rememberSaveable { mutableStateOf(false) }
+    var recipeScanError by rememberSaveable { mutableStateOf("") }
     var uploadingVideo by rememberSaveable { mutableStateOf(false) }
     var videoUploadError by rememberSaveable { mutableStateOf("") }
     var pendingLocalVideoUri by remember { mutableStateOf<Uri?>(null) }
@@ -1480,6 +1483,48 @@ private fun RecipeEditor(
         }
     }
 
+    fun runRecipeScan(imageSource: String) {
+        if (scanningRecipeImage || busy || uploadingVideo) return
+        if (!isDeviceOnline(context)) {
+            recipeScanError = "No internet connection. Connect to Wi-Fi or mobile data to upload or scan a recipe image."
+            return
+        }
+        if (imageSource.isBlank()) {
+            recipeScanError = "Upload a recipe photo first, then tap Scan."
+            return
+        }
+        scanningRecipeImage = true
+        recipeScanError = ""
+        scope.launch {
+            com.example.smartpantry.Ai.GeminiScanHelper.scanRecipeFromPath(context, imageSource, draft)
+                .onSuccess { scanned ->
+                    scanningRecipeImage = false
+                    ingredientSectionError = ""
+                    formSectionError = ""
+                    titleError = ""
+                    val normalizedIngredients = scanned.ingredients.map { ing ->
+                        ing.copy(
+                            unit = com.example.smartpantry.Ai.GeminiScanHelper.sanitizeAllowedUnit(ing.unit)
+                        )
+                    }
+                    vm.editDraft(
+                        scanned.copy(
+                            recipeId = draft.recipeId,
+                            image = imageSource,
+                            videoUrl = draft.videoUrl,
+                            publish = draft.publish,
+                            wasPublished = draft.wasPublished,
+                            ingredients = normalizedIngredients.ifEmpty { draft.ingredients }
+                        )
+                    )
+                }
+                .onFailure { err ->
+                    scanningRecipeImage = false
+                    recipeScanError = err.message ?: "Unable to scan recipe image."
+                }
+        }
+    }
+
     val ingredientGallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.ingredientPhoto(uri) { newIngredientImage = it }
     }
@@ -1494,11 +1539,37 @@ private fun RecipeEditor(
         }
     }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.photo(uri)
+        if (uri == null) {
+            if (!isDeviceOnline(context)) {
+                recipeScanError = "No internet connection. Connect to Wi-Fi or mobile data to upload a recipe image."
+            }
+            return@rememberLauncherForActivityResult
+        }
+        val uriStr = uri.toString()
+        vm.editDraft(draft.copy(image = uriStr))
+        recipeScanError = ""
+        if (!isDeviceOnline(context)) {
+            recipeScanError = "No internet connection. Connect to Wi-Fi or mobile data to upload or scan a recipe image."
+        } else {
+            runRecipeScan(uriStr)
+        }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        if (success && cameraUri.isNotBlank()) vm.photo(Uri.parse(cameraUri))
+        val captured = cameraUri
         cameraUri = ""
+        if (!success || captured.isBlank()) {
+            if (!isDeviceOnline(context)) {
+                recipeScanError = "No internet connection. Connect to Wi-Fi or mobile data to upload a recipe image."
+            }
+            return@rememberLauncherForActivityResult
+        }
+        vm.editDraft(draft.copy(image = captured))
+        recipeScanError = ""
+        if (!isDeviceOnline(context)) {
+            recipeScanError = "No internet connection. Connect to Wi-Fi or mobile data to upload or scan a recipe image."
+        } else {
+            runRecipeScan(captured)
+        }
     }
 
     val dietaryMode = DietaryCheckHelper.resolve(draft.vegan, draft.dietary)
@@ -1536,7 +1607,7 @@ private fun RecipeEditor(
             return
         }
         ingredientSectionError = ""
-        if (busy || uploadingVideo || draft.unresolved.isNotEmpty() || conflictNames.isNotEmpty()) return
+        if (busy || uploadingVideo || scanningRecipeImage || draft.unresolved.isNotEmpty() || conflictNames.isNotEmpty()) return
 
         val localUri = pendingLocalVideoUri ?: draft.videoUrl.trim().takeIf {
             it.startsWith("content://", ignoreCase = true) || it.startsWith("file://", ignoreCase = true)
@@ -1616,7 +1687,7 @@ private fun RecipeEditor(
                     )
                     FilledIconButton(
                         onClick = { photos = true },
-                        enabled = !busy && !uploadingVideo,
+                        enabled = !busy && !uploadingVideo && !scanningRecipeImage,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .size(36.dp)
@@ -1689,6 +1760,15 @@ private fun RecipeEditor(
             }
         }
 
+        RecipeScanSection(
+            imagePath = draft.image,
+            isScanning = scanningRecipeImage,
+            enabled = !busy && !uploadingVideo,
+            scanError = recipeScanError,
+            onScanClick = { runRecipeScan(draft.image) },
+            onDismissError = { recipeScanError = "" }
+        )
+
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -1718,7 +1798,7 @@ private fun RecipeEditor(
                     Switch(
                         checked = draft.publish,
                         onCheckedChange = { vm.editDraft(draft.copy(publish = it)) },
-                        enabled = !busy && !uploadingVideo
+                        enabled = !busy && !uploadingVideo && !scanningRecipeImage
                     )
                 }
 
@@ -1728,7 +1808,7 @@ private fun RecipeEditor(
                             label = "Cuisine",
                             value = draft.cuisine.ifBlank { "Unspecified" },
                             options = listOf("Unspecified", "Malaysian", "Malay", "Chinese", "Indian", "Asian", "Western"),
-                            enabled = !busy && !uploadingVideo
+                            enabled = !busy && !uploadingVideo && !scanningRecipeImage
                         ) {
                             vm.editDraft(
                                 draft.copy(
@@ -1743,7 +1823,7 @@ private fun RecipeEditor(
                             label = "Dietary",
                             value = if (draft.vegan) "Vegan" else draft.dietary,
                             options = listOf("Unspecified", "Halal", "Vegetarian", "Vegan"),
-                            enabled = !busy && !uploadingVideo
+                            enabled = !busy && !uploadingVideo && !scanningRecipeImage
                         ) {
                             vm.editDraft(draft.copy(dietary = it, vegan = it == "Vegan"))
                         }
@@ -1774,21 +1854,21 @@ private fun RecipeEditor(
                 MealTypeSelector(
                     selected = draft.mealTypes,
                     onChange = { vm.editDraft(draft.copy(mealTypes = it)) },
-                    enabled = !busy && !uploadingVideo
+                    enabled = !busy && !uploadingVideo && !scanningRecipeImage
                 )
 
                 UnitDropdown(
                     label = "Dish type",
                     value = draft.dishType.ifBlank { "Unspecified" },
                     options = listOf("Unspecified", "Rice dishes", "Noodles", "Light meals", "Desserts"),
-                    enabled = !busy && !uploadingVideo
+                    enabled = !busy && !uploadingVideo && !scanningRecipeImage
                 ) {
                     vm.editDraft(draft.copy(dishType = if (it == "Unspecified") "" else it))
                 }
 
                 FilledTonalButton(
                     onClick = { vm.clearError(); helperVisible = true },
-                    enabled = !busy && !uploadingVideo,
+                    enabled = !busy && !uploadingVideo && !scanningRecipeImage,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -1946,7 +2026,7 @@ private fun RecipeEditor(
                         ingredientExpanded = true
                         pickingIngredient = true
                     },
-                    enabled = !busy && !uploadingVideo,
+                    enabled = !busy && !uploadingVideo && !scanningRecipeImage,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -1998,7 +2078,7 @@ private fun RecipeEditor(
                     )
                     FilledTonalIconButton(
                         onClick = { localVideoPicker.launch("video/*") },
-                        enabled = !busy && !uploadingVideo,
+                        enabled = !busy && !uploadingVideo && !scanningRecipeImage,
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
@@ -2044,7 +2124,7 @@ private fun RecipeEditor(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AuthorStepsEditor(draft.steps, draft.stepTimers, !busy && !uploadingVideo) { newSteps, newTimers ->
+                AuthorStepsEditor(draft.steps, draft.stepTimers, !busy && !uploadingVideo && !scanningRecipeImage) { newSteps, newTimers ->
                     vm.editDraft(draft.copy(steps = newSteps, stepTimers = newTimers))
                 }
                 Text(
@@ -2093,7 +2173,7 @@ private fun RecipeEditor(
 
         Button(
             onClick = ::submitRecipeSave,
-            enabled = !busy && !uploadingVideo && draft.unresolved.isEmpty() && conflictNames.isEmpty(),
+            enabled = !busy && !uploadingVideo && !scanningRecipeImage && draft.unresolved.isEmpty() && conflictNames.isEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp),
@@ -2114,7 +2194,7 @@ private fun RecipeEditor(
         if (draft.recipeId > 0) {
             OutlinedButton(
                 onClick = { confirmDelete = true },
-                enabled = !busy && !uploadingVideo,
+                enabled = !busy && !uploadingVideo && !scanningRecipeImage,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
                 border = BorderStroke(1.dp, c.error.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -2514,7 +2594,72 @@ private fun RecipeEditor(
         }
     }
 }
+@Composable
+internal fun RecipeScanSection(
+    imagePath: String,
+    isScanning: Boolean,
+    enabled: Boolean,
+    scanError: String,
+    onScanClick: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    val c = MaterialTheme.colorScheme
 
+    OutlinedButton(
+        onClick = onScanClick,
+        enabled = enabled && !isScanning && imagePath.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        if (isScanning) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("Scanning recipe...")
+        } else {
+            Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Scan")
+        }
+    }
+
+    if (scanError.isNotBlank()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = c.errorContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = c.onErrorContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = scanError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.onErrorContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismissError,
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss",
+                        tint = c.onErrorContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+}
 
 private fun offlineVideoMessage(rawError: String? = null): String {
     val detail = rawError?.trim().orEmpty()

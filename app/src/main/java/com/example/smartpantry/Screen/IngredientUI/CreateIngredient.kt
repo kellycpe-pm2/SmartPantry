@@ -22,16 +22,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.smartpantry.Ai.GeminiScanHelper
 import com.example.smartpantry.Ai.IngredientAiAssistantDialog
 import com.example.smartpantry.community.RecipePhoto
 import com.example.smartpantry.community.quantityText
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.viewmodel.IngredientViewModel
+import kotlinx.coroutines.launch
 
 private fun convertCreateIngredientQuantity(
     currentText: String,
@@ -64,6 +67,8 @@ fun CreateIngredientScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val palette = spSemanticPalette()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val state by vm.uiState.collectAsState()
     val unitOptions = listOf("g", "kg", "mL", "L")
@@ -104,6 +109,9 @@ fun CreateIngredientScreen(
     var maxExpiryError by remember { mutableStateOf<String?>(null) }
     var descriptionError by remember { mutableStateOf<String?>(null) }
 
+    var isScanningImage by remember { mutableStateOf(false) }
+    var scanErrorMessage by remember { mutableStateOf<String?>(null) }
+
     fun resetAllFields() {
         name = ""
         category = ""
@@ -121,28 +129,109 @@ fun CreateIngredientScreen(
         minExpiryError = null
         maxExpiryError = null
         descriptionError = null
+        scanErrorMessage = null
+        isScanningImage = false
         vm.clearForm()
         vm.onImagePicked(null)
     }
 
     val handleBack: () -> Unit = {
-        if (!state.isSaving) {
+        if (!state.isSaving && !isScanningImage) {
             resetAllFields()
             onBackClick()
         }
     }
 
-    BackHandler(enabled = !state.isSaving, onBack = handleBack)
+    BackHandler(enabled = !state.isSaving && !isScanningImage, onBack = handleBack)
 
-    val openCamera = rememberCameraCapture { uri: Uri ->
-        val uriStr = uri.toString()
-        imageUriText = uriStr
-        vm.onImagePicked(uriStr)
+    fun runScanOnUploadedImage(sourcePath: String) {
+        if (isScanningImage || state.isSaving) return
+        if (!GeminiScanHelper.isOnline(context)) {
+            scanErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data to upload or scan an ingredient image."
+            return
+        }
+        if (sourcePath.isBlank()) {
+            scanErrorMessage = "Upload an image first, then tap Scan."
+            return
+        }
+
+        isScanningImage = true
+        scanErrorMessage = null
+
+        scope.launch {
+            GeminiScanHelper.scanIngredientFromPath(context, sourcePath)
+                .onSuccess { scanned ->
+                    isScanningImage = false
+                    if (scanned.name.isNotBlank()) {
+                        name = CommunityAlignedIngredientValidator.sanitizeName(scanned.name)
+                    }
+                    if (scanned.category in categoryOptions) {
+                        category = scanned.category
+                    }
+                    val cleanUnit = GeminiScanHelper.sanitizeAllowedUnit(scanned.unit)
+                    unit = cleanUnit
+                    quantity = quantityText(scanned.quantity)
+                    scanned.minExpiredDays?.let { minExpiry = it.coerceIn(1, 3650).toString() }
+                    scanned.maxExpiredDays?.let { maxExpiry = it.coerceIn(1, 3650).toString() }
+                    if (scanned.description.isNotBlank()) {
+                        description = CommunityAlignedIngredientValidator.sanitizeDescription(scanned.description)
+                    }
+                    nameError = null
+                    categoryError = null
+                    quantityError = null
+                    unitError = null
+                    minExpiryError = null
+                    maxExpiryError = null
+                    descriptionError = null
+                    vm.onNameChange(name)
+                    vm.onCategoryChange(category)
+                    vm.onQuantityChange(quantity)
+                    vm.onUnitChange(unit)
+                    if (minExpiry.isNotBlank()) vm.onMinExpiryChange(minExpiry)
+                    if (maxExpiry.isNotBlank()) vm.onMaxExpiryChange(maxExpiry)
+                    vm.onDescriptionChange(description)
+                }
+                .onFailure { err ->
+                    isScanningImage = false
+                    scanErrorMessage = err.message ?: "Unable to scan ingredient image."
+                }
+        }
     }
-    val openGallery = rememberGalleryPicker { uri: Uri ->
+
+    val openCamera = rememberCameraCapture { uri: Uri? ->
+        if (uri == null) {
+            if (!GeminiScanHelper.isOnline(context)) {
+                scanErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data to upload an ingredient image."
+            }
+            return@rememberCameraCapture
+        }
         val uriStr = uri.toString()
         imageUriText = uriStr
+        scanErrorMessage = null
         vm.onImagePicked(uriStr)
+        if (!GeminiScanHelper.isOnline(context)) {
+            scanErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data to upload or scan an ingredient image."
+        } else {
+            runScanOnUploadedImage(uriStr)
+        }
+    }
+
+    val openGallery = rememberGalleryPicker { uri: Uri? ->
+        if (uri == null) {
+            if (!GeminiScanHelper.isOnline(context)) {
+                scanErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data to upload an ingredient image."
+            }
+            return@rememberGalleryPicker
+        }
+        val uriStr = uri.toString()
+        imageUriText = uriStr
+        scanErrorMessage = null
+        vm.onImagePicked(uriStr)
+        if (!GeminiScanHelper.isOnline(context)) {
+            scanErrorMessage = "No internet connection. Connect to Wi-Fi or mobile data to upload or scan an ingredient image."
+        } else {
+            runScanOnUploadedImage(uriStr)
+        }
     }
 
     LaunchedEffect(state.saved) {
@@ -167,7 +256,7 @@ fun CreateIngredientScreen(
                 }
                 if (updated.category.isNotBlank()) category = updated.category
                 if (updated.quantityText.isNotBlank()) quantity = updated.quantityText
-                if (updated.unit.isNotBlank()) unit = updated.unit
+                if (updated.unit.isNotBlank()) unit = GeminiScanHelper.sanitizeAllowedUnit(updated.unit)
                 if (updated.minExpiryDays.isNotBlank()) minExpiry = updated.minExpiryDays
                 if (updated.maxExpiryDays.isNotBlank()) maxExpiry = updated.maxExpiryDays
                 if (updated.description.isNotBlank()) {
@@ -187,10 +276,11 @@ fun CreateIngredientScreen(
     }
 
     fun validateAndSubmit() {
+        val cleanUnit = GeminiScanHelper.sanitizeAllowedUnit(unit).takeIf { unit.isNotBlank() }.orEmpty()
         val coreCheck = CommunityAlignedIngredientValidator.validate(
             rawName = name,
             rawQuantity = quantity,
-            rawUnit = unit,
+            rawUnit = cleanUnit,
             rawDescription = description,
             allowZero = false
         )
@@ -204,7 +294,7 @@ fun CreateIngredientScreen(
         descriptionError = coreCheck.descriptionError
         categoryError = if (category.isBlank()) "Required" else null
         quantityError = if (quantity.isBlank()) "Required" else coreCheck.quantityError
-        unitError = if (unit.isBlank()) "Required" else null
+        unitError = if (cleanUnit.isBlank() || cleanUnit !in unitOptions) "Required (g, kg, mL, L)" else null
 
         val minD = minExpiry.trim().toIntOrNull()
         val maxD = maxExpiry.trim().toIntOrNull()
@@ -238,7 +328,7 @@ fun CreateIngredientScreen(
         vm.onNameChange(coreCheck.name)
         vm.onCategoryChange(category.trim())
         vm.onQuantityChange(coreCheck.quantityText)
-        vm.onUnitChange(coreCheck.unit)
+        vm.onUnitChange(cleanUnit)
         vm.onMinExpiryChange(minExpiry.trim())
         vm.onMaxExpiryChange(maxExpiry.trim())
         vm.onDescriptionChange(coreCheck.description)
@@ -246,6 +336,8 @@ fun CreateIngredientScreen(
         vm.setPublishOnCreate(!isPrivate)
         vm.create()
     }
+
+    val previewUrl = imageUriText.ifBlank { state.imagePath.orEmpty() }
 
     Column(
         modifier = Modifier
@@ -294,7 +386,7 @@ fun CreateIngredientScreen(
 
             TextButton(
                 onClick = ::resetAllFields,
-                enabled = !state.isSaving
+                enabled = !state.isSaving && !isScanningImage
             ) {
                 Text("Clear", fontWeight = FontWeight.SemiBold)
             }
@@ -310,7 +402,7 @@ fun CreateIngredientScreen(
                     vm.onDescriptionChange(description)
                     vm.openAiAssistant()
                 },
-                enabled = !state.isSaving,
+                enabled = !state.isSaving && !isScanningImage,
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(
@@ -370,7 +462,6 @@ fun CreateIngredientScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    val previewUrl = imageUriText.ifBlank { state.imagePath.orEmpty() }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -416,7 +507,7 @@ fun CreateIngredientScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = { openGallery() },
-                                    enabled = !state.isSaving,
+                                    enabled = !state.isSaving && !isScanningImage,
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
@@ -427,7 +518,7 @@ fun CreateIngredientScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { openCamera() },
-                                    enabled = !state.isSaving,
+                                    enabled = !state.isSaving && !isScanningImage,
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
@@ -435,6 +526,62 @@ fun CreateIngredientScreen(
                                     Icon(Icons.Default.PhotoCamera, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Camera", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+
+                    // Scan button directly below image field
+                    OutlinedButton(
+                        onClick = { runScanOnUploadedImage(previewUrl) },
+                        enabled = !state.isSaving && !isScanningImage && previewUrl.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isScanningImage) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scanning ingredient...", style = MaterialTheme.typography.labelLarge)
+                        } else {
+                            Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Scan", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    scanErrorMessage?.let { errText ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = cs.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = cs.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = errText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { scanErrorMessage = null },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = cs.onErrorContainer,
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
                             }
                         }
@@ -590,7 +737,7 @@ fun CreateIngredientScreen(
 
             Button(
                 onClick = ::validateAndSubmit,
-                enabled = !state.isSaving,
+                enabled = !state.isSaving && !isScanningImage,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -753,6 +900,3 @@ private fun CreateBalancedDropdown(
         }
     }
 }
-
-
-

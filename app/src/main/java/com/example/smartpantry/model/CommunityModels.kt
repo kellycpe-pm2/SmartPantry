@@ -21,11 +21,11 @@ internal fun normalizedUnit(unit: String): String = when(unit.trim().lowercase()
     else -> unit.trim().lowercase()
 }
 @Serializable
-internal data class DraftIngredient(val id: Long, val name: String, val quantity: String = "1", val unit: String = "pcs", val image: String = "")
+data class DraftIngredient(val id: Long, val name: String, val quantity: String = "1", val unit: String = "pcs", val image: String = "")
 @Serializable
-internal data class UnresolvedIngredient(val name:String,val quantity:String="1",val unit:String="pcs")
+data class UnresolvedIngredient(val name:String,val quantity:String="1",val unit:String="pcs")
 @Serializable
-internal data class RecipeDraft(
+data class RecipeDraft(
     val recipeId: Long = 0, val title: String = "", val category: String = "Malaysian",
     val description: String = "", val image: String = "", val videoUrl:String="", val vegan: Boolean = false, val source: String = "",
     val ingredients: List<DraftIngredient> = emptyList(), val steps: List<String> = listOf(""),
