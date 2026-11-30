@@ -1,10 +1,35 @@
-
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
 
 const GROQ_API_URL =
   "https://api.groq.com/openai/v1/chat/completions";
 
 const GROQ_MODEL = "openai/gpt-oss-120b";
+
+const ALLOWED_CATEGORIES = [
+  "Vegetable",
+  "Fruit",
+  "Meat",
+  "Poultry",
+  "Seafood",
+  "Dairy & Eggs",
+  "Grains & Noodles",
+  "Legumes & Nuts",
+  "Oils & Fats",
+  "Spices & Herbs",
+  "Condiments & Sauces",
+  "Baking & Sweeteners",
+  "Canned & Jarred",
+  "Frozen Foods",
+  "Beverages",
+  "Other",
+] as const;
+
+const ALLOWED_UNITS = [
+  "g",
+  "kg",
+  "mL",
+  "L"
+] as const;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -24,6 +49,64 @@ function jsonResponse(
       "Content-Type": "application/json",
     },
   });
+}
+
+function sanitizeCategory(raw: unknown): string {
+  const val = String(raw ?? "").trim();
+  const exact = ALLOWED_CATEGORIES.find(
+    (c) => c.toLowerCase() === val.toLowerCase()
+  );
+  if (exact) return exact;
+
+  const lower = val.toLowerCase();
+  if (lower.includes("veg")) return "Vegetable";
+  if (lower.includes("fruit")) return "Fruit";
+  if (lower.includes("poultry") || lower.includes("chicken")) return "Poultry";
+  if (lower.includes("meat") || lower.includes("beef") || lower.includes("pork")) return "Meat";
+  if (lower.includes("seafood") || lower.includes("fish") || lower.includes("shrimp")) return "Seafood";
+  if (lower.includes("dairy") || lower.includes("egg") || lower.includes("milk")) return "Dairy & Eggs";
+  if (lower.includes("grain") || lower.includes("rice") || lower.includes("noodle")) return "Grains & Noodles";
+  if (lower.includes("legume") || lower.includes("nut") || lower.includes("bean")) return "Legumes & Nuts";
+  if (lower.includes("oil") || lower.includes("fat")) return "Oils & Fats";
+  if (lower.includes("spice") || lower.includes("herb")) return "Spices & Herbs";
+  if (lower.includes("condiment") || lower.includes("sauce")) return "Condiments & Sauces";
+  if (lower.includes("bak") || lower.includes("sweet") || lower.includes("sugar")) return "Baking & Sweeteners";
+  if (lower.includes("can") || lower.includes("jar")) return "Canned & Jarred";
+  if (lower.includes("frozen")) return "Frozen Foods";
+  if (lower.includes("beverage") || lower.includes("drink")) return "Beverages";
+  return "Other";
+}
+
+function sanitizeUnit(raw: unknown): string {
+  const val = String(raw ?? "").trim();
+  const exact = ALLOWED_UNITS.find(
+    (u) => u.toLowerCase() === val.toLowerCase()
+  );
+  if (exact) return exact;
+
+  const lower = val.toLowerCase();
+  if (lower === "ml" || lower === "milliliter" || lower === "milliliters" || lower === "millilitre" || lower === "millilitres") return "mL";
+  if (lower === "l" || lower === "liter" || lower === "liters" || lower === "litre" || lower === "litres") return "L";
+  if (lower === "kg" || lower === "kilogram" || lower === "kilograms") return "kg";
+  if (lower === "g" || lower === "gram" || lower === "grams") return "g";
+}
+
+function sanitizeUnitQuantity(raw: unknown, unit: string): number {
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 0) {
+    return Math.round(num * 100) / 100;
+  }
+  switch (unit) {
+    case "kg":
+    case "L":
+      return 1;
+    case "g":
+      return 100;
+    case "mL":
+      return 250;
+    default:
+      return 1;
+  }
 }
 
 async function callGroq(
@@ -86,7 +169,7 @@ async function suggestIngredient(
 You are SmartPantry, an intelligent food ingredient assistant.
 
 Your task is to identify food ingredients and provide useful
-storage and expiry information.
+storage, unit quantity, and expiry information.
 
 Return ONLY a valid JSON object with these exact fields:
 
@@ -94,6 +177,7 @@ Return ONLY a valid JSON object with these exact fields:
   "normalizedName": "string",
   "category": "string",
   "unit": "string",
+  "unitQuantity": 1,
   "minExpiryDays": 0,
   "maxExpiryDays": 0,
   "description": "string",
@@ -102,10 +186,12 @@ Return ONLY a valid JSON object with these exact fields:
 
 Rules:
 - Normalize the ingredient name.
-- Category should be a suitable food category.
-- Unit should be an appropriate measurement unit.
-- Expiry days must be reasonable estimates.
-- Use whole numbers for expiry days.
+- "category" MUST be one of these exact values:
+  ${ALLOWED_CATEGORIES.join(", ")}
+- "unit" MUST be one of these exact values:
+  ${ALLOWED_UNITS.join(", ")}
+- "unitQuantity" must be a positive number representing the typical default quantity/weight/volume for 1 unit of "unit" (for example, 100 or 130 for "g", 1 for "kg", 250 for "mL").
+- Expiry days must be reasonable whole numbers.
 - minExpiryDays must not exceed maxExpiryDays.
 - Explain storage advice clearly.
 - Do not include Markdown.
@@ -140,6 +226,7 @@ Rules:
     "normalizedName",
     "category",
     "unit",
+    "unitQuantity",
     "minExpiryDays",
     "maxExpiryDays",
     "description",
@@ -154,7 +241,16 @@ Rules:
     }
   }
 
-  return suggestion;
+  const cleanUnit = sanitizeUnit(suggestion.unit);
+  const cleanCategory = sanitizeCategory(suggestion.category);
+  const cleanUnitQuantity = sanitizeUnitQuantity(suggestion.unitQuantity, cleanUnit);
+
+  return {
+    ...suggestion,
+    category: cleanCategory,
+    unit: cleanUnit,
+    unitQuantity: cleanUnitQuantity,
+  };
 }
 
 async function chatWithIngredient(
@@ -226,9 +322,6 @@ serve(async (req: Request) => {
   }
 
   try {
-    // Supabase gateway verifies the user's JWT before
-    // this function runs when verify_jwt is enabled.
-
     const authorization =
       req.headers.get("Authorization");
 

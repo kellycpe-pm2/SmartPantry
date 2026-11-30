@@ -1,3 +1,4 @@
+
 package com.example.smartpantry.viewmodel
 
 import android.app.Application
@@ -52,6 +53,37 @@ data class CreateIngredientUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     private val dao by lazy { AppDatabase.get(app).ingredientDao() }
+
+    private val allowedCategories = listOf(
+        "Vegetable",
+        "Fruit",
+        "Meat",
+        "Poultry",
+        "Seafood",
+        "Dairy & Eggs",
+        "Grains & Noodles",
+        "Legumes & Nuts",
+        "Oils & Fats",
+        "Spices & Herbs",
+        "Condiments & Sauces",
+        "Baking & Sweeteners",
+        "Canned & Jarred",
+        "Frozen Foods",
+        "Beverages",
+        "Other"
+    )
+
+    private val allowedUnits = listOf(
+        "g",
+        "kg",
+        "mL",
+        "L",
+        "pcs",
+        "pack",
+        "bag",
+        "carton",
+        "bunch"
+    )
 
     private val activeUserId: Flow<String?> = supabase.auth.sessionStatus
         .map { status ->
@@ -139,6 +171,38 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         return ingredient.userId == uid
     }
 
+    private fun restrictCategory(raw: String): String {
+        val trimmed = raw.trim()
+        allowedCategories.firstOrNull { it.equals(trimmed, ignoreCase = true) }?.let { return it }
+        return when (trimmed.lowercase()) {
+            "vegetables" -> "Vegetable"
+            "fruits" -> "Fruit"
+            "meat & poultry" -> "Meat"
+            "dairy" -> "Dairy & Eggs"
+            else -> "Other"
+        }
+    }
+
+    private fun restrictUnit(raw: String): String {
+        val trimmed = raw.trim()
+        allowedUnits.firstOrNull { it.equals(trimmed, ignoreCase = true) }?.let { return it }
+        return when (trimmed.lowercase()) {
+            "ml" -> "mL"
+            "l" -> "L"
+            "pc", "piece", "pieces" -> "pcs"
+            "packs" -> "pack"
+            "bags" -> "bag"
+            "cartons" -> "carton"
+            "bunches" -> "bunch"
+            else -> "pcs"
+        }
+    }
+
+    private fun formatUnitQty(value: Double): String {
+        val clean = value.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        return if (clean % 1.0 == 0.0) clean.toInt().toString() else clean.toString()
+    }
+
     // ==========================================
     // GEMINI AI INGREDIENT ASSISTANT
     // ==========================================
@@ -183,11 +247,16 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyAiSuggestion() {
         val suggestion = _uiState.value.aiSuggestion ?: return
+        val restrictedCategory = restrictCategory(suggestion.category)
+        val restrictedUnit = restrictUnit(suggestion.unit)
+        val filledQuantity = formatUnitQty(suggestion.unitQuantity)
+
         _uiState.update {
             it.copy(
-                ingredientName = suggestion.normalizedName,
-                category = suggestion.category,
-                unit = suggestion.unit,
+                ingredientName = suggestion.normalizedName.trim().ifBlank { it.ingredientName },
+                category = restrictedCategory,
+                quantityText = filledQuantity,
+                unit = restrictedUnit,
                 minExpiryDays = suggestion.minExpiryDays.toString(),
                 maxExpiryDays = suggestion.maxExpiryDays.toString(),
                 description = buildString {
@@ -332,7 +401,7 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                 )
 
                 val localId = dao.insert(ingredient.toEntity())
-                Log.d("IngredientSync", "Saved locally: id=$localId, publish=$publishOnCreate, image=$persistedPath")
+                Log.d("IngredientSync", "Saved locally: id=localId,publish=publishOnCreate, image=$persistedPath")
 
                 _uiState.update { it.copy(isSaving = false, saved = true) }
                 yield()
@@ -524,7 +593,7 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                                 .toEntity()
                         )
                     }
-                    Log.d("IngredientSync", "Published to Supabase: localId=$id, remoteId=${created.ingredientId}")
+                    Log.d("IngredientSync", "Published to Supabase: localId=id,remoteId={created.ingredientId}")
                 } else {
                     com.example.smartpantry.storage.remote.deleteIngredient(id)
                     Log.d("IngredientSync", "Unpublished from Supabase: id=$id")
@@ -538,3 +607,4 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+

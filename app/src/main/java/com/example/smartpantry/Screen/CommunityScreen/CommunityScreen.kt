@@ -5,16 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -26,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -61,10 +57,10 @@ import com.example.smartpantry.viewmodel.CommunityViewModel
 import com.example.smartpantry.viewmodel.RecommendedRecipeResult
 import com.example.smartpantry.viewmodel.recipe_vm
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import java.io.File
+import java.math.BigDecimal
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -90,6 +86,21 @@ internal fun Modifier.recipeCardLongPress(
     } else {
         this.clickable(onClick = onOpen)
     }
+}
+
+private fun resolveIngredientUnitQuantity(row: JsonObject?, fallbackUnit: String): Pair<Double?, String?> {
+    val qty = row?.get("unitQuantity")?.jsonPrimitive?.doubleOrNull
+        ?: row?.get("unitWeight")?.jsonPrimitive?.doubleOrNull
+        ?: row?.get("defaultUnitQuantity")?.jsonPrimitive?.doubleOrNull
+        ?: row?.get("weight")?.jsonPrimitive?.doubleOrNull
+
+    val unit = row?.get("unitQuantityUnit")?.jsonPrimitive?.contentOrNull
+        ?: row?.get("unitWeightUnit")?.jsonPrimitive?.contentOrNull
+        ?: row?.get("defaultUnitQuantityUnit")?.jsonPrimitive?.contentOrNull
+        ?: row?.get("unit")?.jsonPrimitive?.contentOrNull
+        ?: "g".takeIf { qty != null }
+
+    return qty to unit
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -143,7 +154,9 @@ fun CommunityScreen(
         )
     }
     var postId by rememberSaveable { mutableLongStateOf(initialPostId) }
-    LaunchedEffect(initialPostId) { if (initialPostId < 0L) vm.openDraft(-initialPostId) { screen = "personal_detail" } }
+    LaunchedEffect(initialPostId) {
+        if (initialPostId < 0L) vm.openDraft(-initialPostId) { screen = "personal_detail" }
+    }
     var selectedLocalRecipeId by rememberSaveable { mutableLongStateOf(0L) }
 
     var search by rememberSaveable { mutableStateOf(initialSearch) }
@@ -158,7 +171,6 @@ fun CommunityScreen(
     var useRecipeFeedback by remember { mutableStateOf<String?>(null) }
     var useRecipeFeedbackIsError by remember { mutableStateOf(false) }
     var successMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     var dialog by rememberSaveable { mutableStateOf("") }
     var dialogId by rememberSaveable { mutableLongStateOf(0L) }
@@ -190,6 +202,7 @@ fun CommunityScreen(
     LaunchedEffect(root) { onRootChanged(root) }
     val back: () -> Unit = {
         if (!busy && !usingWholeRecipe) {
+            vm.clearError()
             when (screen) {
                 "reviews" -> screen = "detail"
                 "detail", "editor", "personal_detail" -> {
@@ -251,12 +264,14 @@ fun CommunityScreen(
     }
 
     val openPost: (Long) -> Unit = { id ->
+        vm.clearError()
         selectedLocalRecipeId = 0L
         useRecipeFeedback = null
         postId = id
         screen = "detail"
     }
     val openLocalDetail: (Long) -> Unit = { recipeId ->
+        vm.clearError()
         val communityRow = syncedMap[recipeId]
         val publishedId = communityRow?.long("postId") ?: 0L
         if (communityRow?.flag("published") == true && publishedId > 0L) {
@@ -266,6 +281,15 @@ fun CommunityScreen(
             postId = 0L
             selectedLocalRecipeId = recipeId
             screen = "detail"
+        }
+    }
+    val openPersonalDetail: (Long) -> Unit = { recipeId ->
+        vm.clearError()
+        useRecipeFeedback = null
+        postId = 0L
+        selectedLocalRecipeId = recipeId
+        vm.openDraft(recipeId) {
+            screen = if (vm.draft.value.recipeId > 0L) "personal_detail" else "detail"
         }
     }
     val refreshAllRecipes: () -> Unit = {
@@ -282,15 +306,10 @@ fun CommunityScreen(
     }
 
     val deletePersonalWithFeedback: (Long, () -> Unit) -> Unit = { targetId, onDone ->
-        if (targetId <= 0L) {
-            errorMessage = "Invalid recipe ID."
-        } else {
-            successMessage = null
-            errorMessage = null
+        if (targetId > 0L) {
+            vm.clearError()
             vm.deletePersonal(targetId) {
-                if (vm.error.value != null) {
-                    errorMessage = vm.error.value ?: "Failed to delete recipe."
-                } else {
+                if (vm.error.value == null) {
                     successMessage = "Recipe deleted."
                 }
                 refreshAllRecipes()
@@ -300,6 +319,7 @@ fun CommunityScreen(
     }
 
     val publish: (Long, String) -> Unit = { id, title ->
+        vm.clearError()
         dialogId = id
         dialogTitle = title
         caption = ""
@@ -391,6 +411,7 @@ fun CommunityScreen(
                 }
             )
             if (loading && !root) LinearProgressIndicator(Modifier.fillMaxWidth())
+
             com.example.smartpantry.ui.theme.DirectionalPage(
                 targetState = screen,
                 modifier = Modifier.weight(1f),
@@ -408,11 +429,11 @@ fun CommunityScreen(
                         onFilters = { filterSettings = it.toString(); category = "All" },
                         onMode = { activeFilter = it; search = ""; category = "All"; filterSettings = "{}" },
                         onOpenPost = openPost,
-                        onOpenPersonal = { id -> vm.openDraft(id) { screen = "personal_detail" } },
+                        onOpenPersonal = openPersonalDetail,
                         onEditPost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); caption = row.str("caption"); editingCaption = true; dialog = "publish" },
                         onEditRecipe = { row -> vm.openDraft(row.long("recipeId")) { screen = "editor" } },
                         onRemovePost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); dialog = "unpublish" },
-                        onCreate = { if (vm.startNew()) dialog = "resume" else { vm.resetDraft(); screen = "editor" } },
+                        onCreate = { vm.clearError(); if (vm.startNew()) dialog = "resume" else { vm.resetDraft(); screen = "editor" } },
                         onEditPersonal = { id -> vm.openDraft(id) { screen = "editor" } },
                         onPublish = publish,
                         onDeletePersonal = { id -> deletePersonalWithFeedback(id) {} },
@@ -457,12 +478,14 @@ fun CommunityScreen(
                                 privateNeeds.none { row ->
                                     val stockUnit = row.str("stockUnit").ifBlank { row.str("pantryUnit") }
                                     if (stockUnit.isNotBlank()) {
+                                        val (weightVal, weightUnit) = resolveIngredientUnitQuantity(row, row.str("unit"))
                                         val eval = UnitConversionHelper.evaluateAgainstInventory(
                                             requiredQty = row.number("quantity"),
                                             requiredUnit = row.str("unit"),
                                             inventoryQty = row.number("stock"),
                                             inventoryUnit = stockUnit,
-                                            defaultUnitQuantity = row["defaultUnitQuantity"]?.jsonPrimitive?.doubleOrNull
+                                            defaultUnitQuantity = weightVal,
+                                            defaultUnitQuantityUnit = weightUnit
                                         )
                                         !eval.comparable || !eval.sufficient
                                     } else {
@@ -512,16 +535,7 @@ fun CommunityScreen(
                             initialAddIngredient = addIngredientOnOpen,
                             modifier = Modifier.fillMaxSize(),
                             onSaved = { _ ->
-                                if (vm.error.value != null) {
-                                    errorMessage = vm.error.value ?: "Unable to save recipe."
-                                } else {
-                                    errorMessage = null
-                                    if (wasCreatingNew) {
-                                        successMessage = "success"
-                                    } else {
-                                        successMessage = "Recipe saved."
-                                    }
-                                }
+                                successMessage = if (wasCreatingNew) "success" else "Recipe saved."
                                 activeFilter = "personal"
                                 search = ""
                                 screen = "home"
@@ -529,6 +543,8 @@ fun CommunityScreen(
                             }
                         )
                     }
+
+
 
                     "detail" -> {
                         val current = detail
@@ -541,12 +557,14 @@ fun CommunityScreen(
                                 val canUse = ingRows.isNotEmpty() && ingRows.all { row ->
                                     val stockUnit = row.str("stockUnit").ifBlank { row.str("pantryUnit") }
                                     if (stockUnit.isNotBlank()) {
+                                        val (weightVal, weightUnit) = resolveIngredientUnitQuantity(row, row.str("unit"))
                                         val eval = UnitConversionHelper.evaluateAgainstInventory(
                                             requiredQty = row.number("quantity"),
                                             requiredUnit = row.str("unit"),
                                             inventoryQty = row.number("stock"),
                                             inventoryUnit = stockUnit,
-                                            defaultUnitQuantity = row["defaultUnitQuantity"]?.jsonPrimitive?.doubleOrNull
+                                            defaultUnitQuantity = weightVal,
+                                            defaultUnitQuantityUnit = weightUnit
                                         )
                                         eval.comparable && eval.sufficient
                                     } else {
@@ -624,33 +642,13 @@ fun CommunityScreen(
                 }
             }
         }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (errorMessage != null) Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = scheme.errorContainer,
-                shadowElevation = 5.dp
-            ) {
-                Row(
-                    Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        errorMessage.orEmpty(),
-                        Modifier.weight(1f),
-                        color = scheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    IconButton(onClick = { errorMessage = null; vm.clearError() }) {
-                        Icon(Icons.Default.Close, "Dismiss error message", tint = scheme.onErrorContainer)
-                    }
-                }
-            }
             if (successMessage != null) Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = scheme.primaryContainer,
@@ -693,6 +691,7 @@ fun CommunityScreen(
                 }
             }
         }
+
         if (busy || usingWholeRecipe) Box(
             Modifier
                 .fillMaxSize()
@@ -771,7 +770,7 @@ fun CommunityScreen(
                     onClick = {
                         longPressedRecipe = null
                         if (target.isPublished && target.postId > 0L) openPost(target.postId)
-                        else if (target.recipeId > 0L) openLocalDetail(target.recipeId)
+                        else if (target.recipeId > 0L) openPersonalDetail(target.recipeId)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -805,6 +804,7 @@ fun CommunityScreen(
                     onClick = {
                         longPressedRecipe = null
                         if (target.recipeId > 0L) {
+                            vm.clearError()
                             vm.openDraft(target.recipeId) { screen = "editor" }
                         }
                     },
@@ -823,6 +823,7 @@ fun CommunityScreen(
                     OutlinedButton(
                         onClick = {
                             longPressedRecipe = null
+                            vm.clearError()
                             dialogId = target.postId
                             dialogTitle = target.title
                             dialog = "unpublish"
@@ -882,8 +883,6 @@ fun CommunityScreen(
                     deleteConfirmRecipe = null
                     if (recId != null && recId > 0L) {
                         deletePersonalWithFeedback(recId) {}
-                    } else {
-                        errorMessage = "Unable to delete recipe."
                     }
                 }) { Text("Delete", color = scheme.error) }
             },
@@ -1000,215 +999,6 @@ fun CommunityScreen(
                 TextButton(onClick = { dialog = "" }, enabled = !busy) { Text("Cancel") }
             }
         )
-    }
-}
-
-
-@Composable
-private fun HubNotice(message: String) {
-    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Text(message, Modifier.fillMaxWidth().padding(14.dp), style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun RecommendationLabel(row: JsonObject) {
-    val c = MaterialTheme.colorScheme
-    if (row.flag("useSoon")) {
-        Surface(shape = RoundedCornerShape(7.dp), color = Color(0xFFFFF1BA)) {
-            Text(
-                "Use up ${row.long("soonCount").coerceAtLeast(1)} ingredient${if (row.long("soonCount") == 1L) "" else "s"} expiring soon",
-                Modifier.padding(6.dp, 3.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color(0xFF76520C),
-                maxLines = 2
-            )
-        }
-        Text(row.words("soonNames").joinToString(" · "), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    } else Text(
-        "${if (row.long("required") > 0) row.long("covered") * 100 / row.long("required") else 0}% pantry match",
-        style = MaterialTheme.typography.labelMedium,
-        color = c.primary
-    )
-}
-
-@Composable
-private fun HubPost(
-    row: JsonObject,
-    userId: String,
-    busy: Boolean,
-    onOpen: () -> Unit,
-    onFavourite: () -> Unit,
-    onEditPost: () -> Unit,
-    onEditRecipe: () -> Unit,
-    onRemove: () -> Unit,
-    compact: Boolean = false,
-    onLongPress: (() -> Unit)? = null
-) {
-    val c = MaterialTheme.colorScheme
-    if (compact) {
-        Surface(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, c.outlineVariant),
-            color = c.surface
-        ) {
-            Row(
-                Modifier.padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                RecipePhoto(row.str("image"), Modifier.size(78.dp).clip(RoundedCornerShape(12.dp)))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(row.str("title"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(row.str("description").ifBlank { row.str("caption") }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.onSurfaceVariant)
-                    Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")) + " · " + row.str("author", "You"), style = MaterialTheme.typography.labelSmall, color = c.primary)
-                }
-                if (row["showFavourite"]?.jsonPrimitive?.booleanOrNull != false && row.flag("published")) {
-                    IconButton(onClick = onFavourite, enabled = !busy) {
-                        Icon(Icons.Default.Bookmark, "Remove favourite", tint = c.primary)
-                    }
-                } else {
-                    Surface(shape = RoundedCornerShape(8.dp), color = c.surfaceContainerLow) {
-                        Text(
-                            if (row.flag("published")) "Published" else "Private",
-                            Modifier.padding(7.dp, 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.primary
-                        )
-                    }
-                }
-            }
-        }
-        return
-    }
-
-    Surface(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, c.outlineVariant),
-        color = c.surface
-    ) {
-        Column {
-            Box {
-                RecipePhoto(row.str("image"), Modifier.fillMaxWidth().height(164.dp))
-                if (row.flag("published") && row["showFavourite"]?.jsonPrimitive?.booleanOrNull != false) {
-                    Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = CircleShape, color = c.surface) {
-                        IconButton(onClick = onFavourite, enabled = !busy) {
-                            Icon(
-                                if (row.flag("favourite")) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                if (row.flag("favourite")) "Remove favourite" else "Add favourite",
-                                tint = c.primary
-                            )
-                        }
-                    }
-                }
-            }
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(row.str("title"), Modifier.weight(1f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.onSurface)
-                }
-                val description = row.str("description").ifBlank { row.str("caption") }
-                if (description.isNotBlank()) Text(cleanDisplay(description), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                if (row.flag("forYou")) RecommendationLabel(row)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(30.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
-                        if (row.str("avatar").isNotBlank()) RecipePhoto(row.str("avatar"), Modifier.fillMaxSize(), false)
-                        else Surface(shape = CircleShape, color = c.primaryContainer, modifier = Modifier.fillMaxSize()) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(row.str("author", "Member").take(1).uppercase(), fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(if (row.str("owner") == userId) "You" else row.str("author", "Member"), style = MaterialTheme.typography.labelMedium)
-                        Text(row.str("createdAt").take(10), style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
-                    }
-                    if (row["showFavourite"]?.jsonPrimitive?.booleanOrNull == false) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (row.flag("published")) c.primaryContainer else c.surfaceContainerLow
-                        ) {
-                            Text(
-                                if (row.flag("published")) "Published" else "Private",
-                                Modifier.padding(7.dp, 4.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.primary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RecipeFilterSheet(
-    vm: CommunityViewModel,
-    initial: JsonObject,
-    onDismiss: () -> Unit,
-    onApply: (JsonObject) -> Unit
-) {
-    var cuisine by rememberSaveable { mutableStateOf(initial.str("cuisine", "Any")) }
-    var dish by rememberSaveable { mutableStateOf(initial.str("dishType", "Any")) }
-    var meals by rememberSaveable { mutableStateOf(initial.words("mealTypes")) }
-    var diet by rememberSaveable { mutableStateOf(initial.str("dietary", "Any")) }
-    var ingredient by rememberSaveable { mutableLongStateOf(initial.long("ingredientId")) }
-    var query by rememberSaveable { mutableStateOf("") }
-    val catalog by vm.catalog.collectAsState()
-
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(
-            Modifier.fillMaxWidth().heightIn(max = 650.dp).verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text("Filter recipes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            FilterGroup("Cuisine", listOf("Any", "Malaysian", "Malay", "Chinese", "Indian", "Asian", "Western"), cuisine) { cuisine = it }
-            FilterGroup("Dish type", listOf("Any", "Rice dishes", "Noodles", "Light meals", "Desserts"), dish) { dish = it }
-            MealTypeSelector(meals, { meals = it }, label = "Meal type · match any selected", hint = false)
-            Text("Unclassified recipes are excluded only while a meal type filter is selected.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FilterGroup("Dietary preference", listOf("Any", "Halal", "Vegetarian", "Vegan"), diet) { diet = it }
-            Text("Groups combine. Halal information is provided by the author; it is not certification.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth().padding(bottom = 24.dp).navigationBarsPadding(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = { cuisine = "Any"; dish = "Any"; diet = "Any"; meals = emptyList(); ingredient = 0; query = "" },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Reset") }
-                Button(
-                    onClick = {
-                        onApply(buildJsonObject {
-                            if (cuisine != "Any") put("cuisine", cuisine)
-                            if (dish != "Any") put("dishType", dish)
-                            if (diet != "Any") put("dietary", diet)
-                            if (meals.isNotEmpty()) put("mealTypes", JsonArray(meals.map { JsonPrimitive(it) }))
-                        })
-                    },
-                    modifier = Modifier.weight(2f)
-                ) { Text("Apply filters") }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun FilterGroup(label: String, options: List<String>, selected: String, onSelect: (String) -> Unit) {
-    Column {
-        Text(label, fontWeight = FontWeight.SemiBold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            options.forEach { value ->
-                FilterChip(selected = value == selected, onClick = { onSelect(value) }, label = { Text(value) })
-            }
-        }
     }
 }
 
@@ -1550,7 +1340,7 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
             val reqQty = row.number("quantity")
             val stockQty = row.number("stock")
             val stockUnit = row.str("stockUnit").ifBlank { row.str("pantryUnit") }
-            val defaultUnitQty = row["defaultUnitQuantity"]?.jsonPrimitive?.doubleOrNull
+            val (weightVal, weightUnit) = resolveIngredientUnitQuantity(row, rawUnit)
 
             val eval = if (stockUnit.isNotBlank()) {
                 UnitConversionHelper.evaluateAgainstInventory(
@@ -1558,7 +1348,8 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
                     requiredUnit = rawUnit,
                     inventoryQty = stockQty,
                     inventoryUnit = stockUnit,
-                    defaultUnitQuantity = defaultUnitQty
+                    defaultUnitQuantity = weightVal,
+                    defaultUnitQuantityUnit = weightUnit
                 )
             } else {
                 null
@@ -1634,7 +1425,6 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-
 private fun RecipeEditor(
     vm: CommunityViewModel,
     modifier: Modifier,
@@ -1647,6 +1437,8 @@ private fun RecipeEditor(
     var helperVisible by rememberSaveable { mutableStateOf(false) }
     val draftError by vm.error.collectAsState()
     var titleError by rememberSaveable { mutableStateOf("") }
+    var ingredientSectionError by rememberSaveable { mutableStateOf("") }
+    var formSectionError by rememberSaveable { mutableStateOf("") }
     var resolvingIngredient by rememberSaveable { mutableIntStateOf(-1) }
     var pickingIngredient by rememberSaveable { mutableStateOf(initialAddIngredient) }
     var ingredientQuery by rememberSaveable { mutableStateOf("") }
@@ -1674,6 +1466,19 @@ private fun RecipeEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val c = MaterialTheme.colorScheme
+
+    LaunchedEffect(draftError) {
+        if (!draftError.isNullOrBlank()) {
+            val msg = draftError.orEmpty()
+            if (msg.contains("ingredient", ignoreCase = true) || msg.contains("50")) {
+                ingredientSectionError = msg
+                formSectionError = ""
+            } else {
+                formSectionError = msg
+            }
+            vm.clearError()
+        }
+    }
 
     val ingredientGallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.ingredientPhoto(uri) { newIngredientImage = it }
@@ -1720,9 +1525,17 @@ private fun RecipeEditor(
     }
 
     fun submitRecipeSave() {
+        vm.clearError()
+        formSectionError = ""
         val nextTitleError = validateTitle(draft.title)
         titleError = nextTitleError
         if (nextTitleError.isNotEmpty()) return
+        val totalIngredients = draft.ingredients.size + draft.unresolved.size
+        if (totalIngredients !in 1..50) {
+            ingredientSectionError = "Add between 1 and 50 ingredients."
+            return
+        }
+        ingredientSectionError = ""
         if (busy || uploadingVideo || draft.unresolved.isNotEmpty() || conflictNames.isNotEmpty()) return
 
         val localUri = pendingLocalVideoUri ?: draft.videoUrl.trim().takeIf {
@@ -1730,6 +1543,11 @@ private fun RecipeEditor(
         }?.let(Uri::parse)
 
         if (localUri != null) {
+            if (!isDeviceOnline(context)) {
+                uploadingVideo = false
+                videoUploadError = offlineVideoMessage()
+                return
+            }
             uploadingVideo = true
             videoUploadError = ""
             scope.launch {
@@ -1742,7 +1560,7 @@ private fun RecipeEditor(
                     }
                     .onFailure { err ->
                         uploadingVideo = false
-                        videoUploadError = err.message ?: "Failed to upload video to Supabase."
+                        videoUploadError = offlineVideoMessage(err.message)
                     }
             }
         } else {
@@ -1813,6 +1631,7 @@ private fun RecipeEditor(
                         value = draft.title,
                         onValueChange = { input ->
                             val capped = input.take(150)
+                            formSectionError = ""
                             vm.editDraft(draft.copy(title = capped))
                             if (titleError.isNotBlank()) {
                                 titleError = if (capped.trim().isEmpty()) "Recipe name is required." else ""
@@ -1984,7 +1803,7 @@ private fun RecipeEditor(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
             color = c.surface,
-            border = BorderStroke(1.dp, c.outlineVariant)
+            border = BorderStroke(1.dp, if (ingredientSectionError.isNotBlank()) c.error else c.outlineVariant)
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
@@ -2001,10 +1820,25 @@ private fun RecipeEditor(
                         color = c.surfaceVariant
                     ) {
                         Text(
-                            "${draft.ingredients.size}/50",
+                            "${draft.ingredients.size + draft.unresolved.size}/50",
                             style = MaterialTheme.typography.labelMedium,
                             color = c.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (ingredientSectionError.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Error, null, tint = c.error, modifier = Modifier.size(16.dp))
+                        Text(
+                            ingredientSectionError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.error,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -2045,7 +1879,7 @@ private fun RecipeEditor(
 
                 if (draft.ingredients.isEmpty() && draft.unresolved.isEmpty()) {
                     Text(
-                        "No ingredients added yet. Tap below to pick or create one.",
+                        "Add 1–50 ingredients. Tap below to pick or create one.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.onSurfaceVariant
                     )
@@ -2087,6 +1921,7 @@ private fun RecipeEditor(
                                 pickingIngredient = true
                             }) { Icon(Icons.Default.Edit, "Edit ${row.name}", Modifier.size(19.dp)) }
                             IconButton(onClick = {
+                                ingredientSectionError = ""
                                 vm.editDraft(draft.copy(ingredients = draft.ingredients.filterIndexed { i, _ -> i != index }))
                             }) { Icon(Icons.Default.DeleteOutline, "Remove ${row.name}", Modifier.size(19.dp)) }
                         }
@@ -2095,6 +1930,11 @@ private fun RecipeEditor(
 
                 OutlinedButton(
                     onClick = {
+                        if (draft.ingredients.size + draft.unresolved.size >= 50) {
+                            ingredientSectionError = "Maximum 50 ingredients allowed per recipe."
+                            return@OutlinedButton
+                        }
+                        ingredientSectionError = ""
                         resolvingIngredient = -1
                         editingIngredient = -1
                         selectedIngredient = 0
@@ -2106,7 +1946,7 @@ private fun RecipeEditor(
                         ingredientExpanded = true
                         pickingIngredient = true
                     },
-                    enabled = draft.ingredients.size + draft.unresolved.size < 50 && !busy && !uploadingVideo,
+                    enabled = !busy && !uploadingVideo,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -2214,17 +2054,40 @@ private fun RecipeEditor(
                 )
             }
         }
-
-        if (!helperVisible && !creatingIngredient) {
-            draftError?.let {
-                Surface(shape = RoundedCornerShape(12.dp), color = c.errorContainer) {
+        if (videoUploadError.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = c.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WifiOff,
+                        contentDescription = null,
+                        tint = c.onErrorContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Text(
-                        it,
+                        text = videoUploadError,
                         color = c.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp)
+                        fontWeight = FontWeight.Medium
                     )
                 }
+            }
+        }
+        if (formSectionError.isNotBlank()) {
+            Surface(shape = RoundedCornerShape(12.dp), color = c.errorContainer) {
+                Text(
+                    formSectionError,
+                    color = c.onErrorContainer,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp)
+                )
             }
         }
 
@@ -2296,7 +2159,20 @@ private fun RecipeEditor(
         draft = draft,
         catalog = catalog,
         onDismiss = { helperVisible = false; vm.clearError() },
-        onApply = { generated -> vm.editDraft(generated.copy(recipeId = draft.recipeId, image = draft.image, videoUrl = draft.videoUrl, publish = draft.publish, wasPublished = draft.wasPublished)); helperVisible = false }
+        onApply = { generated ->
+            ingredientSectionError = ""
+            formSectionError = ""
+            vm.editDraft(
+                generated.copy(
+                    recipeId = draft.recipeId,
+                    image = draft.image,
+                    videoUrl = draft.videoUrl,
+                    publish = draft.publish,
+                    wasPublished = draft.wasPublished
+                )
+            )
+            helperVisible = false
+        }
     )
     if (photos) ModalBottomSheet(onDismissRequest = { photos = false }) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2451,9 +2327,10 @@ private fun RecipeEditor(
                                         val prevUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
                                         val currentQty = ingredientQuantity.toDoubleOrNull()
                                         if (currentQty != null && currentQty.isFinite() && prevUnit != nextUnit) {
-                                            UnitConversionHelper.convert(currentQty, prevUnit, nextUnit)?.let { conv ->
+                                            val (w, wu) = resolveIngredientUnitQuantity(row, nextUnit)
+                                            UnitConversionHelper.convert(currentQty, prevUnit, nextUnit, w, wu)?.let { conv ->
                                                 if (conv.isFinite()) {
-                                                    ingredientQuantity = java.math.BigDecimal.valueOf(conv)
+                                                    ingredientQuantity = BigDecimal.valueOf(conv)
                                                         .stripTrailingZeros()
                                                         .toPlainString()
                                                 }
@@ -2483,7 +2360,19 @@ private fun RecipeEditor(
                         }
                     )
                 }
-                if (selectedIngredient > 0) Text("Selected: $ingredientName", fontWeight = FontWeight.Bold)
+                if (selectedIngredient > 0) {
+                    val (unitQtyPreview, unitQtyLabel) = resolveIngredientUnitQuantity(selectedCatalogRow, ingredientUnit)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Selected: $ingredientName", fontWeight = FontWeight.Bold)
+                        if (unitQtyPreview != null && unitQtyLabel != null) {
+                            Text(
+                                "Unit weight: 1 pcs = ${BigDecimal.valueOf(unitQtyPreview).stripTrailingZeros().toPlainString()} $unitQtyLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2519,9 +2408,10 @@ private fun RecipeEditor(
                                 val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
                                 val currentQty = ingredientQuantity.toDoubleOrNull()
                                 if (currentQty != null && currentQty.isFinite() && prevCanonical != nextCanonical) {
-                                    val converted = UnitConversionHelper.convert(currentQty, prevCanonical, nextCanonical)
+                                    val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, prevCanonical)
+                                    val converted = UnitConversionHelper.convert(currentQty, prevCanonical, nextCanonical, w, wu)
                                     if (converted != null && converted.isFinite()) {
-                                        ingredientQuantity = java.math.BigDecimal.valueOf(converted)
+                                        ingredientQuantity = BigDecimal.valueOf(converted)
                                             .stripTrailingZeros()
                                             .toPlainString()
                                         fieldError = ""
@@ -2554,8 +2444,9 @@ private fun RecipeEditor(
                         } ?: draft.ingredients.firstOrNull { it.id == selectedIngredient }
 
                         val combined = if (resolvingIngredient >= 0 && duplicate != null && processedValue != null) {
-                            UnitConversionHelper.convert(processedValue, canonicalPickedUnit, duplicate.unit)
-                                ?.let { duplicate.quantity.toBigDecimalOrNull()?.add(java.math.BigDecimal.valueOf(it)) }
+                            val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, canonicalPickedUnit)
+                            UnitConversionHelper.convert(processedValue, canonicalPickedUnit, duplicate.unit, w, wu)
+                                ?.let { duplicate.quantity.toBigDecimalOrNull()?.add(BigDecimal.valueOf(it)) }
                         } else null
 
                         val candidateRow = selectedCatalogRow ?: buildJsonObject {
@@ -2572,14 +2463,14 @@ private fun RecipeEditor(
                                 "Enter a positive quantity up to 1,000,000."
                             editingIngredient < 0 && duplicate != null && resolvingIngredient < 0 ->
                                 "Already in this recipe. Edit its existing quantity."
-                            combined != null && combined > java.math.BigDecimal("1000000") ->
+                            combined != null && combined > BigDecimal("1000000") ->
                                 "The combined quantity exceeds 1,000,000."
                             else -> ""
                         }
 
                         if (fieldError.isEmpty() && processedValue != null) {
                             val formattedQty = if (canonicalPickedUnit in listOf("pcs", "bag", "carton", "bunch")) {
-                                java.math.BigDecimal.valueOf(processedValue).stripTrailingZeros().toPlainString()
+                                BigDecimal.valueOf(processedValue).stripTrailingZeros().toPlainString()
                             } else {
                                 ingredientQuantity.trim()
                             }
@@ -2603,6 +2494,7 @@ private fun RecipeEditor(
                                 }
                                 else -> draft.ingredients + row
                             }
+                            ingredientSectionError = ""
                             vm.editDraft(
                                 draft.copy(
                                     ingredients = ingredients,
@@ -2623,6 +2515,27 @@ private fun RecipeEditor(
     }
 }
 
+
+private fun offlineVideoMessage(rawError: String? = null): String {
+    val detail = rawError?.trim().orEmpty()
+    return if (detail.isNotBlank() && !detail.contains("unable to resolve host", ignoreCase = true) &&
+        !detail.contains("network", ignoreCase = true) && !detail.contains("offline", ignoreCase = true) &&
+        !detail.contains("timeout", ignoreCase = true) && !detail.contains("failed to connect", ignoreCase = true)
+    ) {
+        detail
+    } else {
+        "No internet connection. Connect to Wi-Fi or mobile data to upload your cooking video."
+    }
+}
+
+private fun isDeviceOnline(context: android.content.Context): Boolean {
+    val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as? android.net.ConnectivityManager ?: return true
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
 @Composable
 internal fun UnitDropdown(label: String, value: String, options: List<String>, enabled: Boolean = true, onSelected: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
@@ -2880,3 +2793,4 @@ internal fun ReadableText(value: String) {
         }
     }
 }
+

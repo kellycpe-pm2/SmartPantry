@@ -155,9 +155,6 @@ fun IngredientAiAssistantDialog(
 
             // 3. Body Content
             if (state.aiTab != "chat") {
-                // ==========================================
-                // TAB 1: AUTO-FILL SUGGESTIONS
-                // ==========================================
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -185,7 +182,7 @@ fun IngredientAiAssistantDialog(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    "Estimating shelf life, unit, and storage tips",
+                                    "Estimating shelf life, unit quantity, and storage tips",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant
                                 )
@@ -210,14 +207,13 @@ fun IngredientAiAssistantDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        "Tap Generate below to automatically populate category, default measurement unit, estimated shelf life, and storage notes.",
+                                        "Tap Generate below to automatically populate category, default unit quantity, measurement unit, estimated shelf life, and storage notes.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onSurfaceVariant
                                     )
                                 }
                             }
                         } else {
-                            // Normalized Name Card
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = scheme.primaryContainer.copy(alpha = 0.45f),
@@ -242,7 +238,12 @@ fun IngredientAiAssistantDialog(
                                 }
                             }
 
-                            // 3-Pill Metric Row: Category | Unit | Expiry
+                            val qtyLabel = if (suggestion.unitQuantity % 1.0 == 0.0) {
+                                suggestion.unitQuantity.toInt().toString()
+                            } else {
+                                suggestion.unitQuantity.toString()
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -255,19 +256,18 @@ fun IngredientAiAssistantDialog(
                                 )
                                 MetricChipCard(
                                     icon = Icons.Default.Scale,
-                                    label = "Unit",
-                                    value = suggestion.unit,
-                                    modifier = Modifier.weight(0.8f)
+                                    label = "Unit qty",
+                                    value = "$qtyLabel ${suggestion.unit}",
+                                    modifier = Modifier.weight(0.9f)
                                 )
                                 MetricChipCard(
                                     icon = Icons.Default.Schedule,
                                     label = "Shelf life",
-                                    value = "${suggestion.minExpiryDays}–${suggestion.maxExpiryDays}d",
+                                    value = "suggestion.minExpiryDays–{suggestion.maxExpiryDays}d",
                                     modifier = Modifier.weight(1f)
                                 )
                             }
 
-                            // Description Card
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = scheme.surface,
@@ -291,7 +291,6 @@ fun IngredientAiAssistantDialog(
                                 }
                             }
 
-                            // Storage Advice Callout
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = scheme.secondaryContainer.copy(alpha = 0.55f),
@@ -335,7 +334,6 @@ fun IngredientAiAssistantDialog(
                     }
                 }
 
-                // Bottom Action Buttons for Auto-fill
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -370,9 +368,6 @@ fun IngredientAiAssistantDialog(
                     }
                 }
             } else {
-                // ==========================================
-                // TAB 2: ASK AI CHAT
-                // ==========================================
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -476,7 +471,6 @@ fun IngredientAiAssistantDialog(
                         }
                     }
 
-                    // Rounded Chat Input Bar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -550,3 +544,4 @@ private fun MetricChipCard(
         }
     }
 }
+

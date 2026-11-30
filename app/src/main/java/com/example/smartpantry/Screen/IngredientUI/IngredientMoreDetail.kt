@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.Screen.InventoryUI.convertQuantityWithUnitWeight
+import com.example.smartpantry.Screen.InventoryUI.tryConvertQuantityWithUnitWeight
 import com.example.smartpantry.community.RecipePhoto
 import com.example.smartpantry.community.SmartPantrySectionHeader
 import com.example.smartpantry.community.quantityText
@@ -226,7 +227,7 @@ fun IngredientDetailScreen(
     var deleteDialogGroup by remember { mutableStateOf<SpBatchGroup?>(null) }
 
     var sheetQty by remember { mutableStateOf("") }
-    var sheetUnit by remember { mutableStateOf("pcs") }
+    var sheetUnit by remember { mutableStateOf("Unit") }
     var sheetLocation by remember { mutableStateOf("Fridge") }
     var sheetExpiryDaysText by remember { mutableStateOf("") }
     var sheetExpiryMillis by remember { mutableStateOf(0L) }
@@ -620,7 +621,7 @@ fun IngredientDetailScreen(
                         editingBatch = null
                         sheetErrorText = null
                         sheetQty = ""
-                        sheetUnit = ingredient.unit?.ifBlank { "pcs" } ?: primaryUnit
+                        sheetUnit = ingredient.unit?.ifBlank { "Unit" } ?: primaryUnit
                         sheetLocation = "Fridge"
                         val defaultDays = (ingredient.maxExpiredDuration ?: ingredient.minExpiredDuration)?.toInt()?.coerceAtLeast(0) ?: 7
                         sheetExpiryDaysText = defaultDays.toString()
@@ -989,7 +990,7 @@ fun IngredientDetailScreen(
                         text = if (isEditing) "Save Changes" else "Confirm & Add Batch",
                         icon = Icons.Default.Check,
                         onClick = {
-                            val resolvedUnit = sheetUnit.ifBlank { "pcs" }
+                            val resolvedUnit = sheetUnit.ifBlank { "Unit" }
                             val check = CommunityAlignedIngredientValidator.validate(
                                 rawName = ingredient.ingredientName,
                                 rawQuantity = sheetQty,
@@ -1119,10 +1120,21 @@ fun IngredientDetailScreen(
                                     DropdownMenuItem(
                                         text = { Text(opt) },
                                         onClick = {
-                                            useAmountInput = convertDetailBatchQuantity(useAmountInput, useSelectedUnit, opt)
-                                            useSelectedUnit = opt
+                                            val converted = tryConvertQuantityWithUnitWeight(
+                                                currentText = useAmountInput,
+                                                fromUnit = useSelectedUnit,
+                                                toUnit = opt,
+                                                unitQuantity = ingredient.weight,
+                                                unitQuantityUnit = ingredient.unit
+                                            )
+                                            if (converted != null) {
+                                                useAmountInput = converted
+                                                useSelectedUnit = opt
+                                                useErrorText = null
+                                            } else {
+                                                useErrorText = "Cannot convert $useSelectedUnit to $opt. Check the ingredient's unit weight."
+                                            }
                                             useUnitMenuExpanded = false
-                                            useErrorText = null
                                         }
                                     )
                                 }
@@ -1174,7 +1186,13 @@ fun IngredientDetailScreen(
                             val amtInBatchUnit = if (resolvedUseUnit.equals(batchUnit, ignoreCase = true)) {
                                 entered
                             } else {
-                                convertQuantityValue(entered, resolvedUseUnit, batchUnit)
+                                tryConvertQuantityWithUnitWeight(
+                                    currentText = entered.toString(),
+                                    fromUnit = resolvedUseUnit,
+                                    toUnit = batchUnit,
+                                    unitQuantity = ingredient.weight,
+                                    unitQuantityUnit = ingredient.unit
+                                )?.toDoubleOrNull()
                             }
 
                             if (amtInBatchUnit == null) {

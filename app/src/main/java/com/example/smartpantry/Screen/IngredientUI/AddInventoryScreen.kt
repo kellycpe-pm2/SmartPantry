@@ -1898,46 +1898,49 @@ fun CompactDropdownField(
     }
 }
 
+fun tryConvertQuantityWithUnitWeight(
+    currentText: String,
+    fromUnit: String,
+    toUnit: String,
+    unitQuantity: Double? = null,
+    unitQuantityUnit: String? = null
+): String? {
+    val from = fromUnit.trim().lowercase()
+    val to = toUnit.trim().lowercase()
+    if (from.isBlank() || to.isBlank()) return null
+    if (from == to || currentText.isBlank()) return currentText
+    val value = currentText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+
+    fun massFactor(u: String): Double? = when (u) { "g", "gram", "grams" -> 1.0; "kg", "kilogram", "kilograms" -> 1000.0; else -> null }
+    fun volumeFactor(u: String): Double? = when (u) { "ml", "milliliter", "millilitre" -> 1.0; "l", "liter", "litre" -> 1000.0; else -> null }
+    val fromMass = massFactor(from); val toMass = massFactor(to)
+    if (fromMass != null && toMass != null) return quantityText(value * fromMass / toMass)
+    val fromVolume = volumeFactor(from); val toVolume = volumeFactor(to)
+    if (fromVolume != null && toVolume != null) return quantityText(value * fromVolume / toVolume)
+
+    val isPcsFrom = from in setOf("pc", "pcs", "piece", "pieces")
+    val isPcsTo = to in setOf("pc", "pcs", "piece", "pieces")
+    val refQty = unitQuantity?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+    val refUnit = unitQuantityUnit?.trim()?.lowercase().orEmpty()
+    val refFactor = massFactor(refUnit) ?: volumeFactor(refUnit) ?: return null
+    val targetFactor = toMass ?: toVolume
+    val sourceFactor = fromMass ?: fromVolume
+
+    return when {
+        isPcsFrom && targetFactor != null && ((toMass != null && massFactor(refUnit) != null) || (toVolume != null && volumeFactor(refUnit) != null)) ->
+            quantityText(value * refQty * refFactor / targetFactor)
+        isPcsTo && sourceFactor != null && ((fromMass != null && massFactor(refUnit) != null) || (fromVolume != null && volumeFactor(refUnit) != null)) ->
+            quantityText(value * sourceFactor / (refQty * refFactor))
+        else -> null
+    }
+}
+
 fun convertQuantityWithUnitWeight(
     currentText: String,
     fromUnit: String,
     toUnit: String,
     unitQuantity: Double? = null,
     unitQuantityUnit: String? = null
-): String {
-    val cleanFrom = fromUnit.trim()
-    val cleanTo = toUnit.trim()
-    if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom.equals(cleanTo, ignoreCase = true)) {
-        return currentText
-    }
-    val value = currentText.trim().toDoubleOrNull() ?: return currentText
-    if (!value.isFinite() || value <= 0.0) return currentText
-
-    val converted: Double? = when {
-        cleanFrom.equals("g", ignoreCase = true) && cleanTo.equals("kg", ignoreCase = true) -> value / 1000.0
-        cleanFrom.equals("kg", ignoreCase = true) && cleanTo.equals("g", ignoreCase = true) -> value * 1000.0
-        cleanFrom.equals("mL", ignoreCase = true) && cleanTo.equals("L", ignoreCase = true) -> value / 1000.0
-        cleanFrom.equals("L", ignoreCase = true) && cleanTo.equals("mL", ignoreCase = true) -> value * 1000.0
-        else -> {
-            val baseWeight = unitQuantity?.takeIf { it > 0.0 }
-            val baseUnit = unitQuantityUnit?.trim().orEmpty()
-            if (baseWeight != null && baseUnit.isNotBlank()) {
-                when {
-                    cleanFrom.equals(baseUnit, ignoreCase = true) && cleanTo.equals("pcs", ignoreCase = true) ->
-                        value / baseWeight
-                    cleanFrom.equals("pcs", ignoreCase = true) && cleanTo.equals(baseUnit, ignoreCase = true) ->
-                        value * baseWeight
-                    else -> null
-                }
-            } else {
-                null
-            }
-        }
-    }
-
-    return if (converted != null && converted.isFinite() && converted > 0.0) {
-        quantityText(converted)
-    } else {
-        currentText
-    }
-}
+): String = tryConvertQuantityWithUnitWeight(
+    currentText, fromUnit, toUnit, unitQuantity, unitQuantityUnit
+) ?: currentText

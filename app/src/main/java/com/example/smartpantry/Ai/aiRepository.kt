@@ -1,10 +1,19 @@
-
 package com.example.smartpantry.Ai
 
+import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
+import com.example.smartpantry.Screen.CommunityScreen.cleanInput
+import com.example.smartpantry.community.DraftIngredient
+import com.example.smartpantry.community.RecipeDraft
+import com.example.smartpantry.community.UnresolvedIngredient
+import com.example.smartpantry.community.long
+import com.example.smartpantry.community.normalizedUnit
+import com.example.smartpantry.community.quantityText
+import com.example.smartpantry.community.str
 import com.example.smartpantry.storage.remote.SUPABASE_PUBLISHABLE_KEY
 import com.example.smartpantry.storage.remote.SUPABASE_URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -16,6 +25,7 @@ data class IngredientAiSuggestion(
     val normalizedName: String,
     val category: String,
     val unit: String,
+    val unitQuantity: Double,
     val minExpiryDays: Int,
     val maxExpiryDays: Int,
     val description: String,
@@ -35,7 +45,6 @@ object IngredientAiRepository {
         accessToken: String,
         ingredientName: String
     ): IngredientAiSuggestion = withContext(Dispatchers.IO) {
-
         require(accessToken.isNotBlank()) {
             "Supabase access token is empty. Please sign in again."
         }
@@ -47,11 +56,14 @@ object IngredientAiRepository {
 
         val response = post(accessToken, request)
         val suggestion = response.getJSONObject("suggestion")
+        val parsedUnitQty = suggestion.optDouble("unitQuantity", 1.0)
+            .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
         IngredientAiSuggestion(
             normalizedName = suggestion.optString("normalizedName"),
             category = suggestion.optString("category"),
             unit = suggestion.optString("unit"),
+            unitQuantity = parsedUnitQty,
             minExpiryDays = suggestion.optInt("minExpiryDays"),
             maxExpiryDays = suggestion.optInt("maxExpiryDays"),
             description = suggestion.optString("description"),
@@ -59,19 +71,18 @@ object IngredientAiRepository {
         )
     }
 
+
     suspend fun chat(
         accessToken: String,
         ingredientName: String,
         message: String,
         history: List<IngredientAiChatMessage>
     ): String = withContext(Dispatchers.IO) {
-
         require(accessToken.isNotBlank()) {
             "Supabase access token is empty. Please sign in again."
         }
 
         val historyArray = JSONArray()
-
         history.forEach { item ->
             historyArray.put(
                 JSONObject().apply {
@@ -89,7 +100,6 @@ object IngredientAiRepository {
         }
 
         val response = post(accessToken, request)
-
         response.optString("reply")
     }
 
@@ -97,7 +107,6 @@ object IngredientAiRepository {
         accessToken: String,
         body: JSONObject
     ): JSONObject {
-
         require(accessToken.isNotBlank()) {
             "Supabase access token is empty."
         }
@@ -122,45 +131,22 @@ object IngredientAiRepository {
                 connectTimeout = 30000
                 readTimeout = 60000
                 doOutput = true
-
-                // Do not silently follow redirects.
                 instanceFollowRedirects = false
-
-                setRequestProperty(
-                    "Content-Type",
-                    "application/json; charset=utf-8"
-                )
-
-                setRequestProperty(
-                    "apikey",
-                    SUPABASE_PUBLISHABLE_KEY
-                )
-                setRequestProperty(
-                    "Authorization",
-                    "Bearer $accessToken"
-                )
-
-                setRequestProperty(
-                    "Accept",
-                    "application/json"
-                )
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("apikey", SUPABASE_PUBLISHABLE_KEY)
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("Accept", "application/json")
             }
 
-            // Send JSON request body.
             connection.outputStream.use { output ->
-                output.write(
-                    body.toString().toByteArray(Charsets.UTF_8)
-                )
+                output.write(body.toString().toByteArray(Charsets.UTF_8))
                 output.flush()
             }
 
             val statusCode = connection.responseCode
 
-            // Detect redirects instead of silently following them.
             if (statusCode in 300..399) {
-                val redirectUrl =
-                    connection.getHeaderField("Location")
-
+                val redirectUrl = connection.getHeaderField("Location")
                 throw Exception(
                     "Supabase redirected the request ($statusCode). " +
                             "Check SUPABASE_URL. Redirect: $redirectUrl"
@@ -179,33 +165,23 @@ object IngredientAiRepository {
             }.orEmpty()
 
             if (statusCode !in 200..299) {
-
                 val errorMessage = try {
                     val errorJson = JSONObject(responseText)
-
                     errorJson.optString(
                         "message",
                         errorJson.optString(
                             "error",
-                            errorJson.optString(
-                                "msg",
-                                "Unknown server error"
-                            )
+                            errorJson.optString("msg", "Unknown server error")
                         )
                     )
                 } catch (_: Exception) {
-                    responseText.ifBlank {
-                        "Unknown server error"
-                    }
+                    responseText.ifBlank { "Unknown server error" }
                 }
 
-                throw Exception(
-                    "Supabase request failed ($statusCode): $errorMessage"
-                )
+                throw Exception("Supabase request failed ($statusCode): $errorMessage")
             }
 
             return JSONObject(responseText)
-
         } finally {
             connection.disconnect()
         }
