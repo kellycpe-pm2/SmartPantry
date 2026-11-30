@@ -31,7 +31,7 @@ import java.io.File
 @Composable
 fun RecipeScreen(
     onCreateClick: () -> Unit,
-    onRecipeClick: @Composable (Long) -> Unit,
+    onRecipeClick:  (Long) -> Unit,
     onEditClick: (Long) -> Unit,
     recipeVm: recipe_vm = viewModel(),
     onBackClick: () -> Unit
@@ -193,7 +193,10 @@ fun RecipeScreen(
                             border = BorderStroke(1.dp, scheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { if (rId > 0) onRecipeClick(rId) }
+                                .clickable { if (rId > 0) {
+                                    onRecipeClick(rId)
+                                }
+                                }
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(

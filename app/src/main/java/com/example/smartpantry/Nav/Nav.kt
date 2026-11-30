@@ -360,15 +360,7 @@ fun AppNavHost(
                         RecipeScreen(
                             onCreateClick = { navController.navigate("create_recipe") },
                             onRecipeClick = { id ->
-                                val targetInitialPostId = when {
-                                    id > 0L -> id
-                                    else -> 0L
-                                }
-                                CommunityScreen(
-                                    initialPostId = targetInitialPostId,
-                                    onShoppingList = { navController.navigate("shopping_list") },
-                                    onBack = { navController.popBackStack() }
-                                )                            },
+                                navController.navigate("community_post/$id")                            },
                             onEditClick = { id -> navController.navigate("editRecipe/$id") },
                             recipeVm = recipeVm,
                             onBackClick = { navController.popBackStack() }

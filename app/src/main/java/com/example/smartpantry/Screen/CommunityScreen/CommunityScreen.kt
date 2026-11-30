@@ -372,7 +372,8 @@ fun CommunityScreen(
                         IconButton(onClick = { vm.action("favourite", postId, buildJsonObject { put("enabled", !p.flag("favourite")) }) }, enabled = !busy) {
                             Icon(if (p.flag("favourite")) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, "Favourite")
                         }
-                        IconButton(onClick = { exportDetails = true }) {
+                        val onSharePost: () -> Unit = { exportDetails = true }
+                        IconButton(onClick = onSharePost) {
                             Icon(Icons.Default.Share, "Share recipe")
                         }
                         if (p.str("owner") == vm.userId) {
@@ -382,7 +383,8 @@ fun CommunityScreen(
                         }
                     }
                     if (screen == "personal_detail") {
-                        IconButton(onClick = { exportPrivate = true }) {
+                        val onSharePersonal: () -> Unit = { exportPrivate = true }
+                        IconButton(onClick = onSharePersonal) {
                             Icon(Icons.Default.Share, "Share recipe")
                         }
                         IconButton(onClick = { screen = "editor" }) {
@@ -1115,6 +1117,24 @@ internal fun CommunityHub(
                             textStyle = MaterialTheme.typography.bodySmall
                         )
                     }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(selected = mode == "post", onClick = { onMode("post") }, label = { Text("Community") })
+                        FilterChip(selected = mode == "for_me", onClick = { onMode("for_me") }, label = { Text("For Me") })
+                        FilterChip(selected = mode == "saved", onClick = { onMode("saved") }, label = { Text("Saved") })
+                        FilterChip(selected = mode == "personal", onClick = { onMode("personal") }, label = { Text("Personal") })
+                        AssistChip(
+                            onClick = onCreate,
+                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Post") }
+                        )
+                    }
                     if (mode == "post") Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -1167,8 +1187,13 @@ internal fun CommunityHub(
                     if (mode == "post" || mode == "for_me") {
                         item {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("From your pantry", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                if (mode == "post") TextButton(onClick = { onMode("for_me") }) { Text("See all") }
+                                Text(
+                                    if (mode == "for_me") "For Me · From your pantry" else "From your pantry",
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (mode == "post") TextButton(onClick = { onMode("for_me") }) { Text("View more") }
                             }
                         }
                         if (filteredLocalRecs.isNotEmpty()) {
@@ -1581,6 +1606,19 @@ private fun HubPost(
                                 color = c.primary
                             )
                         }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onOpen,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("View more", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                 }
             }
