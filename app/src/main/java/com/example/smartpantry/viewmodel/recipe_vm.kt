@@ -273,39 +273,66 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         val masterList = if (uid.isNotBlank()) masterIngredientDao.getAllForUser(uid) else masterIngredientDao.getAll()
 
         for ((ingredientId, requirement) in requirements) {
+            val requiredQty = requirement.first
+            val requiredUnit = requirement.second
             val batches = allBatches.filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > 0.0 }
-            val available = batches.sumOf { it.quantity ?: 0.0 }
-            val unit = batches.firstOrNull()?.quantityUnit.orEmpty()
-            if (available + 0.000001 < requirement.first) {
-                val name = masterList.firstOrNull { it.id == ingredientId }?.ingredientName ?: "Ingredient $ingredientId"
-                return@withContext Result.failure(IllegalStateException("Not enough $name. Need ${requirement.first} ${requirement.second}, available $available $unit."))
+
+            val convertibleAmounts = batches.mapNotNull { batch ->
+                val rawQty = batch.quantity ?: 0.0
+                val rawUnit = batch.quantityUnit.orEmpty()
+                val converted = com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+                    .convert(rawQty, rawUnit, requiredUnit)
+                if (converted != null) batch to converted else null
             }
-            if (!unit.equals(requirement.second, ignoreCase = true)) {
+
+            if (convertibleAmounts.isEmpty()) {
                 val name = masterList.firstOrNull { it.id == ingredientId }?.ingredientName ?: "Ingredient $ingredientId"
-                return@withContext Result.failure(IllegalArgumentException("Unit mismatch for $name. Recipe uses '${requirement.second}' but pantry uses '$unit'."))
+                val stockUnit = batches.firstOrNull()?.quantityUnit.orEmpty()
+                return@withContext Result.failure(
+                    IllegalStateException("Unit mismatch for $name. Recipe uses '$requiredUnit' but pantry uses '$stockUnit'.")
+                )
+            }
+
+            val availableInRequiredUnit = convertibleAmounts.sumOf { it.second }
+            if (availableInRequiredUnit + 1e-6 < requiredQty) {
+                val name = masterList.firstOrNull { it.id == ingredientId }?.ingredientName ?: "Ingredient $ingredientId"
+                return@withContext Result.failure(
+                    IllegalStateException("Not enough $name. Need $requiredQty $requiredUnit, available $availableInRequiredUnit $requiredUnit.")
+                )
             }
         }
+
         for ((ingredientId, requirement) in requirements) {
-            var remaining = requirement.first
-            val batches = allBatches.filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > 0.0 }
+            var remainingInRequiredUnit = requirement.first
+            val requiredUnit = requirement.second
+            val batches = allBatches
+                .filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > 0.0 }
                 .sortedBy { if (it.expiredDate > 0L) it.expiredDate else Long.MAX_VALUE }
+
             for (batch in batches) {
-                if (remaining <= 0.000001) break
-                val current = batch.quantity ?: 0.0
-                val deducted = minOf(current, remaining)
-                val updated = batch.copy(quantity = (current - deducted).coerceAtLeast(0.0))
+                if (remainingInRequiredUnit <= 1e-6) break
+                val currentQty = batch.quantity ?: 0.0
+                val batchUnit = batch.quantityUnit.orEmpty()
+                val currentInRequiredUnit = com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+                    .convert(currentQty, batchUnit, requiredUnit) ?: continue
+
+                val deductInRequiredUnit = minOf(currentInRequiredUnit, remainingInRequiredUnit)
+                val deductInBatchUnit = com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+                    .convert(deductInRequiredUnit, requiredUnit, batchUnit) ?: continue
+
+                val newBatchQty = (currentQty - deductInBatchUnit).coerceAtLeast(0.0)
+                val updated = batch.copy(quantity = newBatchQty)
                 ingredientUserDao.insert(updated)
                 try {
                     updateIngredientUser(updated.id, updated.toModel())
                 } catch (e: Exception) {
                     Log.e("RecipeUsage", "Remote stock update failed for ${updated.id}", e)
                 }
-                remaining -= deducted
+                remainingInRequiredUnit -= deductInRequiredUnit
             }
         }
         Result.success("Recipe ingredients deducted from your pantry.")
     }
-
     // ==========================================
     // PUBLISH PERSONAL RECIPE TO COMMUNITY
     // ==========================================
