@@ -69,7 +69,7 @@ import com.example.smartpantry.Screen.RecipeUI.CreateRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.EditRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeDetailScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeScreen
-import com.example.smartpantry.Screen.ShoppingListScreen
+import com.example.smartpantry.ui.shopping.ShoppingListScreen
 import com.example.smartpantry.Screen.SplashScreen
 import com.example.smartpantry.storage.remote.supabase
 import com.example.smartpantry.ui.home.UserDashboardScreen

@@ -1,4 +1,4 @@
-package com.example.smartpantry.storage.remote
+package com.example.smartpantry.data.shopping
 
 import kotlinx.serialization.json.*
 

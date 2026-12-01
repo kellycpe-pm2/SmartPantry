@@ -1,10 +1,12 @@
-package com.example.smartpantry.Screen
+package com.example.smartpantry.ui.shopping
 
 import java.time.LocalDate
 import java.util.UUID
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+@SerialName("com.example.smartpantry.Screen.ListItem")
 internal data class ListItem(
     val id: Long,
     val name: String,

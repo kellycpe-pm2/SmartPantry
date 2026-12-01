@@ -1,4 +1,4 @@
-package com.example.smartpantry.Screen
+package com.example.smartpantry.ui.shopping
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke

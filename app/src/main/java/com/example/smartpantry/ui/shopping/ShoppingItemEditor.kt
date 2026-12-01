@@ -1,4 +1,4 @@
-package com.example.smartpantry.Screen
+package com.example.smartpantry.ui.shopping
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult

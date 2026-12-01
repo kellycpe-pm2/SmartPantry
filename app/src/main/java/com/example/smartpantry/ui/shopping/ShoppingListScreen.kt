@@ -1,4 +1,4 @@
-package com.example.smartpantry.Screen
+package com.example.smartpantry.ui.shopping
 
 
 import com.example.smartpantry.core.PurchaseReviewRules
@@ -65,8 +65,8 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
 import com.example.smartpantry.remote.CommunityRepository
-import com.example.smartpantry.storage.remote.RemoteShoppingItem
-import com.example.smartpantry.storage.remote.ShoppingRepository
+import com.example.smartpantry.data.shopping.RemoteShoppingItem
+import com.example.smartpantry.data.shopping.ShoppingRepository
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException

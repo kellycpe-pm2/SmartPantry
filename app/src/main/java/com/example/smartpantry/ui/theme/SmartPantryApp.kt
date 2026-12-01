@@ -41,7 +41,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import com.example.smartpantry.Screen.ShoppingListScreen
+import com.example.smartpantry.ui.shopping.ShoppingListScreen
 import com.example.smartpantry.Screen.SplashScreen
 
 

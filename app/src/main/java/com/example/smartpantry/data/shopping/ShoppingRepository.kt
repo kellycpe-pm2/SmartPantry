@@ -1,4 +1,4 @@
-package com.example.smartpantry.storage.remote
+package com.example.smartpantry.data.shopping
 
 import android.content.Context
 import android.net.Uri
@@ -13,32 +13,13 @@ import kotlinx.coroutines.withContext
 import com.example.smartpantry.core.isConnectionFailure
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.storage.remote.supabase
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.io.File
 import java.util.UUID
-
-@Serializable
-internal data class RemoteShoppingItem(
-    val id: Long,
-    @SerialName("ingredient_id") val ingredientId: Long? = null,
-    @SerialName("legacy_custom_id") val legacyCustomIngredientId: Long? = null,
-    @SerialName("planned_quantity") val plannedQuantity: Double,
-    @SerialName("purchase_quantity") val purchaseQuantity: Double,
-    val unit: String,
-    @SerialName("is_purchased") val isPurchased: Boolean = false,
-    @SerialName("unit_price") val unitPrice: Double? = null,
-    @SerialName("photo_path") val photoPath: String? = null,
-    @SerialName("review_handled") val reviewHandled: Boolean = false,
-    @SerialName("ingredient_name") val displayName: String? = null
-)
-
-@Serializable
-internal data class ShoppingPending(val action: String, val item: RemoteShoppingItem, val name: String, val requestId: String)
 
 /** Private, account-scoped persistent cache. Queue and visible rows commit atomically. */
 internal class ShoppingRepository(
