@@ -5,17 +5,70 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column    
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Kitchen
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,11 +81,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.Screen.InventoryUI.convertQuantityWithUnitWeight
-import com.example.smartpantry.Screen.InventoryUI.tryConvertQuantityWithUnitWeight
 import com.example.smartpantry.community.RecipePhoto
 import com.example.smartpantry.community.SmartPantrySectionHeader
 import com.example.smartpantry.community.quantityText
-import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.storage.remote.supabase
@@ -43,7 +94,6 @@ import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
-import java.time.LocalDate
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -162,29 +212,13 @@ fun IngredientDetailScreen(
                     item.expiredDate < todayStart
         }
         if (expiredItems.isNotEmpty() && ingredient != null) {
-            val todayStr = LocalDate.now().toString()
-            val logs = expiredItems.mapNotNull { item ->
-                val cat = ingredient.category?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                FoodLog(
-                    foodName = ingredient.ingredientName,
-                    category = cat,
-                    quantity = item.quantity ?: 0.0,
-                    unit = item.quantityUnit.orEmpty().ifBlank { ingredient.unit.orEmpty().ifBlank { "pcs" } },
-                    type = "Wasted",
-                    date = todayStr,
-                    notes = "Auto-logged expired batch from ${item.locationStorage.orEmpty().ifBlank { "Pantry" }}",
-                    ingredientUserId = item.id,
-                    isAuto = true
-                )
+            // log first; only remove the batches if logging worked
+            val ok = runCatching { FoodLogRepository.syncExpired() }.isSuccess
+            if (ok) {
+                expiredItems.mapNotNull { it.id }.forEach { inventoryVm.deleteInventoryItem(it) }
+                feedbackBanner = "Auto-removed ${expiredItems.size} expired batch(es) and logged to food waste."
+                feedbackIsError = false
             }
-            if (logs.isNotEmpty()) {
-                runCatching { FoodLogRepository.addExpired(logs) }
-            }
-            expiredItems.mapNotNull { it.id }.forEach { batchId ->
-                inventoryVm.deleteInventoryItem(batchId)
-            }
-            feedbackBanner = "Auto-removed ${expiredItems.size} expired batch(es) and logged to food waste."
-            feedbackIsError = false
         }
     }
 
@@ -227,7 +261,7 @@ fun IngredientDetailScreen(
     var deleteDialogGroup by remember { mutableStateOf<SpBatchGroup?>(null) }
 
     var sheetQty by remember { mutableStateOf("") }
-    var sheetUnit by remember { mutableStateOf("Unit") }
+    var sheetUnit by remember { mutableStateOf("pcs") }
     var sheetLocation by remember { mutableStateOf("Fridge") }
     var sheetExpiryDaysText by remember { mutableStateOf("") }
     var sheetExpiryMillis by remember { mutableStateOf(0L) }
@@ -621,7 +655,7 @@ fun IngredientDetailScreen(
                         editingBatch = null
                         sheetErrorText = null
                         sheetQty = ""
-                        sheetUnit = ingredient.unit?.ifBlank { "Unit" } ?: primaryUnit
+                        sheetUnit = ingredient.unit?.ifBlank { "pcs" } ?: primaryUnit
                         sheetLocation = "Fridge"
                         val defaultDays = (ingredient.maxExpiredDuration ?: ingredient.minExpiredDuration)?.toInt()?.coerceAtLeast(0) ?: 7
                         sheetExpiryDaysText = defaultDays.toString()
@@ -990,7 +1024,7 @@ fun IngredientDetailScreen(
                         text = if (isEditing) "Save Changes" else "Confirm & Add Batch",
                         icon = Icons.Default.Check,
                         onClick = {
-                            val resolvedUnit = sheetUnit.ifBlank { "Unit" }
+                            val resolvedUnit = sheetUnit.ifBlank { "pcs" }
                             val check = CommunityAlignedIngredientValidator.validate(
                                 rawName = ingredient.ingredientName,
                                 rawQuantity = sheetQty,
@@ -1120,21 +1154,10 @@ fun IngredientDetailScreen(
                                     DropdownMenuItem(
                                         text = { Text(opt) },
                                         onClick = {
-                                            val converted = tryConvertQuantityWithUnitWeight(
-                                                currentText = useAmountInput,
-                                                fromUnit = useSelectedUnit,
-                                                toUnit = opt,
-                                                unitQuantity = ingredient.weight,
-                                                unitQuantityUnit = ingredient.unit
-                                            )
-                                            if (converted != null) {
-                                                useAmountInput = converted
-                                                useSelectedUnit = opt
-                                                useErrorText = null
-                                            } else {
-                                                useErrorText = "Cannot convert $useSelectedUnit to $opt. Check the ingredient's unit weight."
-                                            }
+                                            useAmountInput = convertDetailBatchQuantity(useAmountInput, useSelectedUnit, opt)
+                                            useSelectedUnit = opt
                                             useUnitMenuExpanded = false
+                                            useErrorText = null
                                         }
                                     )
                                 }
@@ -1186,13 +1209,7 @@ fun IngredientDetailScreen(
                             val amtInBatchUnit = if (resolvedUseUnit.equals(batchUnit, ignoreCase = true)) {
                                 entered
                             } else {
-                                tryConvertQuantityWithUnitWeight(
-                                    currentText = entered.toString(),
-                                    fromUnit = resolvedUseUnit,
-                                    toUnit = batchUnit,
-                                    unitQuantity = ingredient.weight,
-                                    unitQuantityUnit = ingredient.unit
-                                )?.toDoubleOrNull()
+                                convertQuantityValue(entered, resolvedUseUnit, batchUnit)
                             }
 
                             if (amtInBatchUnit == null) {

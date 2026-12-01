@@ -43,9 +43,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,10 +56,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.model.CATEGORIES
 import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.UNITS
 import com.example.smartpantry.model.validate
+import com.example.smartpantry.viewmodel.IngredientViewModel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -68,22 +73,29 @@ private val shownDate = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLIS
 /* ===================== Add / Edit Record screen ===================== */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
+fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: IngredientViewModel = viewModel()) {
+    val ingredients by ingredientVm.ingredients.collectAsState()
+    var nameOpen by rememberSaveable { mutableStateOf(false) }
     val initial = remember { vm.editing }          // null = Add, otherwise Edit
     val edit = initial != null
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(12.dp)
 
-    var type by remember { mutableStateOf(initial?.type ?: "Consumed") }
-    var name by remember { mutableStateOf(initial?.foodName ?: "") }
-    var cat by remember { mutableStateOf(initial?.category ?: "") }
-    var qty by remember { mutableStateOf(initial?.quantity?.toString() ?: "") }
-    var unit by remember { mutableStateOf(initial?.unit ?: "kg") }
-    var date by remember { mutableStateOf(initial?.date?.let { LocalDate.parse(it) } ?: LocalDate.now()) }
-    var notes by remember { mutableStateOf(initial?.notes ?: "") }
-    var error by remember { mutableStateOf<String?>(null) }
-    var pickDate by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var type by rememberSaveable { mutableStateOf(initial?.type ?: "Consumed") }
+    var name by rememberSaveable { mutableStateOf(initial?.foodName ?: "") }
+    var cat by rememberSaveable { mutableStateOf(initial?.category ?: "") }
+    var qty by rememberSaveable { mutableStateOf(initial?.quantity?.toString() ?: "") }
+    var unit by rememberSaveable { mutableStateOf(initial?.unit ?: "kg") }
+    var dateText by rememberSaveable { mutableStateOf(initial?.date ?: LocalDate.now().toString()) }
+    val date = LocalDate.parse(dateText)
+    var notes by rememberSaveable { mutableStateOf(initial?.notes ?: "") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickDate by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+
+    val matched = ingredients.firstOrNull { it.ingredientName.equals(name.trim(), ignoreCase = true) }
+    val lockedCat = matched?.category?.takeIf { it.isNotBlank() }
+    LaunchedEffect(lockedCat) { if (lockedCat != null) cat = lockedCat }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // title row with back button
@@ -105,11 +117,39 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
             TypeToggle(type) { type = it }
         }
 
-        Labelled("Food Item Name") {
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, shape = shape,
-                placeholder = { Text("e.g. Baby spinach") })
+        val matches = remember(name, ingredients) {
+            val q = name.trim()
+            if (q.isEmpty()) emptyList()
+            else ingredients.filter { it.ingredientName.contains(q, ignoreCase = true) && !it.ingredientName.equals(q, ignoreCase = true) }
+                .distinctBy { it.ingredientName.lowercase() }.take(6)
         }
-        Labelled("Category") { Dropdown(cat, "Select category", CATEGORIES, Modifier.fillMaxWidth()) { cat = it } }
+        Labelled("Food Item Name") {
+            ExposedDropdownMenuBox(nameOpen && matches.isNotEmpty(), { nameOpen = it }) {
+                OutlinedTextField(
+                    name, { name = it; nameOpen = true },
+                    Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth(),
+                    singleLine = true, shape = shape,
+                    placeholder = { Text("Search an ingredient or type a meal name") }
+                )
+                ExposedDropdownMenu(nameOpen && matches.isNotEmpty(), { nameOpen = false }) {
+                    matches.forEach { ing ->
+                        DropdownMenuItem({ Text(ing.ingredientName) }, {
+                            name = ing.ingredientName
+                            ing.category?.takeIf { it.isNotBlank() }?.let { cat = it }
+                            ing.unit?.takeIf { it in UNITS }?.let { unit = it }
+                            nameOpen = false
+                        })
+                    }
+                }
+            }
+            Text("Pick from your ingredients, or type a name for food eaten outside the app.",
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        Labelled("Category") {
+            Dropdown(cat, "Select category", (CATEGORIES + listOfNotNull(lockedCat)).distinct(), Modifier.fillMaxWidth(), enabled = lockedCat == null) { cat = it }
+            if (lockedCat != null) Text("Set by the ingredient, can't be changed.",
+                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -175,7 +215,7 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
             onDismissRequest = { pickDate = false },
             confirmButton = {
                 TextButton({
-                    state.selectedDateMillis?.let { date = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
+                    state.selectedDateMillis?.let { dateText = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString() }
                     pickDate = false
                 }) { Text("OK") }
             },
@@ -219,15 +259,16 @@ private fun Labelled(label: String, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Dropdown(value: String, placeholder: String, options: List<String>, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+private fun Dropdown(value: String, placeholder: String, options: List<String>, modifier: Modifier = Modifier, enabled: Boolean = true, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(open, { open = it }, modifier) {
+    ExposedDropdownMenuBox(open && enabled, { open = it }, modifier) {
         OutlinedTextField(
             value, {}, Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(), readOnly = true, singleLine = true,
+            enabled = enabled,
             shape = RoundedCornerShape(12.dp), placeholder = { Text(placeholder) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) }
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open && enabled) }
         )
-        ExposedDropdownMenu(open, { open = false }) {
+        ExposedDropdownMenu(open && enabled, { open = false }) {
             options.forEach { DropdownMenuItem({ Text(it) }, { onPick(it); open = false }) }
         }
     }

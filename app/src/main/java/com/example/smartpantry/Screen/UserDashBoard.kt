@@ -34,6 +34,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.R
 import com.example.smartpantry.Screen.FoodLog.FoodLogViewModel
 import com.example.smartpantry.community.*
+import com.example.smartpantry.model.base
+import com.example.smartpantry.model.costText
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -64,7 +66,7 @@ fun UserDashboardScreen(
     userName: String = "",
     onProfile: () -> Unit = {}
 ) {
-    LaunchedEffect(Unit) { foodLogVm.loadWeek() }
+    LaunchedEffect(Unit) { foodLogVm.syncExpired() }
 
     val vm: DashboardViewModel = viewModel()
     val data by vm.data.collectAsState()
@@ -112,6 +114,7 @@ fun UserDashboardScreen(
             if (e == Lifecycle.Event.ON_RESUME) {
                 now = java.time.LocalDateTime.now(zone)
                 vm.refresh()
+                foodLogVm.syncExpired()
             }
         }
         lifecycle.addObserver(observer)
@@ -120,12 +123,21 @@ fun UserDashboardScreen(
 
     val weekLogs = foodLogVm.week
     val weekTotal = weekLogs.size
-    val wastedCount = weekLogs.count { it.type == "Wasted" }
-    val wasteRate = if (weekTotal > 0) (wastedCount * 100.0) / weekTotal else 0.0
-    val saved = if (weekTotal > 0) (100.0 - wasteRate).coerceIn(0.0, 100.0) else 0.0
+    val wastedWeek = weekLogs.filter { it.type == "Wasted" }
+
+    // by amount (g/kg and mL/L); falls back to entry count if the week only has pcs/bag/etc.
+    val measurable = weekLogs.filter { it.unit in setOf("g", "kg", "mL", "L") }
+    val totalAmount = measurable.sumOf { it.base() }
+    val wastedAmount = measurable.filter { it.type == "Wasted" }.sumOf { it.base() }
+    val wasteRate = when {
+        totalAmount > 0 -> wastedAmount * 100.0 / totalAmount
+        weekTotal > 0 -> wastedWeek.size * 100.0 / weekTotal
+        else -> 0.0
+    }
+    val saved = if (weekTotal > 0) 100.0 - wasteRate else 0.0
 
     Box(Modifier.fillMaxSize()) {
-        PullToRefreshBox(isRefreshing = loading, onRefresh = { vm.refresh() }) {
+        PullToRefreshBox(isRefreshing = loading, onRefresh = { vm.refresh(); foodLogVm.syncExpired() }) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, 158.dp),
@@ -178,7 +190,7 @@ fun UserDashboardScreen(
 
                 item {
                     Surface(
-                        Modifier.fillMaxWidth().clickable(onClick = onRecords),
+                        Modifier.fillMaxWidth().clickable { foodLogVm.showWeek(); onRecords() },
                         shape = RoundedCornerShape(24.dp),
                         shadowElevation = 3.dp
                     ) {
@@ -199,22 +211,20 @@ fun UserDashboardScreen(
                                     )
                                 }
                                 Text(
-                                    if (data.isEmpty()) if (loading) "Loading…" else "Unavailable"
-                                    else String.format(Locale.US, "%.1f%%", data.number("wasteRate")),
+                                    if (weekTotal > 0) String.format(Locale.US, "%.1f%%", wasteRate) else "—",
                                     style = MaterialTheme.typography.headlineLarge,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color.White
                                 )
                                 Text(
-                                    if (weekTotal > 0) "${data.long("weekCount")} wasted / $weekTotal recorded entries"
-                                    else if (data.isEmpty()) "Pull down to retry"
-                                    else if (data.containsKey("weekTotal")) "No entries recorded this week"
-                                    else "Saved percentage unavailable",
+                                    if (weekTotal > 0) "${wastedWeek.size} wasted / $weekTotal entries this week"
+                                    else "No food log entries this week",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White.copy(alpha = .85f)
                                 )
                                 Text(
-                                    "${soon.size} items to use soon · Food Log",
+                                    if (weekTotal > 0) "${wastedWeek.costText()} wasted · Tap for Food Log"
+                                    else "Tap to open Food Log",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White.copy(alpha = .85f)
                                 )

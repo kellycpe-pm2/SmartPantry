@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -68,11 +68,10 @@ private fun isLocalOrDirectVideo(url: String): Boolean {
 
 fun isPlayableRecipeVideo(url: String): Boolean {
     val trimmed = url.trim()
-    if (trimmed.isBlank()) return false
-    return validRecipeVideo(trimmed) ||
+    return trimmed.isNotBlank() && (validRecipeVideo(trimmed) ||
             trimmed.startsWith("content://", ignoreCase = true) ||
             trimmed.startsWith("file://", ignoreCase = true) ||
-            trimmed.startsWith("/")
+            trimmed.startsWith("/"))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -187,7 +186,7 @@ internal fun CookingVideoCard(
                         modifier = Modifier.align(Alignment.End)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
