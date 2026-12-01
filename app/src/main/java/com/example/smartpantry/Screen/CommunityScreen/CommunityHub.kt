@@ -48,7 +48,6 @@ internal fun CommunityHub(
  onMode: (String) -> Unit,
  onOpenPost: (Long) -> Unit,
  onOpenPersonal: (Long) -> Unit,
- onEditPost: (JsonObject) -> Unit,
  onEditRecipe: (JsonObject) -> Unit,
  onRemovePost: (JsonObject) -> Unit,
  onCreate: () -> Unit,
@@ -118,7 +117,6 @@ internal fun CommunityHub(
    row.str("title").contains(search, ignoreCase = true) ||
            row.str("recipeName").contains(search, ignoreCase = true) ||
            row.str("description").contains(search, ignoreCase = true) ||
-           row.str("caption").contains(search, ignoreCase = true) ||
            row.words("soonNames").any { it.contains(search, ignoreCase = true) }
   }
  }
@@ -129,7 +127,6 @@ internal fun CommunityHub(
    row.str("title").contains(search, ignoreCase = true) ||
            row.str("recipeName").contains(search, ignoreCase = true) ||
            row.str("description").contains(search, ignoreCase = true) ||
-           row.str("caption").contains(search, ignoreCase = true) ||
            row.str("author").contains(search, ignoreCase = true)
   }
  }
@@ -160,7 +157,7 @@ internal fun CommunityHub(
     else -> true
    }
    val title = row.str("title").ifBlank { row.str("recipeName") }
-   val desc = row.str("description").ifBlank { row.str("caption") }
+   val desc = row.str("description")
    val matchesSearch = search.isBlank() ||
            title.contains(search, ignoreCase = true) ||
            desc.contains(search, ignoreCase = true)
@@ -313,7 +310,6 @@ internal fun CommunityHub(
             vm.loadRecommendations(search)
            }
           },
-          onEditPost = { onEditPost(row) },
           onEditRecipe = { onEditRecipe(row) },
           onRemove = { onRemovePost(row) },
           compact = mode == "saved",
@@ -386,7 +382,6 @@ internal fun CommunityHub(
           }
          }
         },
-        onEditPost = { onEditPost(row) },
         onEditRecipe = { onEditRecipe(row) },
         onRemove = { onRemovePost(row) },
         compact = mode == "saved",
@@ -539,7 +534,6 @@ internal fun CommunityHub(
          busy = busy,
          onOpen = { if (personalId > 0L) onOpenPersonal(personalId) },
          onFavourite = {},
-         onEditPost = { onEditPost(row) },
          onEditRecipe = { onEditRecipe(row) },
          onRemove = { onRemovePost(row) },
          compact = true,
@@ -608,7 +602,6 @@ private fun HubPost(
  busy: Boolean,
  onOpen: () -> Unit,
  onFavourite: () -> Unit,
- onEditPost: () -> Unit,
  onEditRecipe: () -> Unit,
  onRemove: () -> Unit,
  compact: Boolean = false,
@@ -633,7 +626,7 @@ private fun HubPost(
     RecipePhoto(row.str("image"), Modifier.size(78.dp).clip(RoundedCornerShape(12.dp)))
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
      Text(row.str("title"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-     Text(row.str("description").ifBlank { row.str("caption") }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.onSurfaceVariant)
+     Text(row.str("description"), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.onSurfaceVariant)
      Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")) + " · " + row.str("author", "You"), style = MaterialTheme.typography.labelSmall, color = c.primary)
     }
     if (row["showFavourite"]?.jsonPrimitive?.booleanOrNull != false && row.flag("published")) {
@@ -684,7 +677,7 @@ private fun HubPost(
      Text(row.str("title"), Modifier.weight(1f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
      Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = c.onSurface)
     }
-    val description = row.str("description").ifBlank { row.str("caption") }
+    val description = row.str("description")
     if (description.isNotBlank()) Text(cleanDisplay(description), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
     if (row.flag("forYou")) RecommendationLabel(row)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

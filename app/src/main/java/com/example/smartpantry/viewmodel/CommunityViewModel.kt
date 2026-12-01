@@ -531,8 +531,7 @@ class CommunityViewModel(
         done()
     }
 
-    fun publish(recipeId: Long, caption: String, done: (Long) -> Unit) = mutate {
-        require(caption.trim().length <= 500) { "Caption must have at most 500 characters." }
+    fun publish(recipeId: Long, done: (Long) -> Unit) = mutate {
         val requestId = if (
             recipeId > 0L &&
             activePublishRecipeId == recipeId &&
@@ -552,7 +551,6 @@ class CommunityViewModel(
             "publish",
             buildJsonObject {
                 put("recipeId", recipeId)
-                put("caption", caption.trim())
                 put("requestId", requestId)
             }
         )
@@ -565,12 +563,6 @@ class CommunityViewModel(
         if (_draft.value.recipeId == recipeId) resetDraft()
         _notice.value = "Recipe published to the community."
         done(result.long("postId"))
-    }
-
-    fun caption(postId: Long, text: String, done: () -> Unit) = mutate {
-        repo.call("caption", buildJsonObject { put("postId", postId); put("caption", text.trim()) })
-        _notice.value = "Post updated."
-        done()
     }
 
     fun unpublish(postId: Long, done: () -> Unit) = mutate {
