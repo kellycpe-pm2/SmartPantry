@@ -179,8 +179,6 @@ fun CommunityScreen(
     var exportPrivate by remember { mutableStateOf(false) }
     var addIngredientOnOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(screen) { if (screen != "editor") addIngredientOnOpen = false }
-    var caption by rememberSaveable { mutableStateOf("") }
-    var editingCaption by rememberSaveable { mutableStateOf(false) }
     var requestId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     val detail by vm.detail.collectAsState()
     val postScroll = rememberLazyListState()
@@ -322,8 +320,6 @@ fun CommunityScreen(
         vm.clearError()
         dialogId = id
         dialogTitle = title
-        caption = ""
-        editingCaption = false
         dialog = "publish"
     }
 
@@ -430,7 +426,6 @@ fun CommunityScreen(
                         onMode = { activeFilter = it; search = ""; category = "All"; filterSettings = "{}" },
                         onOpenPost = openPost,
                         onOpenPersonal = openPersonalDetail,
-                        onEditPost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); caption = row.str("caption"); editingCaption = true; dialog = "publish" },
                         onEditRecipe = { row -> vm.openDraft(row.long("recipeId")) { screen = "editor" } },
                         onRemovePost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); dialog = "unpublish" },
                         onCreate = { vm.clearError(); if (vm.startNew()) dialog = "resume" else { vm.resetDraft(); screen = "editor" } },
@@ -582,13 +577,6 @@ fun CommunityScreen(
                                     onReviews = { screen = "reviews" },
                                     onMissing = { dialogId = 0; dialog = "missing" },
                                     onShoppingList = onShoppingList,
-                                    onCaption = { row ->
-                                        dialogId = postId
-                                        caption = cleanInput(row.str("caption"), 500)
-                                        editingCaption = true
-                                        dialogTitle = row.str("title")
-                                        dialog = "publish"
-                                    },
                                     onEdit = { row ->
                                         vm.openDraft(row.long("recipeId")) { screen = "editor" }
                                     },
@@ -911,40 +899,25 @@ fun CommunityScreen(
         )
         "publish" -> AlertDialog(
             onDismissRequest = { if (!busy) dialog = "" },
-            title = { Text(if (editingCaption) "Edit post" else "Publish recipe?") },
+            title = { Text("Publish recipe?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(dialogTitle, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (editingCaption) "Update the caption shown with your recipe."
-                        else "Your saved recipe will be visible to other members."
-                    )
-                    OutlinedTextField(
-                        value = caption,
-                        onValueChange = { caption = cleanInput(it, 500, 4) },
-                        label = { Text("Caption (optional)") },
-                        supportingText = { Text("${caption.length}/500") },
-                        minLines = 2,
-                        maxLines = 4
-                    )
+                    Text("Your saved recipe will be visible to other members.")
                 }
             },
             confirmButton = {
                 TextButton(
                     enabled = !busy,
                     onClick = {
-                        if (editingCaption) {
-                            vm.caption(dialogId, caption) { dialog = ""; vm.loadDetail(postId) }
-                        } else {
-                            vm.publish(dialogId, caption) { id ->
-                                dialog = ""
-                                selectedLocalRecipeId = 0L
-                                postId = id
-                                screen = "detail"
-                            }
+                        vm.publish(dialogId) { id ->
+                            dialog = ""
+                            selectedLocalRecipeId = 0L
+                            postId = id
+                            screen = "detail"
                         }
                     }
-                ) { Text(if (editingCaption) "Save" else "Publish") }
+                ) { Text("Publish") }
             },
             dismissButton = {
                 TextButton(onClick = { dialog = "" }, enabled = !busy) { Text("Not now") }
@@ -1244,7 +1217,6 @@ private fun RecipeDetails(
     onReviews: () -> Unit,
     onMissing: () -> Unit,
     onShoppingList: () -> Unit,
-    onCaption: (JsonObject) -> Unit,
     onEdit: (JsonObject) -> Unit,
     onUnpublish: (JsonObject) -> Unit,
     canUseRecipe: Boolean = false,
@@ -1273,7 +1245,7 @@ private fun RecipeDetails(
                 RatingSummary(post.number("rating"), post.long("ratingCount"))
                 Text("${post.long("commentCount")} comments ›", color = c.primary, style = MaterialTheme.typography.labelLarge)
             }
-            val description = post.str("description").ifBlank { post.str("caption") }
+            val description = post.str("description")
             if (description.isNotBlank()) ReadableText(description)
             MealTypeSummary(data.words("mealTypes"))
             CookingVideoCard(url = data.str("videoUrl").ifBlank { post.str("videoUrl") }, previewImage = coverPhoto)

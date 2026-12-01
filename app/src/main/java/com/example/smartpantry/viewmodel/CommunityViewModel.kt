@@ -233,13 +233,9 @@ internal class CommunityViewModel(application: Application, private val saved: S
         repo.v5("delete_recipe",buildJsonObject{put("recipeId",id)});refreshCatalog();loadRecommendations()
         _notice.value="Recipe deleted, including its linked community post if it was published.";done()
     }
-    fun publish(recipeId: Long, caption: String, done: (Long) -> Unit) = mutate {
-        require(caption.trim().length <= 500) { "Caption must have at most 500 characters." }
-        val result = repo.call("publish", buildJsonObject { put("recipeId",recipeId); put("caption",caption.trim()) })
+    fun publish(recipeId: Long, done: (Long) -> Unit) = mutate {
+        val result = repo.call("publish", buildJsonObject { put("recipeId",recipeId) })
         refreshCatalog(); if (_draft.value.recipeId == recipeId) resetDraft(); _notice.value = "Recipe published to the community."; done(result.long("postId"))
-    }
-    fun caption(postId: Long, text: String, done: () -> Unit) = mutate {
-        repo.call("caption",buildJsonObject { put("postId",postId); put("caption",text.trim()) }); _notice.value="Post updated."; done()
     }
     fun unpublish(postId: Long, done: () -> Unit) = mutate {
         repo.call("unpublish",buildJsonObject { put("postId",postId) }); refreshCatalog(); _notice.value="Removed from community. Your personal recipe is kept."; done()
