@@ -1,4 +1,6 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.ui.community
+
+import com.example.smartpantry.community.*
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -25,7 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.smartpantry.viewmodel.CommunityViewModel
+import com.example.smartpantry.viewmodel.community.CommunityViewModel
 import com.example.smartpantry.viewmodel.recipe_vm
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch

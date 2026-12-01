@@ -1,4 +1,4 @@
-package com.example.smartpantry.viewmodel
+package com.example.smartpantry.viewmodel.community
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -15,7 +15,7 @@ import com.example.smartpantry.community.rows
 import com.example.smartpantry.community.str
 import com.example.smartpantry.community.words
 import com.example.smartpantry.model.Ingredient
-import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.data.community.CommunityRepository
 import com.example.smartpantry.storage.remote.createIngredient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job

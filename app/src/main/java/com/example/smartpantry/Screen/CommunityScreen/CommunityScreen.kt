@@ -1,5 +1,7 @@
 package com.example.smartpantry.community
 
+import com.example.smartpantry.ui.community.CommunityHub
+
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,7 +57,7 @@ import com.example.smartpantry.Screen.CommunityScreen.stepProblem
 import com.example.smartpantry.Screen.RecipeUI.CommunityExportMenu
 import com.example.smartpantry.Screen.RecipeUi.CloudVideoUploader
 import com.example.smartpantry.model.Recipe
-import com.example.smartpantry.viewmodel.CommunityViewModel
+import com.example.smartpantry.viewmodel.community.CommunityViewModel
 import com.example.smartpantry.viewmodel.RecommendedRecipeResult
 import com.example.smartpantry.viewmodel.recipe_vm
 import kotlinx.coroutines.delay
@@ -122,7 +124,10 @@ fun CommunityScreen(
     recipeVm: recipe_vm = viewModel(),
     onCreateCustomIngredient: (String) -> Unit = {}
 ) {
-    val vm: CommunityViewModel = viewModel()
+    // Use the previous ViewModel key to restore saved recipe drafts after the package move.
+    val vm: CommunityViewModel = viewModel(
+        key = "androidx.lifecycle.ViewModelProvider.DefaultKey:com.example.smartpantry.viewmodel.CommunityViewModel"
+    )
     val mine by vm.mine.collectAsState()
     val loading by vm.loading.collectAsState()
     val recipeLoading by recipeVm.isLoading.collectAsState()

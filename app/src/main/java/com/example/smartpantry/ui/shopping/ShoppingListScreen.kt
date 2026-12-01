@@ -64,7 +64,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
-import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.data.community.CommunityRepository
 import com.example.smartpantry.data.shopping.RemoteShoppingItem
 import com.example.smartpantry.data.shopping.ShoppingRepository
 import java.time.Instant

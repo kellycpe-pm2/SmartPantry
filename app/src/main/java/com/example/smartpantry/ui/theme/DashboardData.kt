@@ -3,7 +3,7 @@ package com.example.smartpantry.ui.home
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.data.community.CommunityRepository
 import com.example.smartpantry.core.userMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job

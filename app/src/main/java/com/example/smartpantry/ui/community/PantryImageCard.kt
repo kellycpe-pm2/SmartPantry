@@ -1,4 +1,6 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.ui.community
+
+import com.example.smartpantry.community.*
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable

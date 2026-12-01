@@ -12,7 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.smartpantry.core.isConnectionFailure
 import com.example.smartpantry.model.IngredientUser
-import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.data.community.CommunityRepository
 import com.example.smartpantry.storage.remote.supabase
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock

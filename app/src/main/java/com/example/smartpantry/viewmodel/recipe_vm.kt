@@ -1,5 +1,7 @@
 package com.example.smartpantry.viewmodel
 
+import com.example.smartpantry.viewmodel.community.CommunityViewModel
+
 import android.app.Application
 import android.net.Uri
 import android.util.Log
@@ -11,7 +13,7 @@ import com.example.smartpantry.community.DraftIngredient
 import com.example.smartpantry.community.RecipeDraft
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.model.RecipeIngredient
-import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.data.community.CommunityRepository
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.deleteLocalImage
 import com.example.smartpantry.storage.local.saveImageToInternalStorage

@@ -1,4 +1,4 @@
-package com.example.smartpantry.remote
+package com.example.smartpantry.data.community
 
 import android.content.Context
 import android.graphics.Bitmap

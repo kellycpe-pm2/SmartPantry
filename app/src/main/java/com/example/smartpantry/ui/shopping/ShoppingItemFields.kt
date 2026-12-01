@@ -28,7 +28,7 @@ import coil.compose.AsyncImage
 import com.example.smartpantry.core.measuredUnits
 import com.example.smartpantry.core.shoppingQuantityHint
 import com.example.smartpantry.core.validShoppingQuantity
-import com.example.smartpantry.remote.CommunityRepository
+import com.example.smartpantry.data.community.CommunityRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
