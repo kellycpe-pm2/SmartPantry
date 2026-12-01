@@ -2555,34 +2555,58 @@ private fun RecipeEditor(
                             .heightIn(min = 56.dp),
                         shape = RoundedCornerShape(12.dp)
                     )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp),
-                        contentAlignment = Alignment.Center
+                    var unitMenuOpen by remember { mutableStateOf(false) }
+                    val selectUnit: (String) -> Unit = { nextRawUnit ->
+                        val prevCanonical = UnitConversionHelper.canonicalUnitName(ingredientUnit)
+                        val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
+                        val currentQty = ingredientQuantity.toDoubleOrNull()
+                        if (currentQty != null && currentQty.isFinite() && prevCanonical != nextCanonical) {
+                            val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, prevCanonical)
+                            val converted = UnitConversionHelper.convert(currentQty, prevCanonical, nextCanonical, w, wu)
+                            if (converted != null && converted.isFinite()) {
+                                ingredientQuantity = BigDecimal.valueOf(converted)
+                                    .stripTrailingZeros()
+                                    .toPlainString()
+                                fieldError = ""
+                            }
+                        }
+                        ingredientUnit = nextCanonical
+                    }
+                    ExposedDropdownMenuBox(
+                        expanded = unitMenuOpen && !busy,
+                        onExpandedChange = { if (!busy) unitMenuOpen = it },
+                        modifier = Modifier.weight(1f)
                     ) {
-                        UnitDropdown(
-                            label = "Unit",
+                        OutlinedTextField(
                             value = UnitConversionHelper.canonicalUnitName(ingredientUnit),
-                            options = recipeUnits,
+                            onValueChange = {},
+                            readOnly = true,
                             enabled = !busy,
-                            onSelected = { nextRawUnit ->
-                                val prevCanonical = UnitConversionHelper.canonicalUnitName(ingredientUnit)
-                                val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
-                                val currentQty = ingredientQuantity.toDoubleOrNull()
-                                if (currentQty != null && currentQty.isFinite() && prevCanonical != nextCanonical) {
-                                    val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, prevCanonical)
-                                    val converted = UnitConversionHelper.convert(currentQty, prevCanonical, nextCanonical, w, wu)
-                                    if (converted != null && converted.isFinite()) {
-                                        ingredientQuantity = BigDecimal.valueOf(converted)
-                                            .stripTrailingZeros()
-                                            .toPlainString()
-                                        fieldError = ""
-                                    }
-                                }
-                                ingredientUnit = nextCanonical
+                            label = { Text("Unit") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            trailingIcon = {
+                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = unitMenuOpen && !busy)
                             }
                         )
+                        ExposedDropdownMenu(
+                            expanded = unitMenuOpen && !busy,
+                            onDismissRequest = { unitMenuOpen = false }
+                        ) {
+                            recipeUnits.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option) },
+                                    onClick = {
+                                        selectUnit(option)
+                                        unitMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 if (fieldError.isNotBlank()) Text(fieldError, color = c.error, style = MaterialTheme.typography.bodySmall)
