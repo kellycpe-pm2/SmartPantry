@@ -1,5 +1,7 @@
 package com.example.smartpantry.ui.home
 
+import com.example.smartpantry.viewmodel.home.DashboardViewModel
+
 import com.example.smartpantry.ui.community.PantryImageCard
 
 import androidx.compose.foundation.BorderStroke

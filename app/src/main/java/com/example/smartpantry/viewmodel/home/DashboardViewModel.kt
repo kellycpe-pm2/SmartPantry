@@ -1,4 +1,4 @@
-package com.example.smartpantry.ui.home
+package com.example.smartpantry.viewmodel.home
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
