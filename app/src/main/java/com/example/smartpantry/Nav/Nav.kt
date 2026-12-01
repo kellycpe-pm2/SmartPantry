@@ -329,6 +329,12 @@ fun AppNavHost(
                 )
             }
 
+            val openCreateIngredient: (String) -> Unit = { suggestedName ->
+                val encoded = android.net.Uri.encode(suggestedName.trim())
+                navController.navigate("add?name=$encoded") {
+                    launchSingleTop = true
+                }
+            }
             // --- RECIPES TAB ---
             composable("recipes") {
                 CommunityScreen(
@@ -336,6 +342,7 @@ fun AppNavHost(
                     onRootChanged = { communityRoot = it },
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
                     onShoppingList = { navController.navigate("shopping_list") },
+                    onCreateCustomIngredient = openCreateIngredient,
                     recipeVm = recipeVm
                 )
             }
@@ -350,6 +357,8 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() }
                 )
             }
+
+
             composable("community_create") {
                 CommunityScreen(
                     startCreate = true,
@@ -358,6 +367,9 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() }
                 )
             }
+
+
+
             composable("personal_recipes") {
                 Column(Modifier.fillMaxSize()) {
                     TextButton(onClick = { navController.popBackStack() }) { Text("‹ Back to community") }
@@ -511,19 +523,36 @@ fun AppNavHost(
                 )
             }
 
-            // --- ADD INGREDIENT ---
-            composable("add") {
+
+
+            //--for create custom ingredient
+            composable(
+                route = "add?name={name}",
+                arguments = listOf(
+                    navArgument("name") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    }
+                )
+            ) { entry ->
                 var popped by remember { mutableStateOf(false) }
+                val initialName = entry.arguments?.getString("name").orEmpty()
+
+                val popBackToCommunity: () -> Unit = {
+                    if (!popped) {
+                        popped = true
+                        navController.previousBackStackEntry
+                            ?.savedStateHandle
+                            ?.set("reopen_add_ingredient", true)
+                        if (navController.currentBackStackEntry?.destination?.route?.startsWith("add") == true) {
+                            navController.popBackStack()
+                        }
+                    }
+                }
 
                 CreateIngredientScreen(
-                    onBackClick = {
-                        if (!popped) {
-                            popped = true
-                            if (navController.currentBackStackEntry?.destination?.route == "add") {
-                                navController.popBackStack(route = "add", inclusive = true)
-                            }
-                        }
-                    },
+                    initialName = initialName,
+                    onBackClick = popBackToCommunity,
                     vm = ingredientVm
                 )
             }

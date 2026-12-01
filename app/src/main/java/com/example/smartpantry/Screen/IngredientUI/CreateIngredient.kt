@@ -62,6 +62,7 @@ private fun convertCreateIngredientQuantity(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateIngredientScreen(
+    initialName: String = "",
     onBackClick: () -> Unit,
     vm: IngredientViewModel = viewModel()
 ) {
@@ -91,7 +92,7 @@ fun CreateIngredientScreen(
         "Other"
     )
 
-    var name by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
     var category by rememberSaveable { mutableStateOf("") }
     var quantity by rememberSaveable { mutableStateOf("") }
     var unit by rememberSaveable { mutableStateOf("") }

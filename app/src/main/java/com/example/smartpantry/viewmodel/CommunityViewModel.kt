@@ -265,13 +265,15 @@ class CommunityViewModel(
 
     fun startNew(): Boolean {
         bindUser()
-        return _draft.value.title.isNotBlank() || _draft.value.ingredients.isNotEmpty()
+        val current = _draft.value
+        return current.recipeId > 0L || current.title.isNotBlank() || current.ingredients.isNotEmpty()
     }
 
     fun resetDraft() {
         activePublishRecipeId = null
         activePublishRequestId = null
-        editDraft(RecipeDraft())
+        _error.value = null
+        editDraft(RecipeDraft(requestId = UUID.randomUUID().toString()))
     }
 
     private fun mutate(block: suspend () -> Unit) {

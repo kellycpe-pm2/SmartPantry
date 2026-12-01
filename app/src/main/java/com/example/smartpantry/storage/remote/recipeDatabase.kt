@@ -15,15 +15,30 @@ import java.util.UUID
 private const val TAG = "RecipeSync"
 private const val TABLE = "Recipe"
 
+private fun resolveUserId(explicitUserId: String? = null): String {
+    val candidate = explicitUserId?.trim().orEmpty()
+    if (candidate.isNotEmpty()) return candidate
+    return supabase.auth.currentUserOrNull()?.id?.trim().orEmpty()
+        .ifEmpty { throw IllegalStateException("Cannot perform recipe operation: user not authenticated") }
+}
+
+private fun isSameUser(left: String?, right: String?): Boolean {
+    val a = left?.trim().orEmpty()
+    val b = right?.trim().orEmpty()
+    return a.isNotEmpty() && b.isNotEmpty() && a.equals(b, ignoreCase = true)
+}
+
 suspend fun createRecipe(recipe: Recipe): Recipe =
     withContext(Dispatchers.IO) {
-        val uid = recipe.userId
-            ?: supabase.auth.currentUserOrNull()?.id
-            ?: throw IllegalStateException("Cannot create recipe: user not authenticated")
-
-        supabase.from(TABLE)
-            .insert(recipe.copy(recipeId = null, userId = uid)) { select() }
-            .decodeSingle<Recipe>()
+        val uid = resolveUserId(recipe.userId)
+        try {
+            supabase.from(TABLE)
+                .insert(recipe.copy(recipeId = null, userId = uid)) { select() }
+                .decodeSingle<Recipe>()
+        } catch (e: Exception) {
+            Log.e(TAG, "createRecipe failed", e)
+            throw e
+        }
     }
 
 suspend fun getRecipes(): List<Recipe> =
@@ -38,7 +53,8 @@ suspend fun getRecipeById(id: Long): Recipe? =
                 .select { filter { eq("recipeId", id) } }
                 .decodeSingleOrNull<Recipe>()
         } catch (e: Exception) {
-            Log.e(TAG, "getRecipeById failed", e); null
+            Log.e(TAG, "getRecipeById failed", e)
+            null
         }
     }
 
@@ -46,46 +62,70 @@ suspend fun getRecipeById(id: Long): Recipe? =
 suspend fun getRecipeByNameAndUser(name: String, userId: String?): Recipe? =
     withContext(Dispatchers.IO) {
         try {
+            val uid = resolveUserId(userId)
             supabase.from(TABLE)
                 .select {
                     filter {
-                        eq("recipeName", name)
-                        eq("userId", userId ?: "")
+                        eq("recipeName", name.trim())
+                        ilike("userId", uid)
                     }
                 }
                 .decodeSingleOrNull<Recipe>()
         } catch (e: Exception) {
-            Log.e(TAG, "getRecipeByNameAndUser failed", e); null
+            Log.e(TAG, "getRecipeByNameAndUser failed", e)
+            null
         }
     }
 
-suspend fun updateRecipe(id: Long, recipe: Recipe): Recipe? =
+suspend fun updateRecipe(id: Long, recipe: Recipe): Recipe =
     withContext(Dispatchers.IO) {
+        val uid = resolveUserId(recipe.userId)
         try {
+            val existing = supabase.from(TABLE)
+                .select { filter { eq("recipeId", id) } }
+                .decodeSingleOrNull<Recipe>()
+            if (existing != null && !existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
+                throw IllegalStateException("Cannot update recipe: user does not own this recipe")
+            }
             supabase.from(TABLE)
-                .update(recipe.copy(recipeId = id)) {
-                    filter { eq("recipeId", id) }
+                .update(recipe.copy(recipeId = id, userId = uid)) {
+                    filter {
+                        eq("recipeId", id)
+                        ilike("userId", uid)
+                    }
                     select()
                 }
-                .decodeSingleOrNull<Recipe>()
+                .decodeSingle<Recipe>()
         } catch (e: Exception) {
-            Log.e(TAG, "updateRecipe failed", e); null
+            Log.e(TAG, "updateRecipe failed", e)
+            throw e
         }
     }
 
-suspend fun deleteRecipe(id: Long): Boolean =
+suspend fun deleteRecipe(id: Long, userId: String? = null): Boolean =
     withContext(Dispatchers.IO) {
+        val uid = resolveUserId(userId)
         try {
+            val existing = supabase.from(TABLE)
+                .select { filter { eq("recipeId", id) } }
+                .decodeSingleOrNull<Recipe>()
+            if (existing != null && !existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
+                throw IllegalStateException("Cannot delete recipe: user does not own this recipe")
+            }
             val deleted = supabase.from(TABLE)
                 .delete {
-                    filter { eq("recipeId", id) }
+                    filter {
+                        eq("recipeId", id)
+                        ilike("userId", uid)
+                    }
                     select()
                 }
                 .decodeList<Recipe>()
-            Log.d(TAG, "deleteRecipe id=$id → ${deleted.size} rows deleted")
+            Log.d(TAG, "deleteRecipe id=$id userId=$uid → ${deleted.size} rows deleted")
             deleted.isNotEmpty()
         } catch (e: Exception) {
-            Log.e(TAG, "deleteRecipe failed", e); false
+            Log.e(TAG, "deleteRecipe failed", e)
+            throw e
         }
     }
 
@@ -100,6 +140,7 @@ suspend fun uploadRecipeImage(uri: Uri, context: Context): String? =
             }
             supabase.storage.from("recipe-images").publicUrl(fileName)
         } catch (e: Exception) {
-            Log.e(TAG, "upload failed", e); null
+            Log.e(TAG, "upload failed", e)
+            null
         }
     }

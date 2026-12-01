@@ -45,7 +45,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import com.example.smartpantry.Ai.GeminiScanHelper.scanRecipeFromPath
 import com.example.smartpantry.Screen.CommunityScreen.DietaryCheckHelper
 import com.example.smartpantry.Screen.CommunityScreen.DietaryMode
 import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
@@ -120,7 +119,8 @@ fun CommunityScreen(
     onPersonalRecipes: () -> Unit = {},
     onShoppingList: () -> Unit,
     onBack: (() -> Unit)? = null,
-    recipeVm: recipe_vm = viewModel()
+    recipeVm: recipe_vm = viewModel(),
+    onCreateCustomIngredient: (String) -> Unit = {}
 ) {
     val vm: CommunityViewModel = viewModel()
     val mine by vm.mine.collectAsState()
@@ -149,6 +149,7 @@ fun CommunityScreen(
         )
     }
 
+    var isEditingExisting by rememberSaveable { mutableStateOf(false) }
     var screen by rememberSaveable {
         mutableStateOf(
             when {
@@ -159,10 +160,22 @@ fun CommunityScreen(
             }
         )
     }
+
     var postId by rememberSaveable { mutableLongStateOf(initialPostId) }
+
     LaunchedEffect(initialPostId) {
         if (initialPostId < 0L) vm.openDraft(-initialPostId) { screen = "personal_detail" }
     }
+
+    LaunchedEffect(startCreate) {
+        if (startCreate) {
+            vm.bindUser()
+            vm.resetDraft()
+            isEditingExisting = false
+            screen = "editor"
+        }
+    }
+
     var selectedLocalRecipeId by rememberSaveable { mutableLongStateOf(0L) }
 
     var search by rememberSaveable { mutableStateOf(initialSearch) }
@@ -367,7 +380,7 @@ fun CommunityScreen(
                 title = when (screen) {
                     "detail", "personal_detail" -> "Recipe details"
                     "reviews" -> "Reviews"
-                    "editor" -> if (draft.recipeId > 0) "Edit recipe" else "Create recipe"
+                    "editor" -> if (isEditingExisting) "Edit recipe" else "Create recipe"
                     else -> when (activeFilter) {
                         "for_me" -> "For you"
                         "saved" -> "Favourites"
@@ -430,11 +443,21 @@ fun CommunityScreen(
                         onMode = { activeFilter = it; search = ""; category = "All"; filterSettings = "{}" },
                         onOpenPost = openPost,
                         onOpenPersonal = openPersonalDetail,
-                        onEditPost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); caption = row.str("caption"); editingCaption = true; dialog = "publish" },
-                        onEditRecipe = { row -> vm.openDraft(row.long("recipeId")) { screen = "editor" } },
+                        onEditPost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); caption = row.str("caption"); editingCaption = true; dialog = "publish"; isEditingExisting = true },
+                        onEditRecipe = { row -> isEditingExisting = true; vm.openDraft(row.long("recipeId")) { screen = "editor" } },
                         onRemovePost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); dialog = "unpublish" },
-                        onCreate = { vm.clearError(); recipeVm.clearError(); if (vm.startNew()) dialog = "resume" else { vm.resetDraft(); screen = "editor" } },
-                        onEditPersonal = { id -> vm.openDraft(id) { screen = "editor" } },
+                        onCreate = {
+                            vm.clearError()
+                            recipeVm.clearError()
+                            isEditingExisting = false
+                            if (vm.startNew()) {
+                                dialog = "resume"
+                            } else {
+                                vm.resetDraft()
+                                screen = "editor"
+                            }
+                        },
+                        onEditPersonal = { id -> isEditingExisting = true; vm.openDraft(id) { screen = "editor" } },
                         onPublish = publish,
                         onDeletePersonal = { id -> deletePersonalWithFeedback(id) {} },
                         listState = when (activeFilter) {
@@ -509,7 +532,7 @@ fun CommunityScreen(
                             busy = isBusy || usingWholeRecipe,
                             modifier = Modifier.fillMaxSize(),
                             ingredients = draft.ingredients,
-                            onEdit = { screen = "editor" },
+                            onEdit = { isEditingExisting = true; screen = "editor" },
                             onAddIngredient = { addIngredientOnOpen = true; screen = "editor" },
                             onPublish = { publish(draft.recipeId, draft.title) },
                             onShoppingList = onShoppingList,
@@ -529,13 +552,16 @@ fun CommunityScreen(
                     }
 
                     "editor" -> {
-                        val wasCreatingNew = draft.recipeId <= 0L
+                        val wasCreatingNew = !isEditingExisting && draft.recipeId <= 0L
                         RecipeEditor(
                             vm = vm,
                             recipeVm = recipeVm,
+                            isEditingExisting = isEditingExisting,
                             initialAddIngredient = addIngredientOnOpen,
+                            onCreateCustomIngredient = onCreateCustomIngredient,
                             modifier = Modifier.fillMaxSize(),
                             onSaved = { _ ->
+                                isEditingExisting = false
                                 successMessage = if (wasCreatingNew) "success" else "Recipe saved."
                                 activeFilter = "personal"
                                 search = ""
@@ -589,6 +615,7 @@ fun CommunityScreen(
                                         dialog = "publish"
                                     },
                                     onEdit = { row ->
+                                        isEditingExisting = true
                                         vm.openDraft(row.long("recipeId")) { screen = "editor" }
                                     },
                                     onUnpublish = { row ->
@@ -612,9 +639,10 @@ fun CommunityScreen(
                                     busy = isBusy || usingWholeRecipe,
                                     modifier = Modifier.fillMaxSize(),
                                     onEdit = {
-                                        localRec.recipeId?.let { id ->
-                                            vm.openDraft(id) { screen = "editor" }
-                                        }
+                                        vm.clearError()
+                                        recipeVm.clearError()
+                                        isEditingExisting = true
+                                        localRec.recipeId?.let { id -> vm.openDraft(id) { screen = "editor" } }
                                     },
                                     onPublish = {
                                         localRec.recipeId?.let { id ->
@@ -1427,6 +1455,7 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
         }
     }
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecipeEditor(
@@ -1434,7 +1463,9 @@ private fun RecipeEditor(
     recipeVm: recipe_vm,
     modifier: Modifier,
     initialAddIngredient: Boolean = false,
-    onSaved: (Long) -> Unit
+    onCreateCustomIngredient: (String) -> Unit = {},
+    onSaved: (Long) -> Unit,
+    isEditingExisting: Boolean
 ) {
     val draft by vm.draft.collectAsState()
     val vmBusy by vm.busy.collectAsState()
@@ -1456,11 +1487,6 @@ private fun RecipeEditor(
     var ingredientQuantity by rememberSaveable { mutableStateOf("1") }
     var ingredientUnit by rememberSaveable { mutableStateOf("pcs") }
     var ingredientImage by rememberSaveable { mutableStateOf("") }
-    var creatingIngredient by rememberSaveable { mutableStateOf(false) }
-    var newIngredientName by rememberSaveable { mutableStateOf("") }
-    var newIngredientCategory by rememberSaveable { mutableStateOf("Other") }
-    var newIngredientUnit by rememberSaveable { mutableStateOf("pcs") }
-    var newIngredientImage by rememberSaveable { mutableStateOf("") }
     var editingIngredient by rememberSaveable { mutableIntStateOf(-1) }
     var fieldError by rememberSaveable { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -1515,8 +1541,10 @@ private fun RecipeEditor(
     fun executeSave() {
         if (vmBusy || recipeBusy || localSubmitting) return
         localSubmitting = true
+        val cleanDraft = if (isEditingExisting) draft else draft.copy(recipeId = 0L)
         recipeVm.saveRecipeFromDraft(
-            draft = draft,
+            draft = cleanDraft,
+            isEditingExisting = isEditingExisting,
             communityVm = vm
         ) { savedId ->
             localSubmitting = false
@@ -1573,7 +1601,7 @@ private fun RecipeEditor(
                     .take(50)
                     .ifEmpty { draft.ingredients }
 
-                val updatedDraft: com.example.smartpantry.community.RecipeDraft = scannedDraft.copy(
+                val updatedDraft: RecipeDraft = scannedDraft.copy(
                     recipeId = draft.recipeId,
                     title = cleanInput(scannedDraft.title, 150, 0).trim()
                         .ifBlank { draft.title.trim().take(150) },
@@ -1610,12 +1638,7 @@ private fun RecipeEditor(
             }
         }
     }
-    val ingredientGallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.ingredientPhoto(uri) { newIngredientImage = it }
-    }
-    val ingredientCamera = com.example.smartpantry.hardware.rememberCameraCapture { uri ->
-        vm.ingredientPhoto(uri) { newIngredientImage = it }
-    }
+
     val localVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             pendingLocalVideoUri = uri
@@ -1974,7 +1997,7 @@ private fun RecipeEditor(
             }
         }
 
-        // INGREDIENTS SECTION (only ingredientSectionError appears here)
+        // INGREDIENTS SECTION
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2210,7 +2233,7 @@ private fun RecipeEditor(
             }
         }
 
-        // COOKING STEPS SECTION (only stepSectionError appears here)
+        // COOKING STEPS SECTION
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -2298,7 +2321,7 @@ private fun RecipeEditor(
                 Text(if (uploadingVideo) "Uploading video..." else "Saving...", fontWeight = FontWeight.Bold)
             } else {
                 Text(
-                    if (draft.recipeId > 0) "Save changes" else if (draft.publish) "Publish recipe" else "Save recipe",
+                    if (isEditingExisting) "Save changes" else if (draft.publish) "Publish recipe" else "Save recipe",
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -2423,50 +2446,7 @@ private fun RecipeEditor(
         text = { Text(photoError) },
         confirmButton = { TextButton(onClick = { photoError = "" }) { Text("OK") } }
     )
-    if (creatingIngredient) com.example.smartpantry.ui.theme.CustomIngredientSheet(
-        name = newIngredientName,
-        onName = { newIngredientName = it; vm.clearError() },
-        unit = newIngredientUnit,
-        onUnit = { newIngredientUnit = it; vm.clearError() },
-        units = recipeUnits,
-        busy = busy,
-        error = draftError,
-        explanation = "Creates or selects your ingredient catalogue entry. Pantry stock is unchanged.",
-        onDismiss = { vm.clearError(); creatingIngredient = false },
-        onConfirm = {
-            vm.createRecipeIngredient(newIngredientName, newIngredientUnit, newIngredientCategory, newIngredientImage) { created ->
-                selectedIngredient = created.id
-                ingredientName = created.name
-                ingredientQuery = created.name
-                ingredientImage = created.image
-                if (resolvingIngredient < 0) ingredientUnit = UnitConversionHelper.canonicalUnitName(created.unit)
-                ingredientExpanded = false
-                creatingIngredient = false
-            }
-        },
-        extra = {
-            com.example.smartpantry.ui.theme.IngredientPhotoActions(
-                newIngredientImage,
-                busy,
-                onCamera = { try { ingredientCamera() } catch (_: Exception) { photoError = "Camera could not open. Try Photos or check camera availability." } },
-                onPhotos = { ingredientGallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                onRemove = { newIngredientImage = "" }
-            )
-            UnitDropdown(
-                "Category",
-                newIngredientCategory,
-                listOf(
-                    "Vegetable", "Fruit", "Meat", "Poultry", "Seafood",
-                    "Dairy & Eggs", "Grains & Noodles", "Legumes & Nuts",
-                    "Oils & Fats", "Spices & Herbs", "Condiments & Sauces",
-                    "Baking & Sweeteners", "Canned & Jarred", "Frozen Foods",
-                    "Beverages", "Other"
-                ),
-                !busy
-            ) { newIngredientCategory = it }
-        }
-    )
-    if (pickingIngredient && !creatingIngredient) {
+    if (pickingIngredient) {
         ModalBottomSheet(onDismissRequest = { pickingIngredient = false }) {
             Column(
                 Modifier
@@ -2557,11 +2537,9 @@ private fun RecipeEditor(
                         },
                         onCustom = {
                             vm.clearError()
-                            newIngredientName = ingredientQuery.trim().take(50)
-                            newIngredientUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
-                            newIngredientCategory = "Other"
-                            newIngredientImage = ""
-                            creatingIngredient = true
+                            pickingIngredient = false
+                            ingredientExpanded = false
+                            onCreateCustomIngredient(ingredientQuery.trim().take(50))
                         },
                         thumbnail = { choice ->
                             val row = catalog.first { it.long("id").toString() == choice.key }
@@ -2815,6 +2793,7 @@ private fun isDeviceOnline(context: android.content.Context): Boolean {
     return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
+
 @Composable
 internal fun UnitDropdown(label: String, value: String, options: List<String>, enabled: Boolean = true, onSelected: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
@@ -3072,3 +3051,4 @@ internal fun ReadableText(value: String) {
         }
     }
 }
+

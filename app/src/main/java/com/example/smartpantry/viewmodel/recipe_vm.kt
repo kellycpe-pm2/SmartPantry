@@ -108,8 +108,8 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     private val activeUserId: Flow<String?> = supabase.auth.sessionStatus
         .map { status ->
             when (status) {
-                is SessionStatus.Authenticated -> status.session.user?.id
-                else -> supabase.auth.currentUserOrNull()?.id
+                is SessionStatus.Authenticated -> status.session.user?.id?.trim()?.takeIf { it.isNotBlank() }
+                else -> supabase.auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
             }
         }
         .distinctUntilChanged()
@@ -129,6 +129,15 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     private var activePublishRecipeId: Long? = null
     private var activePublishRequestId: String? = null
+
+    private fun currentUserId(): String? =
+        supabase.auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
+
+    private fun isSameUser(left: String?, right: String?): Boolean {
+        val a = left?.trim().orEmpty()
+        val b = right?.trim().orEmpty()
+        return a.isNotEmpty() && b.isNotEmpty() && a.equals(b, ignoreCase = true)
+    }
 
     init {
         viewModelScope.launch {
@@ -209,6 +218,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
      */
     fun saveRecipeFromDraft(
         draft: RecipeDraft,
+        isEditingExisting: Boolean = true,
         communityVm: CommunityViewModel? = null,
         onSuccess: (personalRecipeId: Long) -> Unit = {}
     ) {
@@ -217,10 +227,21 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             try {
                 val result = withContext(Dispatchers.IO) {
-                    if (draft.recipeId > 0L && dao.getById(draft.recipeId) != null) {
+                    val uid = currentUserId()
+                    val localExisting = if (isEditingExisting && draft.recipeId > 0L) {
+                        dao.getById(draft.recipeId)
+                    } else {
+                        null
+                    }
+                    val ownsRecipe = localExisting != null &&
+                            uid != null &&
+                            !localExisting.userId.isNullOrBlank() &&
+                            isSameUser(localExisting.userId, uid)
+
+                    if (isEditingExisting && ownsRecipe) {
                         updateFromDraft(draft)
                     } else {
-                        saveDraftNow(draft)
+                        saveDraftNow(draft.copy(recipeId = 0L))
                     }
                 }
                 val savedId = result.getOrThrow()
@@ -263,14 +284,14 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             try {
                 if (recipeId > 0L) {
                     withContext(Dispatchers.IO) {
-                        val uid = supabase.auth.currentUserOrNull()?.id
+                        val uid = currentUserId()
                         val existing = dao.getById(recipeId)
-                        if (existing != null && (uid == null || existing.userId == null || existing.userId == uid)) {
+                        if (existing != null && (uid == null || existing.userId.isNullOrBlank() || isSameUser(existing.userId, uid))) {
                             deleteLocalImage(existing.localRecipeImage)
                             ingredientDao.deleteByRecipe(recipeId)
                             dao.deleteById(recipeId)
                             deleteIngredientsRemote(existing.id)
-                            deleteRecipeRemote(existing.id)
+                            deleteRecipeRemote(existing.id, uid)
                         }
                     }
                 }
@@ -293,7 +314,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     suspend fun saveDraftNow(draft: RecipeDraft): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            val uid = supabase.auth.currentUserOrNull()?.id
+            val uid = currentUserId()
                 ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
 
             val cleanName = draft.title.trim()
@@ -377,7 +398,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     suspend fun updateFromDraft(draft: RecipeDraft): Result<Long> = withContext(Dispatchers.IO) {
         try {
-            val uid = supabase.auth.currentUserOrNull()?.id
+            val uid = currentUserId()
                 ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
 
             val recipeId = draft.recipeId.takeIf { it > 0L }
@@ -386,7 +407,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             val existing = dao.getById(recipeId)
                 ?: return@withContext Result.failure(IllegalStateException("Recipe not found."))
 
-            if (existing.userId != null && existing.userId != uid) {
+            if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
                 return@withContext Result.failure(IllegalStateException("You cannot edit another user's recipe."))
             }
 
@@ -422,6 +443,8 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
                 }
             }
+
+            check(isSameUser(currentUserId(), uid)) { "Please reopen this page after switching accounts." }
 
             val merged = existing.toModel().copy(
                 recipeId = existing.id,
@@ -480,7 +503,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 IllegalArgumentException("Enter an amount greater than 0.")
             )
         }
-        val uid = supabase.auth.currentUserOrNull()?.id.orEmpty()
+        val uid = currentUserId().orEmpty()
         if (uid.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException("Please sign in before using inventory.")
@@ -573,7 +596,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     suspend fun getRecipeDetailIngredients(recipeId: Long): List<RecipeDetailIngredient> =
         withContext(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id.orEmpty()
+            val uid = currentUserId().orEmpty()
             var recipeItems = ingredientDao.getIngredientsForRecipeOnce(recipeId).map { it.toModel() }
             if (recipeItems.isEmpty()) {
                 val remote = getRecipeIngredientsFromRemote(recipeId)
@@ -635,7 +658,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
 
     suspend fun useWholeRecipe(recipeId: Long): Result<String> = withContext(Dispatchers.IO) {
-        val uid = supabase.auth.currentUserOrNull()?.id.orEmpty()
+        val uid = currentUserId().orEmpty()
         if (uid.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Please sign in before using a recipe."))
         }
@@ -757,7 +780,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     suspend fun publishPersonalRecipe(recipeId: Long): Result<String> = withContext(Dispatchers.IO) {
         try {
-            supabase.auth.currentUserOrNull()?.id
+            currentUserId()
                 ?: return@withContext Result.failure(IllegalStateException("Please sign in again."))
             val entity = dao.getById(recipeId)
                 ?: return@withContext Result.failure(IllegalStateException("Recipe not found."))
@@ -854,7 +877,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(isSaving = true, error = null) }
         viewModelScope.launch {
             try {
-                val currentUserId = supabase.auth.currentUserOrNull()?.id
+                val currentUserId = currentUserId()
                 if (currentUserId.isNullOrBlank()) {
                     _uiState.update { it.copy(isSaving = false, error = "Please sign in first.") }
                     return@launch
@@ -869,7 +892,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 }
                 val cleanSteps = s.cookingSteps.map { it.trim() }.filter { it.isNotEmpty() }
                 val newRecipe = Recipe(
-                    recipeId = null,
                     recipeName = cleanName,
                     recipeCategory = s.category.takeIf { it.isNotEmpty() },
                     isVegan = s.isVegan,
@@ -906,35 +928,39 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun pushRecipeToSupabase(localRecipeId: Long) = withContext(Dispatchers.IO) {
-        try {
-            val entity = dao.getById(localRecipeId) ?: return@withContext
-            var remoteUrl = entity.recipeImage
-            val localPath = entity.localRecipeImage
-            if (remoteUrl == null && localPath != null) {
-                val file = File(localPath)
-                if (file.exists()) {
-                    remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
-                }
+        val uid = currentUserId() ?: throw IllegalStateException("Please sign in first.")
+        val entity = dao.getById(localRecipeId) ?: return@withContext
+        val recipeWithUser = entity.toModel().copy(
+            recipeId = null,
+            userId = entity.userId?.trim()?.takeIf { it.isNotBlank() } ?: uid
+        )
+        var remoteUrl = entity.recipeImage
+        val localPath = entity.localRecipeImage
+        if (remoteUrl == null && localPath != null) {
+            val file = File(localPath)
+            if (file.exists()) {
+                remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
             }
-            val savedRemote = try {
-                createRecipe(entity.toModel().copy(recipeId = null, recipeImage = remoteUrl))
-            } catch (e: Exception) {
-                Log.e("RecipeSync", "createRecipe failed", e)
-                return@withContext
-            }
-            val serverRecipeId = savedRemote.recipeId ?: return@withContext
-            val localIngredients = ingredientDao.getIngredientsForRecipeOnce(localRecipeId)
-            localIngredients.forEach { local ->
-                val created = createRecipeIngredient(local.toModel().copy(id = null, recipeId = serverRecipeId))
-                val serverIngredientId = created?.id
-                if (serverIngredientId != null) {
-                    ingredientDao.replaceId(local.id, local.copy(id = serverIngredientId))
-                }
-            }
-            dao.replaceId(localRecipeId, entity.copy(id = serverRecipeId, recipeImage = remoteUrl))
-        } catch (e: Exception) {
-            Log.e("RecipeSync", "push failed", e)
         }
+        val savedRemote = try {
+            createRecipe(recipeWithUser.copy(recipeImage = remoteUrl))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("RecipeSync", "createRecipe failed", e)
+            throw e
+        }
+        val serverRecipeId = savedRemote.recipeId
+            ?: throw IllegalStateException("Recipe was created without a server ID.")
+        val localIngredients = ingredientDao.getIngredientsForRecipeOnce(localRecipeId)
+        localIngredients.forEach { local ->
+            val created = createRecipeIngredient(local.toModel().copy(id = null, recipeId = serverRecipeId))
+            val serverIngredientId = created?.id
+            if (serverIngredientId != null) {
+                ingredientDao.replaceId(local.id, local.copy(id = serverIngredientId))
+            }
+        }
+        dao.replaceId(localRecipeId, entity.copy(id = serverRecipeId, userId = uid, recipeImage = remoteUrl))
     }
 
     fun updateRecipe(recipeId: Long, updated: Recipe) {
@@ -945,9 +971,9 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val uid = supabase.auth.currentUserOrNull()?.id
+                val uid = currentUserId() ?: return@launch
                 val existing = dao.getById(recipeId) ?: return@launch
-                if (uid != null && existing.userId != null && existing.userId != uid) return@launch
+                if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) return@launch
                 val finalLocalPath = when {
                     updated.localRecipeImage == null -> existing.localRecipeImage
                     updated.localRecipeImage.startsWith("/data") -> updated.localRecipeImage
@@ -962,10 +988,11 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     val f = File(finalLocalPath)
                     if (f.exists()) remoteUrl = uploadRecipeImage(Uri.fromFile(f), getApplication())
                 }
+                if (!isSameUser(currentUserId(), uid)) return@launch
                 val merged = updated.copy(
                     recipeId = existing.id,
                     recipeName = cleanName,
-                    userId = existing.userId ?: uid,
+                    userId = uid,
                     createAt = existing.createAt,
                     localRecipeImage = finalLocalPath,
                     recipeImage = remoteUrl
@@ -983,14 +1010,14 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     fun deleteRecipe(recipeId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val uid = supabase.auth.currentUserOrNull()?.id
+                val uid = currentUserId() ?: return@launch
                 val existing = dao.getById(recipeId) ?: return@launch
-                if (uid != null && existing.userId != null && existing.userId != uid) return@launch
+                if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) return@launch
                 deleteLocalImage(existing.localRecipeImage)
                 ingredientDao.deleteByRecipe(recipeId)
                 dao.deleteById(recipeId)
                 deleteIngredientsRemote(existing.id)
-                deleteRecipeRemote(existing.id)
+                deleteRecipeRemote(existing.id, uid)
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Delete failed", e)
             }
@@ -1048,7 +1075,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     fun syncPendingItems() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+                val uid = currentUserId() ?: return@launch
                 val all = dao.observeByUser(uid).first()
                 all.filter { it.recipeImage == null }.forEach { pushRecipeToSupabase(it.id) }
             } catch (e: Exception) {
@@ -1059,11 +1086,11 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     fun refreshRecipes(force: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+            val uid = currentUserId() ?: return@launch
             _isLoading.value = true
             try {
                 dao.deleteOtherUsers(uid)
-                val remote = getRecipes().filter { it.userId == uid }
+                val remote = getRecipes().filter { isSameUser(it.userId, uid) }
                 if (remote.isNotEmpty()) {
                     dao.insertAll(remote.map { it.toEntity() })
                     remote.forEach { r ->
@@ -1094,7 +1121,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             _isLoading.value = true
             try {
-                val uid = supabase.auth.currentUserOrNull()?.id.orEmpty()
+                val uid = currentUserId().orEmpty()
                 val userPantry = if (uid.isNotBlank()) ingredientUserDao.getAllByUser(uid) else ingredientUserDao.getAll()
                 val pantryGrouped = userPantry.groupBy { it.ingredientId }
                 val masterIngredients = if (uid.isNotBlank()) {

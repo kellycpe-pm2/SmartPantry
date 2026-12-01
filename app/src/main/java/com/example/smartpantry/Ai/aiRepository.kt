@@ -1,25 +1,17 @@
 package com.example.smartpantry.Ai
 
-import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
-import com.example.smartpantry.Screen.CommunityScreen.cleanInput
-import com.example.smartpantry.community.DraftIngredient
-import com.example.smartpantry.community.RecipeDraft
-import com.example.smartpantry.community.UnresolvedIngredient
-import com.example.smartpantry.community.long
-import com.example.smartpantry.community.normalizedUnit
-import com.example.smartpantry.community.quantityText
-import com.example.smartpantry.community.str
 import com.example.smartpantry.storage.remote.SUPABASE_PUBLISHABLE_KEY
 import com.example.smartpantry.storage.remote.SUPABASE_URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 
 data class IngredientAiSuggestion(
     val normalizedName: String,
@@ -40,22 +32,34 @@ data class IngredientAiChatMessage(
 object IngredientAiRepository {
 
     private const val FUNCTION_NAME = "ingredient-assistant"
+    private const val MAX_INGREDIENT_NAME_CHARS = 50
+    private const val MAX_CHAT_MESSAGE_CHARS = 1000
+    private const val MAX_HISTORY_ITEMS = 20
+    private const val MAX_REQUEST_BYTES = 64 * 1024
 
     suspend fun suggest(
         accessToken: String,
         ingredientName: String
     ): IngredientAiSuggestion = withContext(Dispatchers.IO) {
         require(accessToken.isNotBlank()) {
-            "Supabase access token is empty. Please sign in again."
+            "Your session has expired. Please sign in again."
+        }
+        val cleanName = ingredientName.trim()
+        require(cleanName.isNotEmpty()) {
+            "Please enter an ingredient name first."
+        }
+        require(cleanName.length <= MAX_INGREDIENT_NAME_CHARS) {
+            "Ingredient name must be $MAX_INGREDIENT_NAME_CHARS characters or fewer."
         }
 
         val request = JSONObject().apply {
             put("action", "suggest")
-            put("ingredientName", ingredientName)
+            put("ingredientName", cleanName)
         }
 
         val response = post(accessToken, request)
-        val suggestion = response.getJSONObject("suggestion")
+        val suggestion = response.optJSONObject("suggestion")
+            ?: throw IllegalStateException("AI suggestion response is incomplete. Please try again.")
         val parsedUnitQty = suggestion.optDouble("unitQuantity", 1.0)
             .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
@@ -71,7 +75,6 @@ object IngredientAiRepository {
         )
     }
 
-
     suspend fun chat(
         accessToken: String,
         ingredientName: String,
@@ -79,28 +82,48 @@ object IngredientAiRepository {
         history: List<IngredientAiChatMessage>
     ): String = withContext(Dispatchers.IO) {
         require(accessToken.isNotBlank()) {
-            "Supabase access token is empty. Please sign in again."
+            "Your session has expired. Please sign in again."
+        }
+        val cleanName = ingredientName.trim()
+        require(cleanName.isNotEmpty()) {
+            "Please enter an ingredient name first."
+        }
+        require(cleanName.length <= MAX_INGREDIENT_NAME_CHARS) {
+            "Ingredient name must be $MAX_INGREDIENT_NAME_CHARS characters or fewer."
+        }
+        val cleanMessage = message.trim()
+        require(cleanMessage.isNotEmpty()) {
+            "Please enter a question before sending."
+        }
+        require(cleanMessage.length <= MAX_CHAT_MESSAGE_CHARS) {
+            "Message must be $MAX_CHAT_MESSAGE_CHARS characters or fewer."
         }
 
         val historyArray = JSONArray()
-        history.forEach { item ->
-            historyArray.put(
-                JSONObject().apply {
-                    put("role", item.role)
-                    put("text", item.text)
-                }
-            )
+        history.takeLast(MAX_HISTORY_ITEMS).forEach { item ->
+            val role = item.role.trim().ifBlank { "user" }
+            val text = item.text.trim().take(MAX_CHAT_MESSAGE_CHARS)
+            if (text.isNotEmpty()) {
+                historyArray.put(
+                    JSONObject().apply {
+                        put("role", role)
+                        put("text", text)
+                    }
+                )
+            }
         }
 
         val request = JSONObject().apply {
             put("action", "chat")
-            put("ingredientName", ingredientName)
-            put("message", message)
+            put("ingredientName", cleanName)
+            put("message", cleanMessage)
             put("history", historyArray)
         }
 
         val response = post(accessToken, request)
-        response.optString("reply")
+        response.optString("reply").ifBlank {
+            throw IllegalStateException("AI returned an empty reply. Please try again.")
+        }
     }
 
     private fun post(
@@ -108,22 +131,22 @@ object IngredientAiRepository {
         body: JSONObject
     ): JSONObject {
         require(accessToken.isNotBlank()) {
-            "Supabase access token is empty."
+            "Your session has expired. Please sign in again."
         }
-
         require(SUPABASE_URL.isNotBlank()) {
-            "Supabase URL is missing."
+            "App configuration is incomplete. Please try again later."
         }
-
         require(SUPABASE_PUBLISHABLE_KEY.isNotBlank()) {
-            "Supabase publishable key is missing."
+            "App configuration is incomplete. Please try again later."
         }
 
-        val endpoint =
-            "${SUPABASE_URL.trimEnd('/')}/functions/v1/$FUNCTION_NAME"
+        val payloadBytes = body.toString().toByteArray(Charsets.UTF_8)
+        require(payloadBytes.size <= MAX_REQUEST_BYTES) {
+            "Request is too large. Shorten your message or start a new chat and try again."
+        }
 
-        val connection =
-            URL(endpoint).openConnection() as HttpURLConnection
+        val endpoint = "${SUPABASE_URL.trimEnd('/')}/functions/v1/$FUNCTION_NAME"
+        val connection = URL(endpoint).openConnection() as HttpURLConnection
 
         try {
             connection.apply {
@@ -138,50 +161,86 @@ object IngredientAiRepository {
                 setRequestProperty("Accept", "application/json")
             }
 
-            connection.outputStream.use { output ->
-                output.write(body.toString().toByteArray(Charsets.UTF_8))
-                output.flush()
+            try {
+                connection.outputStream.use { output ->
+                    output.write(payloadBytes)
+                    output.flush()
+                }
+            } catch (e: UnknownHostException) {
+                throw IllegalStateException("No internet connection. Check your connection and try again.", e)
+            } catch (e: SocketTimeoutException) {
+                throw IllegalStateException("Request timed out. Please try again in a moment.", e)
+            } catch (e: Exception) {
+                throw IllegalStateException("Request failed due to a connection error. Please try again.", e)
             }
 
-            val statusCode = connection.responseCode
+            val statusCode = try {
+                connection.responseCode
+            } catch (e: SocketTimeoutException) {
+                throw IllegalStateException("Request timed out while waiting for AI response.", e)
+            } catch (e: Exception) {
+                throw IllegalStateException("Request failed while connecting to the server.", e)
+            }
 
             if (statusCode in 300..399) {
-                val redirectUrl = connection.getHeaderField("Location")
-                throw Exception(
-                    "Supabase redirected the request ($statusCode). " +
-                            "Check SUPABASE_URL. Redirect: $redirectUrl"
-                )
+                throw IllegalStateException("Request failed unexpectedly ($statusCode). Please try again.")
             }
 
-            val responseStream =
-                if (statusCode in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream
-                }
+            val responseStream = if (statusCode in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
 
             val responseText = responseStream?.use { stream ->
                 BufferedReader(InputStreamReader(stream)).readText()
             }.orEmpty()
 
             if (statusCode !in 200..299) {
-                val errorMessage = try {
+                val rawErr = try {
                     val errorJson = JSONObject(responseText)
                     errorJson.optString(
                         "message",
                         errorJson.optString(
                             "error",
-                            errorJson.optString("msg", "Unknown server error")
+                            errorJson.optString("msg", "")
                         )
                     )
                 } catch (_: Exception) {
-                    responseText.ifBlank { "Unknown server error" }
+                    responseText
                 }
+                val combinedLower = "$statusCode $rawErr".lowercase()
 
-                throw Exception("Supabase request failed ($statusCode): $errorMessage")
+                when {
+                    statusCode == 429 ||
+                            "rate limit" in combinedLower ||
+                            "quota" in combinedLower ||
+                            "limit reached" in combinedLower ||
+                            "too many requests" in combinedLower ->
+                        throw IllegalStateException("AI request limit reached. Please wait a moment and try again.")
+
+                    statusCode == 401 || "jwt" in combinedLower || "unauthorized" in combinedLower ->
+                        throw IllegalStateException("Your session has expired. Please sign in again.")
+
+                    statusCode == 403 || "permission denied" in combinedLower || "forbidden" in combinedLower ->
+                        throw IllegalStateException("You do not have permission to use AI assistant on this account.")
+
+                    statusCode >= 500 ->
+                        throw IllegalStateException("AI service is temporarily unavailable ($statusCode). Please try again.")
+
+                    else ->
+                        throw IllegalStateException(
+                            if (rawErr.isNotBlank()) "Request failed ($statusCode): ${rawErr.take(180)}"
+                            else "Request failed ($statusCode). Please try again."
+                        )
+                }
             }
 
-            return JSONObject(responseText)
+            return try {
+                JSONObject(responseText)
+            } catch (e: Exception) {
+                throw IllegalStateException("Request failed: invalid response from AI service.", e)
+            }
         } finally {
             connection.disconnect()
         }

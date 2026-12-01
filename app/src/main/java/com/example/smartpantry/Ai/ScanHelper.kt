@@ -25,7 +25,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.text.Normalizer
 
 data class CatalogueIngredient(
@@ -49,12 +51,18 @@ data class ScannedIngredientResult(
     val description: String = ""
 )
 
+private class ScanLimitReachedException(message: String) : IllegalStateException(message)
+private class ScanRequestFailedException(message: String) : IllegalStateException(message)
+private class NotTargetImageException(message: String) : IllegalStateException(message)
+private class ImageTooLargeException(message: String) : IllegalArgumentException(message)
+
 object GeminiScanHelper {
 
     private const val GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
     private const val GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
     private const val MAX_INGREDIENTS = 50
     private const val MAX_QUANTITY = 1_000_000.0
+    const val MAX_IMAGE_BYTES: Long = 5L * 1024L * 1024L // 5 MB
 
     private val INGREDIENT_CATEGORIES = listOf(
         "Vegetable", "Fruit", "Meat", "Poultry", "Seafood",
@@ -71,6 +79,32 @@ object GeminiScanHelper {
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    fun validateImageSize(context: Context, uri: Uri, maxBytes: Long = MAX_IMAGE_BYTES): Result<Unit> {
+        return runCatching {
+            val sizeBytes: Long? = when (uri.scheme?.lowercase()) {
+                "file" -> uri.path?.let { File(it) }?.takeIf { it.exists() }?.length()
+                "content" -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L }
+                } ?: context.contentResolver.openInputStream(uri)?.use { input ->
+                    var count = 0L
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        count += read
+                        if (count > maxBytes) break
+                    }
+                    count
+                }
+                else -> uri.path?.let { File(it) }?.takeIf { it.exists() }?.length()
+            }
+            if (sizeBytes != null && sizeBytes > maxBytes) {
+                val maxMb = maxBytes / (1024L * 1024L)
+                throw ImageTooLargeException("Image is too large (max ${maxMb} MB). Choose a smaller photo and try again.")
+            }
+        }
     }
 
     fun sanitizeAllowedUnit(raw: String?): String {
@@ -189,9 +223,24 @@ object GeminiScanHelper {
         return "data:image/jpeg;base64,$base64"
     }
 
+    private fun extractApiErrorDetail(body: String): String {
+        if (body.isBlank()) return ""
+        return try {
+            val root = JSONObject(body)
+            val errObj = root.optJSONObject("error")
+            errObj?.optString("message").orEmpty().ifBlank {
+                root.optString("message").orEmpty().ifBlank {
+                    root.optString("error").orEmpty()
+                }
+            }
+        } catch (_: Exception) {
+            body.take(240)
+        }
+    }
+
     private fun callGroqVisionJson(bitmap: Bitmap, prompt: String): String {
         val apiKey = BuildConfig.GEMINI_API_KEY.trim()
-        require(apiKey.isNotEmpty()) { "GEMINI_API_KEY (Groq key) is not configured." }
+        require(apiKey.isNotEmpty()) { "AI scan service is not configured." }
 
         val dataUrl = bitmapToDataUrl(bitmap)
         val contentArray = JSONArray().apply {
@@ -254,7 +303,21 @@ object GeminiScanHelper {
                 .orEmpty()
 
             if (code !in 200..299) {
-                throw IllegalStateException("Groq API request failed ($code):$body")
+                val detail = extractApiErrorDetail(body)
+                val lower = "$code$detail".lowercase()
+                if (
+                    code == 429 ||
+                    "rate limit" in lower ||
+                    "quota" in lower ||
+                    "limit reached" in lower ||
+                    "too many requests" in lower
+                ) {
+                    throw ScanLimitReachedException("AI scan limit reached. Please wait a moment and try again.")
+                }
+                throw ScanRequestFailedException(
+                    if (detail.isNotBlank()) "Scan request failed ($code):$detail"
+                    else "Scan request failed ($code). Please try again."
+                )
             }
 
             val root = JSONObject(body)
@@ -262,7 +325,7 @@ object GeminiScanHelper {
             val messageObj = choices.optJSONObject(0)?.optJSONObject("message")
             val text = messageObj?.optString("content").orEmpty().cleanJsonFence()
             if (text.isBlank()) {
-                throw IllegalStateException("Groq returned an empty response.")
+                throw ScanRequestFailedException("Scan request failed: empty response from AI service.")
             }
             text
         } finally {
@@ -287,9 +350,11 @@ object GeminiScanHelper {
         fallbackName: String = "",
         fallbackUnit: String = "g"
     ): Result<ScannedIngredientResult> = withContext(Dispatchers.IO) {
+        validateImageSize(context, uri).getOrElse { return@withContext Result.failure(it) }
+
         if (!isOnline(context)) {
             return@withContext Result.failure(
-                IllegalStateException("No internet connection. Connect to Wi-Fi or mobile data to scan an ingredient with Groq AI.")
+                IllegalStateException("No internet connection. Connect to Wi-Fi or mobile data to scan an ingredient with AI.")
             )
         }
         val bitmap = loadFullBitmap(context, uri)
@@ -299,8 +364,9 @@ object GeminiScanHelper {
             val allowedUnitsText = recipeUnits.joinToString(", ") { "\"$it\"" }
             val categoriesText = INGREDIENT_CATEGORIES.joinToString(", ") { "\"$it\"" }
             val prompt = """
-                Identify the main food ingredient from this image following strict auto-fill rules.
-                Rules:
+                Check whether this image shows a food ingredient (raw or packaged food ingredient, not random non-food objects, selfies, landscapes, or full multi-step recipes).
+                If the image is NOT a food ingredient, set "isIngredient" to false and explain briefly in "reason".
+                If it IS a food ingredient, set "isIngredient" to true and follow these rules:
                 1. "name" is REQUIRED: short, clean ingredient name (1-50 characters, no control characters).
                 2. "quantity" must be a positive number (> 0 and <= 1000000).
                 3. "unit" must be one of: $allowedUnitsText.
@@ -308,6 +374,8 @@ object GeminiScanHelper {
                 5. "minExpiredDays" and "maxExpiredDays" (if estimated) must be non-negative integers with maxExpiredDays >= minExpiredDays, or null.
                 Return ONLY a valid JSON object with these exact keys:
                 {
+                  "isIngredient": true,
+                  "reason": "",
                   "name": "Ingredient name",
                   "quantity": 100,
                   "unit": "g",
@@ -321,11 +389,20 @@ object GeminiScanHelper {
             val rawText = callGroqVisionJson(bitmap, prompt)
             val json = JSONObject(rawText)
 
+            val isIngredient = if (json.has("isIngredient")) json.optBoolean("isIngredient", true) else true
+            if (!isIngredient) {
+                val reason = cleanInput(json.optString("reason"), 160, 0).trim()
+                throw NotTargetImageException(
+                    if (reason.isNotBlank()) "This image is not a food ingredient ($reason). Choose an ingredient photo and try again."
+                    else "This image is not a food ingredient. Choose an ingredient photo and try again."
+                )
+            }
+
             val rawName = cleanInput(json.optString("name"), 50, 0).trim()
             val cleanFallback = cleanInput(fallbackName, 50, 0).trim()
             val finalName = rawName.ifBlank { cleanFallback }
-            require(finalName.isNotEmpty() && finalName.none { it.isISOControl() }) {
-                "Could not identify a valid ingredient name from the image."
+            if (finalName.isEmpty() || finalName.any { it.isISOControl() }) {
+                throw NotTargetImageException("This image is not a food ingredient or no ingredient could be recognized.")
             }
 
             val parsedQty = json.optDouble("quantity", -1.0)
@@ -386,9 +463,11 @@ object GeminiScanHelper {
         baseDraft: RecipeDraft = RecipeDraft(),
         catalogue: List<CatalogueIngredient> = emptyList()
     ): Result<ScannedRecipeResult> = withContext(Dispatchers.IO) {
+        validateImageSize(context, uri).getOrElse { return@withContext Result.failure(it) }
+
         if (!isOnline(context)) {
             return@withContext Result.failure(
-                IllegalStateException("No internet connection. Connect to Wi-Fi or mobile data to scan a recipe with Groq AI.")
+                IllegalStateException("No internet connection. Connect to Wi-Fi or mobile data to scan a recipe with AI.")
             )
         }
         val bitmap = loadFullBitmap(context, uri)
@@ -409,14 +488,17 @@ object GeminiScanHelper {
 
             val allowedUnitsText = recipeUnits.joinToString(", ") { "\"$it\"" }
             val prompt = """
-                Extract a structured recipe from this image following the same rules as auto-generated recipes.
-                Rules:
+                Check whether this image shows a recipe (a recipe card/page, cooking instructions/steps with ingredients, or a dish from which a recipe can be extracted; NOT random non-food photos like screenshots/selfies/unrelated objects).
+                If the image is NOT a recipe, set "isRecipe" to false and explain briefly in "reason".
+                If it IS a recipe, set "isRecipe" to true and follow these rules:
                 1. Never fabricate ingredient IDs. If an ingredient matches the catalogue [id, exact name, usual unit], include its id and exact name; if not in the catalogue, set id to 0 and keep its real name.
                 2. Cooking steps are REQUIRED: always provide at least 1 clear, non-empty cooking step in order in "steps". Never return an empty "steps" list.
                 3. Each ingredient must have a positive quantity (> 0 and <= 1000000) and a unit from: $allowedUnitsText.
                 4. "stepTimers" must have the exact same length as "steps" (positive integer seconds or null).
                 Return ONLY a valid JSON object with these exact keys:
                 {
+                  "isRecipe": true,
+                  "reason": "",
                   "title": "Recipe title",
                   "description": "Short description",
                   "category": "Unspecified",
@@ -437,6 +519,15 @@ object GeminiScanHelper {
 
             val rawText = callGroqVisionJson(bitmap, prompt)
             val json = JSONObject(rawText)
+
+            val isRecipe = if (json.has("isRecipe")) json.optBoolean("isRecipe", true) else true
+            if (!isRecipe) {
+                val reason = cleanInput(json.optString("reason"), 160, 0).trim()
+                throw NotTargetImageException(
+                    if (reason.isNotBlank()) "This image is not a recipe ($reason). Choose a recipe photo and try again."
+                    else "This image is not a recipe. Choose a recipe photo and try again."
+                )
+            }
 
             val matchedById = mutableMapOf<Long, DraftIngredient>()
             val unresolvedDrafts = mutableListOf<DraftIngredient>()
@@ -516,8 +607,24 @@ object GeminiScanHelper {
             } else {
                 baseDraft.ingredients.filter { it.name.isNotBlank() }.take(MAX_INGREDIENTS)
             }
-            require(combinedIngredients.isNotEmpty()) {
-                "No valid ingredients could be detected from the scanned image."
+
+            val scannedSteps = json.optJSONArray("steps")?.toStringList()
+                .orEmpty()
+                .map { cleanInput(it, 500, 2).trim() }
+                .filter { it.isNotEmpty() }
+            val fallbackSteps = baseDraft.steps
+                .map { cleanInput(it, 500, 2).trim() }
+                .filter { it.isNotEmpty() }
+            val steps = scannedSteps.ifEmpty { fallbackSteps }
+
+            if (combinedIngredients.isEmpty() && steps.isEmpty()) {
+                throw NotTargetImageException("This image does not appear to contain a valid recipe. Choose a recipe photo and try again.")
+            }
+            if (combinedIngredients.isEmpty()) {
+                throw NotTargetImageException("No valid recipe ingredients could be detected from this image.")
+            }
+            if (steps.isEmpty()) {
+                throw NotTargetImageException("No cooking steps could be detected from this image.")
             }
 
             val title = cleanInput(json.optString("title"), 150, 0).trim()
@@ -529,18 +636,6 @@ object GeminiScanHelper {
             val dietary = json.optString("dietary").trim().ifBlank { baseDraft.dietary.ifBlank { "Unspecified" } }
             val dishType = json.optString("dishType").trim().ifBlank { baseDraft.dishType }
             val mealTypes = json.optJSONArray("mealTypes")?.toStringList().orEmpty().ifEmpty { baseDraft.mealTypes }
-
-            val scannedSteps = json.optJSONArray("steps")?.toStringList()
-                .orEmpty()
-                .map { cleanInput(it, 500, 2).trim() }
-                .filter { it.isNotEmpty() }
-            val fallbackSteps = baseDraft.steps
-                .map { cleanInput(it, 500, 2).trim() }
-                .filter { it.isNotEmpty() }
-            val steps = scannedSteps.ifEmpty { fallbackSteps }
-            require(steps.isNotEmpty()) {
-                "Cooking steps must be provided. Please scan a clearer recipe with steps or enter cooking steps."
-            }
 
             val timersArray = json.optJSONArray("stepTimers")
             val stepTimers = steps.indices.map { idx ->
@@ -592,18 +687,45 @@ object GeminiScanHelper {
     }
 
     private fun friendlyScanError(err: Throwable): String {
-        val msg = err.message.orEmpty()
-        return if (
-            msg.contains("unable to resolve host", ignoreCase = true) ||
-            msg.contains("network", ignoreCase = true) ||
-            msg.contains("offline", ignoreCase = true) ||
-            msg.contains("timeout", ignoreCase = true) ||
-            msg.contains("failed to connect", ignoreCase = true)
-        ) {
-            "No internet connection. Connect to Wi-Fi or mobile data and try scanning again."
-        } else {
-            msg.ifBlank { "Unable to scan image with Groq AI." }
+        val chain = generateSequence(err) { it.cause }.take(8).toList()
+        if (chain.any { it is ImageTooLargeException }) {
+            return chain.first { it is ImageTooLargeException }.message.orEmpty()
+        }
+        if (chain.any { it is ScanLimitReachedException }) {
+            return chain.first { it is ScanLimitReachedException }.message.orEmpty()
+        }
+        if (chain.any { it is NotTargetImageException }) {
+            return chain.first { it is NotTargetImageException }.message.orEmpty()
+        }
+        if (chain.any { it is UnknownHostException || it is SocketTimeoutException }) {
+            return "No internet connection or request timed out. Check your connection and try again."
+        }
+        val msg = chain.mapNotNull { it.message }.joinToString(" ")
+        val lower = msg.lowercase()
+        return when {
+            "unable to resolve host" in lower ||
+                    "network" in lower ||
+                    "offline" in lower ||
+                    "timeout" in lower ||
+                    "timed out" in lower ||
+                    "failed to connect" in lower ->
+                "No internet connection or request timed out. Check your connection and try again."
+
+            "429" in lower ||
+                    "rate limit" in lower ||
+                    "quota" in lower ||
+                    "limit reached" in lower ||
+                    "too many requests" in lower ->
+                "AI scan limit reached. Please wait a moment and try again."
+
+            "not a food ingredient" in lower ||
+                    "not a recipe" in lower ||
+                    "no valid recipe ingredients" in lower ||
+                    "no cooking steps" in lower ->
+                err.message.orEmpty()
+
+            else ->
+                msg.ifBlank { "Unable to scan image. Please try again." }
         }
     }
 }
-
