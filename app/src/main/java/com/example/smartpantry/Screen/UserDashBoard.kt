@@ -406,30 +406,7 @@ fun UserDashboardScreen(
                     }
                 }
 
-                item { HomeSectionTitle("Recommended recipes", onRecipes) }
-                if (recError != null && recommendations.isNotEmpty()) item {
-                    Text(
-                        recError + " Showing saved recommendations; stock may have changed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.onSurfaceVariant
-                    )
-                }
-                if (recommendations.isEmpty()) item {
-                    Text(
-                        recError ?: "No recipes match your usable pantry stock yet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.onSurfaceVariant
-                    )
-                } else item {
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ranked.take(10).forEach { row ->
-                            PantryImageCard(row, Modifier.width(176.dp)) { openRecipe(row) }
-                        }
-                    }
-                }
+                homeRecommendedRecipes(ranked, recommendations.isNotEmpty(), recError, onRecipes, ::openRecipe)
                 item { CommunityDiscover(onOpenCommunityPost, onRecipes) }
             }
         }
