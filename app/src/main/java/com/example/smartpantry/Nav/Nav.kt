@@ -335,7 +335,8 @@ fun AppNavHost(
                     onBack = goHome,
                     onRootChanged = { communityRoot = it },
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
-                    onShoppingList = { navController.navigate("shopping_list") }
+                    onShoppingList = { navController.navigate("shopping_list") },
+                    recipeVm = recipeVm
                 )
             }
             composable(

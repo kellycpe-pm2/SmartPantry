@@ -36,6 +36,22 @@ data class RecipeDraft(
     val mealTypes:List<String> = emptyList(),
     val cuisine: String = category.takeIf { it in listOf("Malaysian","Chinese","Asian","Western","Other") }.orEmpty(), val dishType: String = "", val dietary: String = "Unspecified"
 ) {
+    constructor(
+        title: String,
+        description: String,
+        category: String,
+        cuisine: String,
+        dietary: String,
+        vegan: Boolean,
+        dishType: String,
+        mealTypes: List<String>,
+        ingredients: List<DraftIngredient>,
+        unresolved: MutableList<DraftIngredient>,
+        steps: List<String>,
+        stepTimers: List<Int?>,
+        source: String
+    ) : this()
+
     fun problem(allowUnresolved:Boolean=false): String? {
         if(!validMealTypes(mealTypes))return "Choose supported meal types without duplicates."
         if(unresolved.isNotEmpty() && !allowUnresolved)return "Match the ${unresolved.size} unresolved ingredient(s) before saving."
