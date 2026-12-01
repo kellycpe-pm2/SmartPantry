@@ -85,12 +85,18 @@ import java.time.format.DateTimeFormatter
  if(page=="settings") key(repo) { NotificationSettings(repo,onBack={settingsOpen=false;refresh()}) } else {
  Column(Modifier.fillMaxSize()) {
   SmartPantrySectionHeader("Notifications",true,onBack){
-   TextButton(onClick={change(data.rows("items").filter { it.str("read_at").isBlank() }, false)},
-    enabled=data.long("unread") > 0){Text("Mark all read",style=MaterialTheme.typography.labelSmall)}
    IconButton(onClick={settingsOpen=true}){Icon(Icons.Default.Settings,"Notification settings")}
    Box {
     IconButton(onClick={pageMenu=true}){Icon(Icons.Default.MoreVert,"Notification actions")}
     DropdownMenu(pageMenu, { pageMenu=false }) {
+      DropdownMenuItem(
+       text = { Text("Mark all read") },
+       enabled = data.long("unread") > 0,
+       onClick = {
+        pageMenu = false
+        change(data.rows("items").filter { it.str("read_at").isBlank() }, false)
+       }
+      )
      DropdownMenuItem(text={Text("Clear read notifications")}, onClick={pageMenu=false;confirmClear=category})
     }
    }
