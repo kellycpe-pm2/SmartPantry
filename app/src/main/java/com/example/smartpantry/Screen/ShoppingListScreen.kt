@@ -74,44 +74,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@Serializable
-private data class ListItem(
-    val id: Long,
-    val name: String,
-    val quantity: Double,
-    val unit: String,
-    val imageRes: Int? = null,
-    val purchased: Boolean = false,
-    val photoUri: String? = null,
-    val ingredientId: Long? = null,
-    val legacyCustomIngredientId: Long? = null,
-    val plannedQuantity: Double = quantity,
-    val unitPrice: Double? = null,
-    val handled: Boolean = false,
-    val requestId: String = UUID.randomUUID().toString()
-)
-
-private val shoppingItemSaver = Saver<ListItem?, String>(save={Json.encodeToString(it)},restore={Json.decodeFromString<ListItem?>(it)})
-
-private data class PantryBatch(
-    val name: String,
-    val quantity: Double,
-    val unit: String,
-    val expiry: LocalDate,
-    val batchId: Long = 0L,
-    val location: String = "Pantry",
-    val purchasedOn: LocalDate? = null,
-    val note: String = "",
-    val sourceItemId: Long? = null,
-    val ingredientId: Long? = null,
-    val legacyCustomIngredientId: Long? = null,
-    val imageRes: Int? = null,
-    val photoUri: String? = null
-)
-
 private enum class ShoppingPage { LIST, REVIEW, PANTRY }
 
-private val shoppingUnits = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton")
 private val shopShape = RoundedCornerShape(20.dp)
 
 private val catalogImages = mapOf(
@@ -143,25 +107,6 @@ private fun normalizedUnit(unit: String?): String? = when (unit?.trim()?.lowerca
     else -> unit?.trim()?.lowercase(Locale.ROOT)
 }
 
-private fun formatQuantity(quantity: Double): String =
-    quantity.toBigDecimal().stripTrailingZeros().toPlainString()
-
-private fun reviewAmount(quantity: Double, unit: String): String {
-    val compact = quantity>0 && quantity<1 && unit in listOf("kg","L")
-    val value=if(compact) quantity.toBigDecimal().multiply(1000.toBigDecimal()).stripTrailingZeros().toPlainString() else formatQuantity(quantity)
-    return "$value ${if(compact) (if(unit=="kg") "g" else "mL") else unit}"
-}
-
-private fun parseQuantity(text: String, unit: String): Double? =
-    text.replace(',', '.').toDoubleOrNull()?.takeIf {
-        validShoppingQuantity(it, unit)
-    }
-
-private fun parseUnitPrice(value:String):Double? {
-    val text=value.trim().replace(',','.')
-    if(!text.matches(Regex("""[0-9]+(\.[0-9]{1,2})?""")))return null
-    return text.toDoubleOrNull()?.takeIf{it.isFinite() && it>=0 && it<=9999999999.99}
-}
 
 @RequiresApi(Build.VERSION_CODES.O)
 private fun parseDate(value: String): LocalDate? =
@@ -549,7 +494,7 @@ private fun ShoppingMetric(count: Int, label: String, modifier: Modifier) {
 }
 
 @Composable
-private fun ShoppingPanel(
+internal fun ShoppingPanel(
     tinted: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -566,19 +511,6 @@ private fun ShoppingPanel(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content
         )
-    }
-}
-
-@Composable
-private fun FoodThumbnail(item: ListItem, size: Int = 38) {
-    // Explicitly removed photos stay removed; failed URLs fall back to bundled art.
-    var photoLoaded by remember(item.photoUri) { mutableStateOf(false) }
-    Box(Modifier.size(size.dp),contentAlignment=Alignment.Center) {
-        if(!photoLoaded && item.photoUri!="" && item.imageRes!=null) Image(painterResource(item.imageRes),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-        else if(!photoLoaded) Icon(Icons.Default.Eco,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size((size*0.6).dp))
-        if(!item.photoUri.isNullOrBlank()) AsyncImage(model=if(item.photoUri.startsWith("/"))java.io.File(item.photoUri) else item.photoUri,
-            contentDescription=item.name,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
-            onSuccess={photoLoaded=true},onError={photoLoaded=false})
     }
 }
 
@@ -655,245 +587,6 @@ private fun ShoppingRow(
             }
         }
 
-    }
-}
-
-@Composable
-private fun ShoppingEditor(
-    item: ListItem,
-    catalog: List<ListItem>,
-    busy: Boolean,
-    error: String?,
-    onSave: (ListItem) -> Unit,
-    onRemove: () -> Unit
-) {
-    var ingredient by rememberSaveable(item,stateSaver=shoppingItemSaver) {
-        mutableStateOf(item.takeIf { it.name.isNotBlank() })
-    }
-    var quantityText by rememberSaveable { mutableStateOf(formatQuantity(item.quantity)) }
-    var unit by rememberSaveable(item) {
-        mutableStateOf(if (item.unit == "cartons") "carton" else item.unit)
-    }
-    var confirmRemove by remember { mutableStateOf(false) }
-    val quantity = parseQuantity(quantityText, unit)
-    val valid = ingredient != null && quantity != null && unit in shoppingUnits
-
-    var priceText by rememberSaveable { mutableStateOf(item.unitPrice?.let{String.format(Locale.US,"%.2f",it)} ?: "") }
-    val price=parseUnitPrice(priceText)
-    val priceValid=priceText.isBlank() || price!=null
-    ingredient?.let { selected ->
-        ShoppingPhotoEditor(selected) { ingredient = selected.copy(photoUri = it) }
-    }
-    ShoppingIngredientPicker(catalog = catalog, selected = ingredient, onSelection = {
-        ingredient = it
-        if (it != null && item.id == 0L) unit = if (it.unit.equals("loaf", ignoreCase = true)) "pcs" else it.unit
-    })
-    ShoppingQuantityRow(quantityText, unit, { quantityText = it }, { unit = it })
-
-    OutlinedTextField(value=priceText,onValueChange={if(it.length<=12)priceText=it},label={Text("Unit price (optional)")},prefix={Text("RM ")},suffix={Text("per $unit")},isError=!priceValid,singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp))
-    Text("Price is per selected unit, with up to 2 decimal places.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-
-    Button(
-        modifier = Modifier.fillMaxWidth(),
-        enabled = valid && priceValid && !busy,
-        onClick = {
-            val selected = ingredient ?: return@Button
-            val newQuantity = quantity ?: return@Button
-
-            onSave(
-                item.copy(
-                    name = selected.name,
-                    quantity = newQuantity,
-                    unit = unit,
-                    plannedQuantity = if (
-                        item.id == 0L || item.quantity != newQuantity || item.unit != unit ||
-                        item.ingredientId != selected.ingredientId
-                    ) newQuantity else item.plannedQuantity,
-                    ingredientId = selected.ingredientId,
-                    legacyCustomIngredientId = selected.legacyCustomIngredientId,
-                    imageRes = selected.imageRes,
-                    photoUri = selected.photoUri,
-                    unitPrice=if(priceText.isBlank())null else price,
-                    handled=if(!item.name.trim().equals(selected.name.trim(),true) || item.quantity!=newQuantity || item.unit!=unit || item.ingredientId!=selected.ingredientId) false else item.handled
-                )
-            )
-        }
-    ) {
-        Text(if(busy) "Saving…" else if (item.id == 0L) "Add item" else "Save changes")
-    }
-
-    if (item.id != 0L) {
-        TextButton(onClick = { confirmRemove = true }) {
-            Text("Remove item", color = MaterialTheme.colorScheme.error)
-        }
-    }
-
-    if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove ${item.name}?") },
-            text = { Text("This removes the item from your shopping list.") },
-            confirmButton = { TextButton(onClick = onRemove) { Text("Remove") } },
-            dismissButton = {
-                TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
-            }
-        )
-    }
-}
-
-private data class ReviewSuggestion(
-    val item: ListItem, val stock: Double, val buy: Double, val expiring: Double,
-    val urgent: Double, val expired: Int, val batches: List<PantryBatch>,
-    val differentUnit: Boolean, val possibleDuplicate: Boolean, val fingerprint: String
-)
-private val ReviewSuggestion.needsReview: Boolean
-    get() = buy + 0.0000001 < item.quantity || differentUnit || possibleDuplicate || expiring>0 || expired>0
-private fun reviewCountLabel(count: Int): String =
-    "$count ${if (count == 1) "item" else "items"} worth reviewing"
-private fun buildReviewSuggestions(items: List<ListItem>, batches: List<PantryBatch>): List<ReviewSuggestion> {
-    val byId=items.associateBy { it.id }
-    return PurchaseReviewRules.calculate(
-        items.map { PurchaseReviewRules.Item(it.id,it.ingredientId,it.name,it.plannedQuantity,it.quantity,it.unit) },
-        batches.map { PurchaseReviewRules.Batch(it.batchId,it.ingredientId,it.name,it.quantity,it.unit,it.expiry) },
-        LocalDate.now(ZoneId.of("Asia/Kuala_Lumpur"))
-    ).map { r -> ReviewSuggestion(byId.getValue(r.item.id),r.stock,r.buy,r.soon,r.urgent,r.expired,
-        r.batches.map { PantryBatch(it.name,it.quantity,it.unit,it.expiry,batchId=it.id,ingredientId=it.ingredientId) },
-        r.manual,r.possibleDuplicate,r.fingerprint) }
-}
-
-@Composable
-private fun ShoppingReview(
-    suggestions: List<ReviewSuggestion>,
-    handled: Set<Long>,
-    stockKnown: Boolean, checking: Boolean, stale: Boolean, lastUpdated: Long,
-    onEdit: (ListItem) -> Unit,
-    onKeep: (Long) -> Unit,
-    onChange: (ListItem, Double) -> Unit,
-    onRemove: (ListItem) -> Unit
-) {
-    var showUnchanged by remember { mutableStateOf(false) }
-    var removal by remember { mutableStateOf<ListItem?>(null) }
-    var adjustment by remember { mutableStateOf<ReviewSuggestion?>(null) }
-    val pending = suggestions.filter {
-        it.item.id !in handled && it.needsReview
-    }.sortedBy { it.buy == 0.0 }
-    val unchanged = suggestions.filter { it !in pending && it.item.id !in handled }
-    val colors = MaterialTheme.colorScheme
-    val warningBackground=if(colors.background.luminance()<0.5f)Color(0xFF463719) else Color(0xFFFFF4D8)
-    val warningText=if(colors.background.luminance()<0.5f)Color(0xFFFFE0A2) else Color(0xFF795410)
-
-    Text("Compare your shopping list with usable pantry stock to avoid buying more than you need.", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-    if(!stockKnown) {
-        Text(if(checking) "Checking your pantry…" else "Pantry stock is unavailable. Pull down to retry.")
-        return
-    }
-    if(stale) {
-        val stamp=if(lastUpdated>0) java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm",Locale.ENGLISH).withZone(ZoneId.of("Asia/Kuala_Lumpur")).format(Instant.ofEpochMilli(lastUpdated)) else "your last successful refresh"
-        Text("Saved pantry snapshot from $stamp. Latest stock could not be confirmed. Check availability before changing your list.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-    }
-    ShoppingPanel(tinted = true) {
-        Text(if(checking) "Checking pantry…" else if (pending.isEmpty()) "No purchase review" else reviewCountLabel(pending.size),
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-    }
-    if(handled.isNotEmpty()) Text("${handled.size} reviewed for this list and pantry snapshot",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-    if (pending.isNotEmpty()) {
-        Text("Suggested changes", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-    }
-    pending.forEach { suggestion ->
-        val item=suggestion.item
-        key(item.id) {
-            var showBatches by rememberSaveable { mutableStateOf(false) }
-            Surface(shape=RoundedCornerShape(20.dp),border=BorderStroke(1.dp,colors.outlineVariant),color=colors.surface) {
-                Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                        FoodThumbnail(item,76)
-                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(7.dp)) {
-                            Text(item.name,style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                            Surface(shape=RoundedCornerShape(10.dp),color=colors.primaryContainer) {
-                                Text(when {
-                                    suggestion.differentUnit -> "Check package sizes and units"
-                                    suggestion.buy==0.0 -> "You may be able to remove this item"
-                                    suggestion.buy + 0.0000001 < item.quantity -> "Keep only ${reviewAmount(suggestion.buy,item.unit)} on your list"
-                                    suggestion.possibleDuplicate -> "Check a possible duplicate ingredient"
-                                    suggestion.expiring>0 -> "Use your pantry stock first"
-                                    else -> "Expired stock is excluded"
-                                },
-                                    Modifier.padding(9.dp,6.dp),style=MaterialTheme.typography.titleSmall,fontWeight=FontWeight.Bold,color=colors.onPrimaryContainer)
-                            }
-                            Text("Planned: ${reviewAmount(item.plannedQuantity,item.unit)} · Available: ${reviewAmount(suggestion.stock,item.unit)}",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
-                            if(!suggestion.differentUnit) Text("Suggested list amount: ${reviewAmount(suggestion.buy,item.unit)}",style=MaterialTheme.typography.bodySmall,fontWeight=FontWeight.SemiBold)
-                            if(suggestion.stock>item.plannedQuantity) Text("${reviewAmount(suggestion.stock-item.plannedQuantity,item.unit)} more than this plan needs. Use existing stock to avoid waste.",style=MaterialTheme.typography.bodySmall,color=colors.primary)
-                            if(suggestion.differentUnit) Text("Some pantry units cannot be converted. Check stock manually.",style=MaterialTheme.typography.bodySmall)
-                            if(suggestion.possibleDuplicate) Text("A similar name has a different ingredient ID. It has not been counted.",style=MaterialTheme.typography.bodySmall)
-                            if(suggestion.expired>0) Text("${suggestion.expired} expired batch(es) excluded.",style=MaterialTheme.typography.bodySmall,color=colors.error)
-                        }
-                    }
-                    if(suggestion.expiring>0) Surface(shape=RoundedCornerShape(10.dp),color=if(suggestion.urgent>0)colors.errorContainer else warningBackground) {
-                        Row(Modifier.padding(10.dp),horizontalArrangement=Arrangement.spacedBy(7.dp),verticalAlignment=Alignment.Top) {
-                            val tone=if(suggestion.urgent>0)colors.onErrorContainer else warningText
-                            Icon(if(suggestion.urgent>0)Icons.Default.WarningAmber else Icons.Default.Schedule,null,Modifier.size(18.dp),tint=tone)
-                            Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                                val today=LocalDate.now(ZoneId.of("Asia/Kuala_Lumpur"))
-                                val firstExpiry=suggestion.batches.filter{it.ingredientId==item.ingredientId && it.quantity>0 && !it.expiry.isBefore(today)}.minOfOrNull{it.expiry}
-                                Text(when(firstExpiry){today->"Expires today — use existing batch first";today.plusDays(1)->"Expires tomorrow — use existing batch first";else->"Expires within 3 days — use existing batch first"},style=MaterialTheme.typography.labelLarge,fontWeight=FontWeight.Bold,color=tone)
-                                Text("${reviewAmount(suggestion.expiring,item.unit)} expires within 3 days.${if(suggestion.urgent>0) " ${reviewAmount(suggestion.urgent,item.unit)} expires today or tomorrow." else ""} Reduce buying only if you can use it in time.",style=MaterialTheme.typography.bodySmall,color=tone)
-                            }
-                        }
-                    }
-                    if(suggestion.batches.isNotEmpty()) {
-                        FilledTonalButton(onClick={showBatches=!showBatches},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp)) {
-                            Icon(Icons.Default.Inventory2,null,Modifier.size(20.dp));Spacer(Modifier.width(8.dp))
-                            Text("${suggestion.batches.size} pantry batches",Modifier.weight(1f));ShoppingActionIcon(expanded=showBatches)
-                        }
-                        if(showBatches) suggestion.batches.forEach { batch ->
-                            Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                            if(batch.ingredientId!=item.ingredientId) Text("${batch.name} · different ingredient ID (not counted)",style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) { Text("${formatQuantity(batch.quantity)} ${batch.unit}",style=MaterialTheme.typography.bodySmall);Text(if(batch.expiry.isBefore(LocalDate.now(ZoneId.of("Asia/Kuala_Lumpur")))) "Expired · ${batch.expiry}" else "Expires ${batch.expiry}",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant) }
-                            }
-                        }
-                    }
-                    if(suggestion.differentUnit || suggestion.possibleDuplicate) {
-                        OutlinedButton(onClick={onEdit(item)},enabled=!checking,modifier=Modifier.fillMaxWidth()) { Text("Edit quantity or ingredient") }
-                    }
-                    if(!suggestion.differentUnit && suggestion.buy + 0.0000001 < item.quantity) {
-                        Button(onClick={if(suggestion.buy==0.0)removal=item else adjustment=suggestion},enabled=!checking,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp)) {
-                            Text(if(suggestion.buy==0.0) "Remove from list" else "Change list to ${reviewAmount(suggestion.buy,item.unit)}")
-                        }
-                    }
-                    OutlinedButton(onClick={onKeep(item.id)},enabled=!checking,modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp)) { Text("Keep current amount") }
-                }
-            }
-        }
-    }
-    if(pending.isEmpty() && !checking)Text("No changes are suggested based on your current shopping list and usable pantry stock.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
-    adjustment?.let { suggestion ->
-        val item = suggestion.item
-        AlertDialog(
-            onDismissRequest = { adjustment = null },
-            title = { Text("Buy fewer ${item.name.lowercase(Locale.ROOT)}?") },
-            text = {
-                Text("Reduce the shopping list from ${formatQuantity(item.quantity)} ${item.unit} to ${reviewAmount(suggestion.buy,item.unit)}. Your plan stays at ${formatQuantity(item.plannedQuantity)} ${item.unit}. Use the pantry stock before it expires to avoid waste.")
-            },
-            confirmButton = {
-                Button(onClick = {
-                    adjustment = null
-                    onChange(item, suggestion.buy)
-                }) { Text("Apply change") }
-            },
-            dismissButton = { TextButton(onClick = { adjustment = null }) { Text("Cancel") } }
-        )
-    }
-    removal?.let { item ->
-        AlertDialog(
-            onDismissRequest = { removal = null },
-            title = { Text("Remove ${item.name}?") },
-            text = { Text("Check that you can use the stock before it expires.") },
-            confirmButton = {
-                TextButton(onClick = { removal = null; onRemove(item) }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } }
-        )
     }
 }
 
@@ -990,46 +683,6 @@ private fun PantryEditor(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShoppingQuantityRow(
-    quantity: String,
-    unit: String,
-    onQuantity: (String) -> Unit,
-    onUnit: (String) -> Unit
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            OutlinedTextField(
-                value = quantity,
-                onValueChange = { if (it.length <= 12 && it.matches(if(unit in measuredUnits) Regex("[0-9]*([.,][0-9]{0,3})?") else Regex("[0-9]*"))) onQuantity(it) },
-                modifier = Modifier.weight(1f),
-                shape=RoundedCornerShape(12.dp),
-                label = { Text("Quantity") },
-                singleLine = true,
-                isError = quantity.isNotEmpty() && parseQuantity(quantity, unit) == null,
-                keyboardOptions = KeyboardOptions(keyboardType = if(unit in measuredUnits)KeyboardType.Decimal else KeyboardType.Number)
-            )
-            ExposedDropdownMenuBox(expanded=expanded,onExpandedChange={expanded=it},modifier=Modifier.weight(1f)) {
-                OutlinedTextField(value=unit,onValueChange={},readOnly=true,label={Text("Unit")},singleLine=true,
-                    trailingIcon={ExposedDropdownMenuDefaults.TrailingIcon(expanded=expanded)},shape=RoundedCornerShape(12.dp),
-                    modifier=Modifier.menuAnchor(type = androidx.compose.material3.ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth())
-                ExposedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
-                    shoppingUnits.forEach { option -> DropdownMenuItem(text={Text(option)},onClick={expanded=false;onUnit(option)}) }
-                }
-            }
-        }
-        if(quantity.isNotEmpty() && parseQuantity(quantity,unit)==null) {
-            Text(shoppingQuantityHint(unit),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun ShoppingCalendar(label:String,date:LocalDate?,earliest:LocalDate?=null,latest:LocalDate?=null,onDate:(LocalDate)->Unit) {
     var calendarOpen by rememberSaveable { mutableStateOf(false) }
     fun utc(day:LocalDate)=day.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -1047,94 +700,6 @@ private fun ShoppingCalendar(label:String,date:LocalDate?,earliest:LocalDate?=nu
 }
 
 @Composable
-private fun ShoppingPhotoEditor(item: ListItem, onPhotoChange: (String?) -> Unit) {
-    val context = LocalContext.current
-    var failed by remember { mutableStateOf(false) }
-    val photoScope=rememberCoroutineScope()
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null)photoScope.launch {
-            try {
-                val path= CommunityRepository().importImage(context,uri)
-                onPhotoChange(Uri.fromFile(java.io.File(path)).toString());failed=false
-            } catch(cancelled:CancellationException){throw cancelled} catch(error:Exception){failed=true}
-        }
-    }
-    ShoppingPanel(tinted = true) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FoodThumbnail(item, 56)
-            Column(Modifier.weight(1f)) {
-                Text(item.name, fontWeight = FontWeight.Bold)
-                Text("Photo (optional)", style = MaterialTheme.typography.bodySmall)
-            }
-            TextButton(onClick = { picker.launch(arrayOf("image/*")) }) {
-                Icon(Icons.Default.PhotoLibrary,null,Modifier.size(20.dp));Spacer(Modifier.width(6.dp))
-                Text(if (item.photoUri == null && item.imageRes == null) "Add photo" else "Change")
-            }
-        }
-        if (item.photoUri != null || item.imageRes != null) {
-            TextButton(onClick = { failed = false; onPhotoChange("") }) {
-                Icon(Icons.Default.DeleteOutline,null,Modifier.size(20.dp));Spacer(Modifier.width(6.dp));Text("Remove photo")
-            }
-        }
-        if (failed) Text("Could not keep access to this photo.", color = MaterialTheme.colorScheme.error)
-    }
-}
-
-@Composable
-private fun ShoppingIngredientPicker(
-    catalog: List<ListItem>,
-    selected: ListItem?,
-    onSelection: (ListItem?) -> Unit
-) {
-    val context = LocalContext.current
-    var query by rememberSaveable { mutableStateOf(selected?.name.orEmpty()) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var creatingCustom by rememberSaveable { mutableStateOf(false) }
-    var customName by rememberSaveable { mutableStateOf("") }
-    var customUnit by rememberSaveable{mutableStateOf("pcs")}
-    var customPhoto by rememberSaveable { mutableStateOf<String?>(null) }
-    var photoError by rememberSaveable { mutableStateOf(false) }
-    var photoLoading by remember { mutableStateOf(false) }
-
-    val photoScope=rememberCoroutineScope()
-    val photoPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null)photoScope.launch {
-            photoLoading=true
-            try { customPhoto=Uri.fromFile(java.io.File(CommunityRepository().importImage(context,uri))).toString();photoError=false } catch(cancelled:CancellationException){throw cancelled} catch(error:Exception){photoError=true}finally{photoLoading=false}
-        }
-    }
-
-    val customCamera=com.example.smartpantry.hardware.rememberCameraCapture{uri->photoScope.launch{
-        photoLoading=true
-        try{customPhoto=Uri.fromFile(java.io.File(CommunityRepository().importImage(context,uri))).toString();photoError=false}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){photoError=true}finally{photoLoading=false}
-    }}
-    com.example.smartpantry.ui.theme.IngredientPickerField(
-        query=query,onQuery={query=it;onSelection(null);expanded=true},expanded=expanded,onExpanded={expanded=it},
-        choices=catalog.mapIndexed{i,row->com.example.smartpantry.ui.theme.IngredientChoice(i.toString(),row.name)},selectedKey=catalog.indexOfFirst{it.name.equals(selected?.name,true)}.takeIf{it>=0}?.toString(),
-        onSelect={choice->val entry=catalog[choice.key.toInt()];query=entry.name;onSelection(entry);expanded=false},
-        onCustom={customName=query.trim();customUnit=selected?.unit?:"pcs";customPhoto=null;photoError=false;expanded=false;creatingCustom=true},
-        thumbnail={choice->FoodThumbnail(catalog[choice.key.toInt()],32)}
-    )
-
-    if(creatingCustom){
-        val name=customName.trim()
-        val existing=catalog.firstOrNull{it.name.equals(name,true)}
-        com.example.smartpantry.ui.theme.CustomIngredientSheet(
-            name=customName,onName={customName=it},unit=customUnit,onUnit={customUnit=it},units=shoppingUnits,busy=photoLoading,error=null,
-            explanation=if(existing!=null)"Already in your list. Use ingredient will select the existing entry." else "Adds a custom ingredient to your shopping item. Pantry stock is unchanged.",
-            onDismiss={creatingCustom=false},onConfirm={val chosen=existing?:ListItem(0,name,1.0,customUnit,photoUri=customPhoto);query=chosen.name;onSelection(chosen);creatingCustom=false},
-            extra={
-                com.example.smartpantry.ui.theme.IngredientPhotoActions(customPhoto.orEmpty(),photoLoading,
-                    onCamera={try{customCamera()}catch(_:Exception){photoError=true}},
-                    onPhotos={photoPicker.launch(arrayOf("image/*"))},onRemove={customPhoto=null})
-                if(photoError)Text("Could not open this photo. Choose another or continue without it.",color=MaterialTheme.colorScheme.error)
-            }
-        )
-    }
-
-}
-
-@Composable
 private fun ShoppingCustomPhoto(photoUri: String?, modifier: Modifier) {
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) {
         Icon(Icons.Default.Eco,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(24.dp))
@@ -1142,32 +707,6 @@ private fun ShoppingCustomPhoto(photoUri: String?, modifier: Modifier) {
     }
 }
 
-@Composable
-private fun ShoppingActionIcon(cart: Boolean = false, expanded: Boolean = false) {
-    val tint = LocalContentColor.current
-    Canvas(Modifier.size(24.dp)) {
-        val scale = size.width / 24f
-        fun segment(x1: Float, y1: Float, x2: Float, y2: Float) {
-            drawLine(tint, Offset(x1 * scale, y1 * scale), Offset(x2 * scale, y2 * scale),
-                strokeWidth = 1.8f * scale, cap = StrokeCap.Round)
-        }
-        if (cart) {
-            segment(2f, 4f, 5f, 4f)
-            segment(5f, 4f, 8f, 16f)
-            segment(8f, 16f, 19f, 16f)
-            segment(6f, 7f, 21f, 7f)
-            segment(21f, 7f, 19f, 13f)
-            segment(19f, 13f, 7.5f, 13f)
-            drawCircle(tint, 1.3f * scale, Offset(9f * scale, 20f * scale))
-            drawCircle(tint, 1.3f * scale, Offset(18f * scale, 20f * scale))
-        } else {
-            val outer = if (expanded) 15f else 9f
-            val middle = if (expanded) 9f else 15f
-            segment(6f, outer, 12f, middle)
-            segment(12f, middle, 18f, outer)
-        }
-    }
-}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun StorageLocationField(value:String,onChange:(String)->Unit) {
  var expanded by remember { mutableStateOf(false) }
