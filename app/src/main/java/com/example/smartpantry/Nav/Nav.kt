@@ -16,9 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import com.example.smartpantry.notifications.NotificationRepository
-import com.example.smartpantry.notifications.NotificationBadge
-import com.example.smartpantry.notifications.NotificationScreen
+import com.example.smartpantry.data.notifications.NotificationRepository
+import com.example.smartpantry.data.notifications.NotificationBadge
+import com.example.smartpantry.ui.notifications.NotificationScreen
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.smartpantry.community.CommunityScreen
 import androidx.compose.ui.Alignment

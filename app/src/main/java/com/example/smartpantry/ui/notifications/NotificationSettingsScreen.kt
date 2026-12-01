@@ -1,4 +1,6 @@
-package com.example.smartpantry.notifications
+package com.example.smartpantry.ui.notifications
+
+import com.example.smartpantry.data.notifications.NotificationRepository
 
 import android.Manifest
 import android.os.Build

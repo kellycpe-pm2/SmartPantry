@@ -1,4 +1,4 @@
-package com.example.smartpantry.notifications
+package com.example.smartpantry.data.notifications
 
 import android.content.Context
 import com.example.smartpantry.community.*

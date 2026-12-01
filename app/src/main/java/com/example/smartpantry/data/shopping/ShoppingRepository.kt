@@ -158,7 +158,7 @@ internal class ShoppingRepository(
         checkOwner(); mutex.withLock { flushLocked(force=force) }
     }
     private fun updateSyncNotification(hasPending: Boolean) {
-        runCatching { com.example.smartpantry.notifications.NotificationRepository(app, owner).updateShoppingIssue(hasPending) }
+        runCatching { com.example.smartpantry.data.notifications.NotificationRepository(app, owner).updateShoppingIssue(hasPending) }
     }
     private suspend fun flushLocked(onlyId: Long? = null, force: Boolean = false) {
         if(!force && !connected()) { offline=true;syncStatus="Offline. Your changes are saved on this device.";updateSyncNotification(pendingCount > 0);return }
