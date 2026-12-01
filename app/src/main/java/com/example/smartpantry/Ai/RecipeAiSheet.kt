@@ -1,5 +1,8 @@
 package com.example.smartpantry.community
 
+import com.example.smartpantry.model.*
+import com.example.smartpantry.Screen.CommunityScreen.UnitDropdown
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape

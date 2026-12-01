@@ -1,0 +1,200 @@
+package com.example.smartpantry.storage
+
+import android.content.Context
+import com.example.smartpantry.storage.remote.supabase
+import com.example.smartpantry.storage.remote.ShoppingRemoteDataSource
+import com.example.smartpantry.model.RemoteShoppingItem
+import com.example.smartpantry.model.ShoppingPending
+import com.example.smartpantry.storage.local.ShoppingLocalDataSource
+import com.example.smartpantry.model.Ingredient
+import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.example.smartpantry.core.isConnectionFailure
+import com.example.smartpantry.model.IngredientUser
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
+import java.util.UUID
+
+/** Coordinates offline edits and sync. Disk state and Supabase requests have separate owners. */
+internal class ShoppingRepository(
+    context: Context,
+    private val account: () -> String = { supabase.auth.currentUserOrNull()?.id ?: error("Sign in to use your shopping list.") },
+    private val networkAvailable: (() -> Boolean)? = null
+) {
+    private val app = context.applicationContext
+    private val owner = userId()
+    private val cacheStore = ShoppingLocalDataSource(app, owner)
+    private val remote = ShoppingRemoteDataSource(owner, ::checkOwner)
+    companion object { private val mutex = Mutex() }
+    var syncStatus: String? = null
+        private set
+    var offline: Boolean = false
+        private set
+    val pendingCount: Int get() = cacheStore.pending().size
+    val hasCache: Boolean get() = cacheStore.hasCache
+    val hasPantryCache: Boolean get() = cacheStore.hasPantryCache
+    val pantryUpdatedAt: Long get() = cacheStore.pantryUpdatedAt
+    fun reviewDecision(id: Long): String? = cacheStore.reviewDecision(id)
+    fun rememberReview(id: Long, fingerprint: String) {
+        checkOwner()
+        cacheStore.rememberReview(id, fingerprint)
+    }
+    fun beginRefresh() { checkOwner(); offline = false }
+    private fun connected(): Boolean = networkAvailable?.invoke() ?: try {
+        val manager=app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)==true
+    } catch(_: SecurityException) { true }
+    private fun checkOwner() { check(userId() == owner) { "Please reopen the shopping list after switching accounts." } }
+    private suspend fun upgradeLegacyCache() {
+        val result = remote.rpc("legacy_map")["map"] as? JsonObject
+            ?: error("Ingredient mapping is unavailable. Retry after the database migration.")
+        checkOwner()
+        cacheStore.upgradeLegacyCache(result)
+    }
+    private fun commit(rows: List<RemoteShoppingItem>, queue: List<ShoppingPending>, resolved: Pair<Long,Long>? = null, localCatalog: List<RemoteShoppingItem>? = null) {
+        cacheStore.commit(rows, queue, resolved, localCatalog)
+        if (queue.isEmpty()) updateSyncNotification(false)
+    }
+    private suspend inline fun <reified T> read(key: String, fallback: T, cacheOnly: Boolean, crossinline fetch: suspend () -> T): T = withContext(Dispatchers.IO) {
+        checkOwner()
+        if(!cacheOnly && !connected())offline=true
+        if(cacheOnly || offline) return@withContext cacheStore.cached(key,fallback)
+        try { fetch().also { checkOwner();cacheStore.store(key,it) } }
+        catch(e: Exception) { if(!isConnectionFailure(e)) throw e; offline=true; cacheStore.cached(key,fallback) }
+    }
+
+    private fun userId() = account()
+    suspend fun items(cacheOnly: Boolean = false): List<RemoteShoppingItem> = withContext(Dispatchers.IO) {
+        checkOwner()
+        if(!cacheOnly && !connected())offline=true
+        if(cacheOnly || offline) return@withContext cacheStore.cached("items",emptyList())
+        mutex.withLock {
+            try {
+                var rows = remote.items()
+                cacheStore.pending().forEach { op -> rows=rows.filterNot{it.id==op.item.id} + if(op.action=="save") listOf(op.item) else emptyList() }
+                checkOwner();cacheStore.store("items",rows.sortedBy{it.id}); rows.sortedBy{it.id}
+            } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true;cacheStore.cached("items",emptyList()) }
+        }
+    }
+    suspend fun localIngredients(): List<RemoteShoppingItem> = withContext(Dispatchers.IO) {
+        checkOwner()
+        val local=cacheStore.cached<List<RemoteShoppingItem>>("local_catalog",emptyList())
+        val mappings=cacheStore.legacyMappings()
+        val legacy=cacheStore.legacyNames().map{(id,row)->RemoteShoppingItem(0,mappings[id],if(mappings[id]==null)id else null,1.0,1.0,"",photoPath=row["image_path"]?.jsonPrimitive?.contentOrNull,displayName=row["name"]?.jsonPrimitive?.contentOrNull)}
+        (local+legacy).distinctBy{Triple(it.ingredientId,it.legacyCustomIngredientId,it.displayName)}
+    }
+    suspend fun catalog(cacheOnly: Boolean = false): List<Ingredient> = read("catalog", emptyList(), cacheOnly) { remote.catalog() }
+    suspend fun pantry(cacheOnly: Boolean = false): List<IngredientUser> = read("pantry", emptyList(), cacheOnly) { remote.pantry() }
+    suspend fun storedIds(cacheOnly: Boolean = false): Set<Long> = read("stored", emptySet(), cacheOnly) { remote.storedIds() }
+
+    /** New offline rows keep a stable negative ID until the server acknowledges them. */
+    suspend fun save(item: RemoteShoppingItem, name: String, requestId: String): RemoteShoppingItem = withContext(Dispatchers.IO) {
+        checkOwner()
+        mutex.withLock {
+            val queue=cacheStore.pending()
+            val existing=queue.firstOrNull{it.item.id==item.id && item.id!=0L}
+            val localId=if(item.id==0L) minOf(-1L,((cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).map{it.id}+queue.map{it.item.id}).minOrNull() ?: 0L)-1) else item.id
+            val local=item.copy(id=localId,displayName=name)
+            // Persist before trying the network: process death cannot lose an accepted edit.
+            val op=ShoppingPending("save",local,name,existing?.requestId ?: requestId)
+            val localCatalogue=cacheStore.cached<List<RemoteShoppingItem>>("local_catalog",emptyList())
+            val catalogue=if(item.ingredientId==null && item.legacyCustomIngredientId==null)
+                localCatalogue.filterNot{it.displayName?.trim().equals(name.trim(),true)}+local.copy(id=0,isPurchased=false)
+            else localCatalogue
+            commit(cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).filterNot{it.id==localId}+local,
+                queue.filterNot{it.item.id==localId}+op,localCatalog=catalogue)
+            try { flushLocked() } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true }
+            val resolved=cacheStore.resolvedId(localId)
+            cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).firstOrNull { it.id==localId }
+                ?: cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).first { it.id==resolved }
+        }
+    }
+    suspend fun syncPending(force: Boolean = false) = withContext(Dispatchers.IO) {
+        checkOwner(); mutex.withLock { flushLocked(force=force) }
+    }
+    private fun updateSyncNotification(hasPending: Boolean) {
+        runCatching { com.example.smartpantry.storage.NotificationRepository(app, owner).updateShoppingIssue(hasPending) }
+    }
+    private suspend fun flushLocked(onlyId: Long? = null, force: Boolean = false) {
+        if(!force && !connected()) { offline=true;syncStatus="Offline. Your changes are saved on this device.";updateSyncNotification(pendingCount > 0);return }
+        try { upgradeLegacyCache() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { updateSyncNotification(pendingCount > 0); throw e }
+        val attempted=mutableSetOf<Long>()
+        val failed=mutableListOf<String>()
+        var synced=0
+        while(true) {
+            checkOwner()
+            val op=cacheStore.pending().firstOrNull{it.item.id !in attempted && (onlyId==null || it.item.id==onlyId)} ?: break
+            attempted+=op.item.id
+            try {
+                var row=op.item
+                require(row.legacyCustomIngredientId==null) { "This saved ingredient has not been mapped yet. Your item is kept on this device; reconnect after the database migration." }
+                val photo=if(op.action=="remove" && row.id>0)null else uploadPhoto(row.photoPath)
+                if(row.id<0) {
+                    val created=remote.save(row.copy(id=0,photoPath=photo),op.name,op.requestId)
+                    row=row.copy(id=created.id,ingredientId=created.ingredientId,legacyCustomIngredientId=null)
+                }
+                val saved=if(op.action=="save") remote.save(row.copy(photoPath=photo),op.name,op.requestId) else {
+                    remote.remove(row.id)
+                    null
+                }
+                val rows=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).filterNot{it.id==op.item.id || it.id==row.id} + listOfNotNull(saved)
+                val localCatalogue=cacheStore.cached<List<RemoteShoppingItem>>("local_catalog",emptyList()).map { entry ->
+                    if(entry.displayName?.trim().equals(op.name.trim(),true)) row.copy(id=0,displayName=op.name,photoPath=photo,isPurchased=false) else entry
+                }
+                commit(rows,cacheStore.pending().filterNot{it.item.id==op.item.id},op.item.id to row.id,localCatalogue)
+                offline=false
+                synced++
+            } catch(e: kotlinx.coroutines.CancellationException) { throw e }
+            catch(e: Exception) {
+                android.util.Log.e("ShoppingSync","Sync failed for ${op.name}",e)
+                val reason=com.example.smartpantry.core.userMessage(e)
+                failed+="${op.name}: $reason"
+                if(isConnectionFailure(e)) { offline=true;break }
+            }
+        }
+        syncStatus=when {
+            failed.isNotEmpty() -> "$synced synced · ${pendingCount} still pending. " + failed.take(3).joinToString("\n")
+            pendingCount==0 -> if(synced>0) "$synced change(s) synced successfully." else "Your shopping list is up to date."
+            else -> "$synced synced · $pendingCount other change(s) still pending."
+        }
+        updateSyncNotification(pendingCount > 0)
+        if(onlyId!=null && failed.isNotEmpty())throw IllegalStateException(syncStatus)
+    }
+    /** Resolve and sync THIS item; unrelated pending rows must not prevent a transfer. */
+    suspend fun transfer(id:Long,name:String,quantity:Double,unit:String,purchaseDate:String,expiryDate:String,note:String,photo:String?,location:String="Pantry"):Long = withContext(Dispatchers.IO) {
+        checkOwner()
+        mutex.withLock {
+            // A real server request is authoritative; a stale UI offline flag is not.
+            flushLocked(onlyId=id,force=true)
+            val serverId=if(id<0)cacheStore.resolvedId(id) else id
+            require(serverId>0) { "This item has not been uploaded yet. Check your connection and retry." }
+            require(cacheStore.pending().none{it.item.id==id || it.item.id==serverId}) { "This item's changes could not be synced. Edit it and retry." }
+            val row=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).firstOrNull{it.id==serverId}
+                ?: error("This shopping item is no longer available. Refresh your list.")
+            require(row.isPurchased) { "Mark this item Purchased before adding it to the pantry." }
+            val uploaded=uploadPhoto(photo)
+            remote.rpc("transfer",buildJsonObject{put("id",serverId);put("name",name);put("quantity",quantity);put("unit",unit);put("purchase_date",purchaseDate);put("expiry_date",expiryDate);put("location",location);put("note",note);put("photo_path",uploaded?.let(::JsonPrimitive) ?: JsonNull)})
+            checkOwner()
+            cacheStore.store("stored",cacheStore.cached<Set<Long>>("stored",emptySet())+serverId)
+            offline=false
+            serverId
+        }
+    }
+    private suspend fun uploadPhoto(path: String?): String? = remote.uploadPhoto(
+        app, path, cacheStore.cached<List<Ingredient>>("catalog", emptyList()).mapNotNull { it.image }.toSet()
+    )
+    suspend fun remove(id: Long) = withContext(Dispatchers.IO) {
+        checkOwner(); mutex.withLock {
+        val rows=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList())
+        val row=rows.firstOrNull{it.id==id} ?: return@withLock
+        val queue=cacheStore.pending();val existing=queue.firstOrNull{it.item.id==id}
+        val op=ShoppingPending("remove",row,row.displayName.orEmpty(),existing?.requestId ?: UUID.randomUUID().toString())
+        commit(rows.filterNot{it.id==id},queue.filterNot{it.item.id==id}+op)
+        try { flushLocked() } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true }
+    }
+    }
+}

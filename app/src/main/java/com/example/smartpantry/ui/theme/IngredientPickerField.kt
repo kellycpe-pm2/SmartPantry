@@ -36,7 +36,7 @@ internal data class IngredientChoice(val key:String,val name:String)
   Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().heightIn(max=650.dp).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
    Row(verticalAlignment=Alignment.CenterVertically){Text("Add custom ingredient",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold);IconButton(onClick=onDismiss,enabled=!busy){Icon(Icons.Default.Close,"Close")}}
    OutlinedTextField(name,{if(it.length<=50&&it.none{ch->ch=='\n'||ch=='\r'})onName(it)},Modifier.fillMaxWidth(),label={Text("Ingredient name")},singleLine=true,enabled=!busy,shape=RoundedCornerShape(12.dp),supportingText={Text("${name.length}/50")})
-   com.example.smartpantry.community.UnitDropdown("Unit",unit,units,!busy,onUnit)
+   com.example.smartpantry.Screen.CommunityScreen.UnitDropdown("Unit",unit,units,!busy,onUnit)
    extra()
    Text(explanation,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
    error?.let{Text(it,color=c.error,style=MaterialTheme.typography.bodySmall)}
@@ -49,7 +49,7 @@ internal data class IngredientChoice(val key:String,val name:String)
 @Composable internal fun IngredientPhotoActions(image:String,busy:Boolean,onCamera:()->Unit,onPhotos:()->Unit,onRemove:()->Unit){
  Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
   Text("Photo (optional)",style=MaterialTheme.typography.labelLarge)
-  if(image.isNotBlank())com.example.smartpantry.community.RecipePhoto(image,Modifier.size(64.dp),false)
+  if(image.isNotBlank())com.example.smartpantry.Screen.CommunityScreen.RecipePhoto(image,Modifier.size(64.dp),false)
   Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
    OutlinedButton(onClick=onCamera,enabled=!busy){Icon(Icons.Default.PhotoCamera,null,Modifier.size(18.dp));Spacer(Modifier.width(5.dp));Text("Camera")}
    OutlinedButton(onClick=onPhotos,enabled=!busy){Icon(Icons.Default.PhotoLibrary,null,Modifier.size(18.dp));Spacer(Modifier.width(5.dp));Text("Photos")}

@@ -34,12 +34,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.smartpantry.community.RecipePhoto
-import com.example.smartpantry.community.SmartPantrySectionHeader
-import com.example.smartpantry.community.quantityText
+import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
-import com.example.smartpantry.ui.home.ContextAddButton
+import com.example.smartpantry.Screen.Home.ContextAddButton
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import com.example.smartpantry.viewmodel.IngredientViewModel
 import kotlinx.coroutines.delay

@@ -13,10 +13,10 @@ import androidx.core.net.toUri
 import com.example.smartpantry.BuildConfig
 import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
-import com.example.smartpantry.community.DraftIngredient
-import com.example.smartpantry.community.RecipeDraft
-import com.example.smartpantry.community.UnresolvedIngredient
-import com.example.smartpantry.community.recipeUnits
+import com.example.smartpantry.model.DraftIngredient
+import com.example.smartpantry.model.RecipeDraft
+import com.example.smartpantry.model.UnresolvedIngredient
+import com.example.smartpantry.model.recipeUnits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray

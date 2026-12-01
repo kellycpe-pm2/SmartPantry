@@ -29,8 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Ai.GeminiScanHelper
 import com.example.smartpantry.Ai.IngredientAiAssistantDialog
-import com.example.smartpantry.community.RecipePhoto
-import com.example.smartpantry.community.quantityText
+import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.viewmodel.IngredientViewModel

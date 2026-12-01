@@ -29,9 +29,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.Screen.InventoryUI.convertQuantityWithUnitWeight
 import com.example.smartpantry.Screen.InventoryUI.tryConvertQuantityWithUnitWeight
-import com.example.smartpantry.community.RecipePhoto
-import com.example.smartpantry.community.SmartPantrySectionHeader
-import com.example.smartpantry.community.quantityText
+import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe

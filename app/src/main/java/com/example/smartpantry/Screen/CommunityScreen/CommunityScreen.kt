@@ -1,6 +1,8 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.Screen.CommunityScreen
 
-import com.example.smartpantry.ui.community.CommunityHub
+import com.example.smartpantry.model.*
+
+import com.example.smartpantry.Screen.CommunityScreen.CommunityHub
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -57,7 +59,7 @@ import com.example.smartpantry.Screen.CommunityScreen.stepProblem
 import com.example.smartpantry.Screen.RecipeUI.CommunityExportMenu
 import com.example.smartpantry.Screen.RecipeUi.CloudVideoUploader
 import com.example.smartpantry.model.Recipe
-import com.example.smartpantry.viewmodel.community.CommunityViewModel
+import com.example.smartpantry.viewmodel.CommunityViewModel
 import com.example.smartpantry.viewmodel.RecommendedRecipeResult
 import com.example.smartpantry.viewmodel.recipe_vm
 import kotlinx.coroutines.delay

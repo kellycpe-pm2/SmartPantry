@@ -1,4 +1,5 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.model
+
 
 import kotlinx.serialization.json.JsonObject
 

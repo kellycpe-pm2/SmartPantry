@@ -1,4 +1,6 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.Screen.CommunityScreen
+
+import com.example.smartpantry.model.*
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*

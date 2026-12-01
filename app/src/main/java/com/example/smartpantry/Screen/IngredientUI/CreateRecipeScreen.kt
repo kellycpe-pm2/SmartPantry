@@ -23,7 +23,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.InventoryUI.CompactDropdownField
-import com.example.smartpantry.community.*
+import com.example.smartpantry.Screen.CommunityScreen.*
+import com.example.smartpantry.model.*
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.model.Ingredient

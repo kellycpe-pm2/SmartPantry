@@ -1,6 +1,6 @@
 package com.example.smartpantry.Screen.CommunityScreen
 
-import com.example.smartpantry.community.RecipeDraft
+import com.example.smartpantry.model.RecipeDraft
 
 
 fun RecipeDraft.ingredientProblem(): String? {

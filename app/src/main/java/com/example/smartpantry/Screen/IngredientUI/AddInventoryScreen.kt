@@ -38,9 +38,9 @@ import com.example.smartpantry.Screen.IngredientUI.CommunityAlignedIngredientVal
 import com.example.smartpantry.Screen.IngredientUI.SpPillBadge
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
-import com.example.smartpantry.community.RecipePhoto
-import com.example.smartpantry.community.SmartPantrySectionHeader
-import com.example.smartpantry.community.quantityText
+import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.storage.remote.supabase
 import com.example.smartpantry.viewmodel.IngredientUserViewModel

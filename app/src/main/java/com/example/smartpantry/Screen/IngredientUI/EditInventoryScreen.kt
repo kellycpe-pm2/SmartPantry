@@ -18,9 +18,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.smartpantry.community.RecipePhoto
-import com.example.smartpantry.community.SmartPantrySectionHeader
-import com.example.smartpantry.community.quantityText
+import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import com.example.smartpantry.viewmodel.IngredientViewModel
 import java.io.File

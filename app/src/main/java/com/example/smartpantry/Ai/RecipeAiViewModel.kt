@@ -3,7 +3,7 @@ package com.example.smartpantry.Ai
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Aipackage.GroqDraftRepository
-import com.example.smartpantry.community.*
+import com.example.smartpantry.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow

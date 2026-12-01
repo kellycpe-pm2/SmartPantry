@@ -14,8 +14,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.smartpantry.MainActivity
-import com.example.smartpantry.community.*
-import com.example.smartpantry.data.notifications.NotificationRepository
+import com.example.smartpantry.Screen.CommunityScreen.*
+import com.example.smartpantry.model.*
+import com.example.smartpantry.storage.NotificationRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import com.example.smartpantry.storage.remote.supabase

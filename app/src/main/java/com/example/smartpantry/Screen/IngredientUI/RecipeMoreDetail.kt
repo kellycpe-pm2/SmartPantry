@@ -1,6 +1,6 @@
 package com.example.smartpantry.Screen.RecipeUI
 
-import com.example.smartpantry.community.ReadableText
+import com.example.smartpantry.Screen.CommunityScreen.ReadableText
 import android.content.Intent
 import android.graphics.Paint
 import android.graphics.Bitmap
@@ -177,7 +177,7 @@ fun RecipeDetailScreen(
     Scaffold(
         containerColor = scheme.background,
         topBar = {
-            com.example.smartpantry.community.SmartPantrySectionHeader(
+            com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader(
                 title="Recipe details",showBack=true,onBack=onBackClick,
                 action={IconButton(onClick=onEditClick){Icon(Icons.Default.Edit,"Edit recipe",tint=scheme.primary)}}
             )

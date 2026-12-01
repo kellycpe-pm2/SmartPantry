@@ -1,6 +1,7 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.*
 import java.util.UUID
 
@@ -21,10 +22,13 @@ internal fun normalizedUnit(unit: String): String = when(unit.trim().lowercase()
     else -> unit.trim().lowercase()
 }
 @Serializable
+@SerialName("com.example.smartpantry.community.DraftIngredient")
 data class DraftIngredient(val id: Long, val name: String, val quantity: String = "1", val unit: String = "pcs", val image: String = "")
 @Serializable
+@SerialName("com.example.smartpantry.community.UnresolvedIngredient")
 data class UnresolvedIngredient(val name:String,val quantity:String="1",val unit:String="pcs")
 @Serializable
+@SerialName("com.example.smartpantry.community.RecipeDraft")
 data class RecipeDraft(
     val recipeId: Long = 0, val title: String = "", val category: String = "Malaysian",
     val description: String = "", val image: String = "", val videoUrl:String="", val vegan: Boolean = false, val source: String = "",

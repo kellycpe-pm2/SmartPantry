@@ -14,7 +14,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.example.smartpantry.MainActivity
-import com.example.smartpantry.data.notifications.NotificationRepository
+import com.example.smartpantry.storage.NotificationRepository
 import com.example.smartpantry.hardware.NotificationHelper
 import java.util.UUID
 

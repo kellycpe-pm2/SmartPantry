@@ -23,7 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.smartpantry.community.*
+import com.example.smartpantry.Screen.CommunityScreen.*
+import com.example.smartpantry.model.*
 import kotlinx.serialization.json.JsonObject
 
 /** Mirrors the team's IngredientAiAssistantDialog without modifying that component. */

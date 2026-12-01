@@ -30,7 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
-import com.example.smartpantry.community.*
+import com.example.smartpantry.Screen.CommunityScreen.*
+import com.example.smartpantry.model.*
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.viewmodel.RecipeDetailIngredient
 import kotlinx.coroutines.CancellationException

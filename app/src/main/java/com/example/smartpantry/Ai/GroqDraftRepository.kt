@@ -2,7 +2,7 @@ package com.example.smartpantry.Aipackage
 
 import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
-import com.example.smartpantry.community.*
+import com.example.smartpantry.model.*
 import com.example.smartpantry.storage.remote.supabase
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.suspendCancellableCoroutine

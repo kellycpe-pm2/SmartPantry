@@ -1,6 +1,6 @@
 package com.example.smartpantry.viewmodel
 
-import com.example.smartpantry.viewmodel.community.CommunityViewModel
+import com.example.smartpantry.viewmodel.CommunityViewModel
 
 import android.app.Application
 import android.net.Uri
@@ -9,11 +9,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Screen.CommunityScreen.ingredientProblem
 import com.example.smartpantry.Screen.CommunityScreen.stepProblem
-import com.example.smartpantry.community.DraftIngredient
-import com.example.smartpantry.community.RecipeDraft
+import com.example.smartpantry.model.DraftIngredient
+import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.model.RecipeIngredient
-import com.example.smartpantry.data.community.CommunityRepository
+import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.deleteLocalImage
 import com.example.smartpantry.storage.local.saveImageToInternalStorage

@@ -1,4 +1,6 @@
-package com.example.smartpantry.community
+package com.example.smartpantry.Screen.CommunityScreen
+
+import com.example.smartpantry.model.*
 
 import android.annotation.SuppressLint
 import android.content.Intent
