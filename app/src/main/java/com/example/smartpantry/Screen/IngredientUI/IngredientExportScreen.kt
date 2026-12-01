@@ -1,13 +1,17 @@
 package com.example.smartpantry.Screen.IngredientUI
 
-import android.content.ClipData
-import android.content.Intent
-import android.graphics.Bitmap
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -16,29 +20,36 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import com.example.smartpantry.Screen.RecipeUI.buildIngredientPdf
 import com.example.smartpantry.Screen.RecipeUI.buildIngredientShareImage
+import com.example.smartpantry.core.ShareHelper
+import com.example.smartpantry.core.rememberExportRunner
+import com.example.smartpantry.core.rememberFileSaver
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,9 +61,6 @@ fun IngredientExportMenu(
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var pending by rememberSaveable { mutableStateOf<ByteArray?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
 
     val totalStock = batches.sumOf { it.quantity ?: 0.0 }
     val primaryUnit = batches.firstOrNull()?.quantityUnit.orEmpty().ifBlank { ingredient.unit.orEmpty().ifBlank { "pcs" } }
@@ -86,58 +94,13 @@ fun IngredientExportMenu(
         }.trim()
     }
 
-    val fileName = ingredient.ingredientName
-        .replace(Regex("[^\\p{L}\\p{N}_-]"), "_")
-        .take(80)
-        .ifBlank { "ingredient" }
-
-    fun work(block: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            try {
-                block()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (problem: Exception) {
-                error = problem.message ?: "Export failed. Retry."
-            } finally {
-                busy = false
-            }
-        }
-    }
-
-    fun writeResult(uri: Uri?) {
-        val bytes = pending
-        if (uri != null && bytes != null) {
-            work {
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-                        ?: throw IOException("Cannot write to this location.")
-                }
-                pending = null
-            }
-        }
-    }
-
-    val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { writeResult(it) }
-    val saveTxt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { writeResult(it) }
-
-    fun shareFile(file: File, mime: String) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        context.startActivity(
-            Intent.createChooser(
-                Intent(Intent.ACTION_SEND).apply {
-                    type = mime
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, ingredient.ingredientName)
-                    clipData = ClipData.newRawUri("Ingredient", uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                },
-                "Share ingredient"
-            )
-        )
-    }
+    val runner = rememberExportRunner()
+    val busy = runner.busy
+    val error = runner.error
+    fun work(block: suspend () -> Unit) = runner.run(block)
+    val savePdf = rememberFileSaver("application/pdf", runner)
+    val saveTxt = rememberFileSaver("text/plain", runner)
+    val fileName = ShareHelper.safeFileName(ingredient.ingredientName, "ingredient")
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -192,18 +155,10 @@ fun IngredientExportMenu(
                         enabled = !busy,
                         onClick = {
                             work {
-                                val bitmap = withContext(Dispatchers.Default) {
-                                    buildIngredientShareImage(ingredient, batches, shelfLife, totalStockText)
+                                val bytes = withContext(Dispatchers.Default) {
+                                    ShareHelper.pngBytes(buildIngredientShareImage(ingredient, batches, shelfLife, totalStockText))
                                 }
-                                val file = File(context.cacheDir, "ingredient_${UUID.randomUUID()}.png")
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                                    }
-                                } finally {
-                                    bitmap.recycle()
-                                }
-                                shareFile(file, "image/png")
+                                ShareHelper.shareBytes(context, bytes, "image/png", ingredient.ingredientName, "png")
                             }
                         },
                         modifier = Modifier
@@ -223,19 +178,7 @@ fun IngredientExportMenu(
                     ) {
                         OutlinedButton(
                             enabled = !busy,
-                            onClick = {
-                                work {
-                                    context.startActivity(
-                                        Intent.createChooser(
-                                            Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, plain)
-                                            },
-                                            "Share ingredient"
-                                        )
-                                    )
-                                }
-                            },
+                            onClick = { ShareHelper.shareText(context, ingredient.ingredientName, plain) },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp),
@@ -250,12 +193,8 @@ fun IngredientExportMenu(
                             enabled = !busy,
                             onClick = {
                                 work {
-                                    val bytes = withContext(Dispatchers.Default) {
-                                        buildIngredientPdf(ingredient, batches, shelfLife, totalStockText)
-                                    }
-                                    val file = File(context.cacheDir, "ingredient_${UUID.randomUUID()}.pdf")
-                                    withContext(Dispatchers.IO) { file.writeBytes(bytes) }
-                                    shareFile(file, "application/pdf")
+                                    val bytes = withContext(Dispatchers.Default) { buildIngredientPdf(ingredient, batches, shelfLife, totalStockText) }
+                                    ShareHelper.shareBytes(context, bytes, "application/pdf", ingredient.ingredientName, "pdf")
                                 }
                             },
                             modifier = Modifier
@@ -298,10 +237,8 @@ fun IngredientExportMenu(
                             enabled = !busy,
                             onClick = {
                                 work {
-                                    pending = withContext(Dispatchers.Default) {
-                                        buildIngredientPdf(ingredient, batches, shelfLife, totalStockText)
-                                    }
-                                    savePdf.launch("$fileName.pdf")
+                                    val bytes = withContext(Dispatchers.Default) { buildIngredientPdf(ingredient, batches, shelfLife, totalStockText) }
+                                    savePdf(bytes, "$fileName.pdf")
                                 }
                             },
                             modifier = Modifier
@@ -317,8 +254,7 @@ fun IngredientExportMenu(
                         FilledTonalButton(
                             enabled = !busy,
                             onClick = {
-                                pending = plain.toByteArray(Charsets.UTF_8)
-                                saveTxt.launch("$fileName.txt")
+                                saveTxt(plain.toByteArray(Charsets.UTF_8), "$fileName.txt")
                             },
                             modifier = Modifier
                                 .weight(1f)

@@ -1,6 +1,8 @@
 package com.example.smartpantry.Screen.FoodLog
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,27 +10,35 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
 import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.costText
 import com.example.smartpantry.model.totalText
 import java.time.YearMonth
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WasteLogScreen(
  vm: FoodLogViewModel,
  onBack: () -> Unit,
  onAnalysis: () -> Unit,
- onAdd: (() -> Unit)? = null,
- onEdit: ((FoodLog) -> Unit)? = null
+ onAdd: () -> Unit,
+ onEdit: (FoodLog) -> Unit
 ) {
- var adding by remember { mutableStateOf(false) }
- var editing by remember { mutableStateOf<FoodLog?>(null) }
  var deleting by remember { mutableStateOf<FoodLog?>(null) }
  val list = vm.shown
  val c = MaterialTheme.colorScheme
@@ -48,178 +58,206 @@ fun WasteLogScreen(
   },
   floatingActionButton = {
    FloatingActionButton(
-    onClick = { if (onAdd != null) onAdd() else adding = true },
+    onClick = onAdd,
     modifier = Modifier.padding(bottom = 84.dp)
    ) {
     Icon(Icons.Default.Add, "Add record")
    }
   }
  ) { pad ->
-  LazyColumn(
-   modifier = Modifier
-    .fillMaxSize()
-    .padding(pad),
-   contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, 124.dp),
-   verticalArrangement = Arrangement.spacedBy(14.dp)
+  PullToRefreshBox(
+   isRefreshing = vm.refreshing,
+   onRefresh = { vm.refresh() },
+   modifier = Modifier.fillMaxSize().padding(pad)
   ) {
-   // Month selector + Analysis button
-   item {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-     IconButton({ vm.changeMonth(-1) }) {
-      Icon(Icons.Default.ChevronLeft, "Previous month")
-     }
-     Text(
-      "${vm.month.month} ${vm.month.year}",
-      Modifier.weight(1f),
-      style = MaterialTheme.typography.titleMedium,
-      fontWeight = FontWeight.Bold
-     )
-     IconButton({ vm.changeMonth(1) }, enabled = vm.month < YearMonth.now()) {
-      Icon(Icons.Default.ChevronRight, "Next month")
-     }
-     TextButton(onClick = onAnalysis) {
-      Text("Analysis")
-     }
-    }
-   }
-
-   // Styled Summary Cards (Consumed vs Wasted)
-   item {
-    Row(
-     Modifier.fillMaxWidth(),
-     horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-     SummaryCard(
-      title = "Consumed",
-      mainValue = consumedRecords.totalText(),
-      subValue = "${consumedRecords.size} entries",
-      isWasted = false,
-      modifier = Modifier.weight(1f)
-     )
-     SummaryCard(
-      title = "Wasted",
-      mainValue = "${wastedRecords.totalText()} · $wastedCostText",
-      subValue = "${wastedRecords.size} entries",
-      isWasted = true,
-      modifier = Modifier.weight(1f)
-     )
-    }
-   }
-
-   // Section Title + Filter Chips
-   item {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-     Row(
-      Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically
-     ) {
-      Text(
-       "Recent entries",
-       Modifier.weight(1f),
-       style = MaterialTheme.typography.titleMedium,
-       fontWeight = FontWeight.Bold
-      )
-      Text(
-       "${list.size} entries",
-       style = MaterialTheme.typography.labelMedium,
-       color = c.onSurfaceVariant
-      )
-     }
-     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-      listOf("All", "Consumed", "Wasted").forEach { label ->
-       FilterChip(
-        selected = vm.typeFilter == label,
-        onClick = { vm.changeType(label) },
-        label = { Text(label) }
-       )
+   LazyColumn(
+    modifier = Modifier
+     .fillMaxSize(),
+    contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, 124.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
+   ) {
+    // Month & Weekly selector + Analysis button
+    item {
+     val monday = remember { LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
+     val fmt = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Surface(
+       shape = RoundedCornerShape(16.dp),
+       color = c.surfaceContainerLow,
+       border = BorderStroke(1.dp, c.outlineVariant),
+       modifier = Modifier.fillMaxWidth()
+      ) {
+       Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf("Week" to "This week", "Month" to "Monthly").forEach { (key, label) ->
+         val on = vm.period == key
+         Box(
+          Modifier
+           .weight(1f)
+           .clip(RoundedCornerShape(12.dp))
+           .background(if (on) Color(0xFFB8E7E7) else Color.Transparent)
+           .clickable { vm.changePeriod(key) }
+           .padding(vertical = 10.dp),
+          contentAlignment = Alignment.Center
+         ) {
+          Text(
+           label,
+           fontWeight = FontWeight.SemiBold,
+           color = if (on) Color(0xFF0B2B2D) else c.onSurface
+          )
+         }
+        }
+       }
+      }
+      if (vm.period == "Month") {
+       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        IconButton({ vm.changeMonth(-1) }) { Icon(Icons.Default.ChevronLeft, "Previous month") }
+        Text("${vm.month.month} ${vm.month.year}", Modifier.widthIn(min = 160.dp), textAlign = TextAlign.Center,
+         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        IconButton({ vm.changeMonth(1) }, enabled = vm.month < YearMonth.now()) { Icon(Icons.Default.ChevronRight, "Next month") }
+       }
+      } else {
+       Text("${monday.format(fmt)} – Today", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      }
+      OutlinedButton(onClick = onAnalysis, modifier = Modifier.fillMaxWidth()) {
+       Icon(Icons.Default.BarChart, null, Modifier.size(18.dp))
+       Spacer(Modifier.width(8.dp))
+       Text("View analysis")
       }
      }
     }
-   }
 
-   vm.error?.let { err ->
+    // Styled Summary Cards (Consumed vs Wasted)
     item {
-     Text(err, color = c.error, style = MaterialTheme.typography.bodySmall)
-    }
-   }
-
-   if (list.isEmpty()) {
-    item {
-     Text(
-      "No ${if (vm.typeFilter == "All") "usage or waste" else vm.typeFilter.lowercase()} records in this month.",
-      color = c.onSurfaceVariant,
-      style = MaterialTheme.typography.bodyMedium
-     )
-    }
-   }
-
-   // Styled Entry Cards
-   items(list) { r ->
-    Surface(
-     shape = RoundedCornerShape(14.dp),
-     border = BorderStroke(1.dp, c.outlineVariant),
-     color = c.surface
-    ) {
      Row(
-      modifier = Modifier
-       .fillMaxWidth()
-       .padding(13.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp)
+      Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(12.dp)
      ) {
-      Column(
-       modifier = Modifier.weight(1f),
-       verticalArrangement = Arrangement.spacedBy(4.dp)
+      SummaryCard(
+       title = "Consumed (${vm.period.lowercase()})",
+       mainValue = consumedRecords.totalText(),
+       subValue = "${consumedRecords.size} entries",
+       isWasted = false,
+       selected = vm.typeFilter == "Consumed",
+       onClick = { vm.changeType(if (vm.typeFilter == "Consumed") "All" else "Consumed") },
+       modifier = Modifier.weight(1f)
+      )
+      SummaryCard(
+       title = "Wasted (${vm.period.lowercase()})",
+       mainValue = "${wastedRecords.totalText()} · $wastedCostText",
+       subValue = "${wastedRecords.size} entries",
+       isWasted = true,
+       selected = vm.typeFilter == "Wasted",
+       onClick = { vm.changeType(if (vm.typeFilter == "Wasted") "All" else "Wasted") },
+       modifier = Modifier.weight(1f)
+      )
+     }
+    }
+
+    // Section Title + Filter Chips
+    item {
+     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+       Modifier.fillMaxWidth(),
+       verticalAlignment = Alignment.CenterVertically
       ) {
-       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-         r.foodName,
-         Modifier.weight(1f),
-         fontWeight = FontWeight.Bold
-        )
-        Text(
-         "${r.quantity} ${r.unit}",
-         fontWeight = FontWeight.SemiBold
-        )
-       }
        Text(
-        "${r.type} · ${r.category} · ${r.date}",
-        style = MaterialTheme.typography.bodySmall,
+        "Recent entries",
+        Modifier.weight(1f),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold
+       )
+       Text(
+        "${list.size} entries",
+        style = MaterialTheme.typography.labelMedium,
         color = c.onSurfaceVariant
        )
       }
-      IconButton(
-       onClick = { if (onEdit != null) onEdit(r) else editing = r },
-       modifier = Modifier.size(36.dp)
-      ) {
-       Icon(Icons.Default.Edit, "Edit", modifier = Modifier.size(18.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+       listOf("All", "Consumed", "Wasted").forEach { label ->
+        FilterChip(
+         selected = vm.typeFilter == label,
+         onClick = { vm.changeType(label) },
+         label = { Text(label) }
+        )
+       }
       }
-      IconButton(
-       onClick = { deleting = r },
-       modifier = Modifier.size(36.dp)
+     }
+    }
+
+    vm.error?.let { err ->
+     item {
+      Text(err, color = c.error, style = MaterialTheme.typography.bodySmall)
+     }
+    }
+
+    item {
+     Text(
+      "Tap a record to edit · Swipe left to delete",
+      style = MaterialTheme.typography.bodySmall,
+      color = c.onSurfaceVariant
+     )
+    }
+
+    if (list.isEmpty()) {
+     item {
+      Text(
+       "No ${if (vm.typeFilter == "All") "usage or waste" else vm.typeFilter.lowercase()} records in this ${vm.period.lowercase()}.",
+       color = c.onSurfaceVariant,
+       style = MaterialTheme.typography.bodyMedium
+      )
+     }
+    }
+
+    // Entry cards: tap = edit, swipe left = delete (asks first)
+    items(list, key = { it.id ?: it.hashCode() }) { r ->
+     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = {
+      if (it == SwipeToDismissBoxValue.EndToStart) deleting = r
+      false
+     })
+     SwipeToDismissBox(
+      state = swipe,
+      enableDismissFromStartToEnd = false,
+      backgroundContent = {
+       Box(
+        Modifier
+         .fillMaxSize()
+         .clip(RoundedCornerShape(14.dp))
+         .background(c.errorContainer)
+         .padding(end = 24.dp),
+        contentAlignment = Alignment.CenterEnd
+       ) { Icon(Icons.Default.Delete, "Delete", tint = c.error) }
+      }
+     ) {
+      Surface(
+       onClick = { onEdit(r) },
+       shape = RoundedCornerShape(14.dp),
+       border = BorderStroke(1.dp, c.outlineVariant),
+       color = c.surface
       ) {
-       Icon(Icons.Default.Delete, "Delete", modifier = Modifier.size(18.dp))
+       Row(
+        modifier = Modifier.fillMaxWidth().padding(13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+       ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+         Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(r.foodName, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+          Text("${r.quantity} ${r.unit}", fontWeight = FontWeight.SemiBold)
+         }
+         Text(
+          "${r.type} · ${r.category} · ${r.date}",
+          style = MaterialTheme.typography.bodySmall,
+          color = c.onSurfaceVariant
+         )
+        }
+        Icon(Icons.Default.ChevronRight, null, tint = c.onSurfaceVariant)
+       }
       }
      }
     }
    }
   }
- }
-
- if (adding) {
-  FoodLogDialog(
-   initial = null,
-   onDismiss = { adding = false },
-   onSave = { vm.save(it) { adding = false } }
-  )
- }
-
- editing?.let { r ->
-  FoodLogDialog(
-   initial = r,
-   onDismiss = { editing = null },
-   onSave = { vm.save(it) { editing = null } }
-  )
  }
 
  deleting?.let { r ->
@@ -230,35 +268,32 @@ fun WasteLogScreen(
  }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SummaryCard(
  title: String,
  mainValue: String,
  subValue: String,
  isWasted: Boolean,
- modifier: Modifier = Modifier
+ modifier: Modifier = Modifier,
+ selected: Boolean = false,
+ onClick: () -> Unit = {}
 ) {
  val c = MaterialTheme.colorScheme
  Surface(
+  onClick = onClick,
   modifier = modifier,
   shape = RoundedCornerShape(16.dp),
-  color = if (isWasted) c.surfaceContainerLow else c.primaryContainer
+  color = if (isWasted) c.surfaceContainerLow else c.primaryContainer,
+  border = if (selected) BorderStroke(2.dp, if (isWasted) c.error else c.primary) else null
  ) {
   Column(
    modifier = Modifier.padding(14.dp),
    verticalArrangement = Arrangement.spacedBy(6.dp)
   ) {
    Text(title, fontWeight = FontWeight.Bold)
-   Text(
-    mainValue,
-    style = MaterialTheme.typography.titleMedium,
-    fontWeight = FontWeight.Bold
-   )
-   Text(
-    subValue,
-    style = MaterialTheme.typography.bodySmall,
-    color = c.onSurfaceVariant
-   )
+   Text(mainValue, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+   Text(subValue, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
   }
  }
 }

@@ -21,7 +21,12 @@ data class FoodLog(
 )
 
 val UNITS = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")
-val CATEGORIES = listOf("Fruit", "Vegetable", "Meat", "Seafood", "Dairy", "Grain", "Snack", "Drink", "Other")
+val CATEGORIES = listOf(
+    "Vegetable", "Fruit", "Meat", "Poultry", "Seafood", "Dairy & Eggs",
+    "Grains & Noodles", "Legumes & Nuts", "Oils & Fats", "Spices & Herbs",
+    "Condiments & Sauces", "Baking & Sweeteners", "Canned & Jarred",
+    "Frozen Foods", "Beverages", "Other"
+)
 
 /** quantity in g / mL / pcs so kg and L can be added to g and mL */
 fun FoodLog.base() = if (unit == "kg" || unit == "L") quantity * 1000 else quantity
@@ -40,7 +45,7 @@ fun validate(type: String, name: String, cat: String, qty: String, unit: String,
     return when {
         type !in listOf("Consumed", "Wasted") -> "Select record type"
         name.isBlank() -> "Enter food name"
-        cat !in CATEGORIES -> "Select food category"
+        cat.isBlank() -> "Select food category"
         (qty.toDoubleOrNull() ?: 0.0) <= 0.0 -> "Quantity must be greater than 0.00"
         unit !in UNITS -> "Select a unit"
         d == null -> "Date must be yyyy-MM-dd"
