@@ -1,26 +1,23 @@
 package com.example.smartpantry.ui.navigation
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.tween
-import kotlinx.coroutines.delay
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import com.example.smartpantry.storage.NotificationRepository
-import com.example.smartpantry.storage.NotificationBadge
-import com.example.smartpantry.Screen.Notifications.NotificationScreen
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.example.smartpantry.Screen.CommunityScreen.CommunityScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,17 +26,16 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.example.smartpantry.model.rows
-import com.example.smartpantry.model.str
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -48,39 +44,47 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.smartpantry.R
+import com.example.smartpantry.Screen.Admin.AdminEmptyPage
 import com.example.smartpantry.Screen.Admin.AdminScreen
 import com.example.smartpantry.Screen.Auth.CreateAccountScreen
 import com.example.smartpantry.Screen.Auth.LoginScreen
 import com.example.smartpantry.Screen.Auth.ResetPasswordScreen
+import com.example.smartpantry.Screen.CommunityScreen.CommunityScreen
 import com.example.smartpantry.Screen.FoodLog.FoodLogAnalysisScreen
 import com.example.smartpantry.Screen.FoodLog.FoodLogRecordScreen
 import com.example.smartpantry.Screen.FoodLog.FoodLogViewModel
 import com.example.smartpantry.Screen.FoodLog.WasteLogScreen
+import com.example.smartpantry.Screen.Home.UserDashboardScreen
 import com.example.smartpantry.Screen.IngredientUI.CreateIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditInventoryScreen
 import com.example.smartpantry.Screen.IngredientUI.IngredientDetailScreen
 import com.example.smartpantry.Screen.IngredientUI.InventoryScreen
+import com.example.smartpantry.Screen.InventoryUI.AddInventoryFlowScreen
+import com.example.smartpantry.Screen.Notifications.NotificationScreen
 import com.example.smartpantry.Screen.Profile.AccountSecurityScreen
 import com.example.smartpantry.Screen.Profile.ProfileScreen
-import com.example.smartpantry.viewmodel.ProfileViewModel
-import com.example.smartpantry.Screen.InventoryUI.AddInventoryFlowScreen
 import com.example.smartpantry.Screen.RecipeUI.CreateRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.EditRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeDetailScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeScreen
 import com.example.smartpantry.Screen.Shopping.ShoppingListScreen
 import com.example.smartpantry.Screen.SplashScreen
+import com.example.smartpantry.model.rows
+import com.example.smartpantry.model.str
+import com.example.smartpantry.storage.NotificationBadge
+import com.example.smartpantry.storage.NotificationRepository
 import com.example.smartpantry.storage.remote.supabase
-import com.example.smartpantry.Screen.Home.UserDashboardScreen
 import com.example.smartpantry.viewmodel.AdminViewModel
 import com.example.smartpantry.viewmodel.AuthViewModel
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import com.example.smartpantry.viewmodel.IngredientViewModel
+import com.example.smartpantry.viewmodel.ProfileViewModel
 import com.example.smartpantry.viewmodel.recipe_vm
+import com.google.ai.edge.litert.support.label.Category
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
-import kotlinx.serialization.json.longOrNull
+import kotlinx.coroutines.delay
 
 data class BottomNavItem(
     val route: String,
@@ -118,6 +122,15 @@ fun AppNavHost(
         )
     )
 
+    val adminItems = listOf(
+        BottomNavItem("admin_dashboard", "Dashboard", "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z"),
+        BottomNavItem("admin_allUser", "Users", "M10 8 A3 3 0 1 1 4 8 A3 3 0 1 1 10 8 M2 20 C2 13 12 13 12 20 M20 9 A2.5 2.5 0 1 1 15 9 A2.5 2.5 0 1 1 20 9 M14 15 C19 14 22 16 22 20"),
+        BottomNavItem("admin_catalog", "Catalog", "M5 9 H19 L17.5 20 H6.5 Z M9 9 L12 4 L15 9"),
+        BottomNavItem("admin_profile", "Profile", "M16 8 A4 4 0 1 1 8 8 A4 4 0 1 1 16 8 M4 21 C4 13 20 13 20 21")
+    )
+    val adminRoutes = listOf("admin_dashboard", "admin_allUser", "admin_catalog", "admin_profile")
+    var showAdminLogout by rememberSaveable { mutableStateOf(false) }
+
     val goHome: () -> Unit = {
         val returned = navController.popBackStack("home", false, true)
         if (!returned) navController.navigate("home") {
@@ -131,6 +144,12 @@ fun AppNavHost(
     val adminVm: AdminViewModel = viewModel()
     val profileViewModel: ProfileViewModel = viewModel()
     val profile by profileViewModel.profile.collectAsState()
+
+    val adminLogout: () -> Unit = {
+        adminVm.reset()
+        profileViewModel.logout()
+        navController.navigate("login") { popUpTo(0) { inclusive = true } }
+    }
 
     val foodLogVm: FoodLogViewModel = viewModel()
 
@@ -259,7 +278,7 @@ fun AppNavHost(
             composable("home") {
                 if (profile?.role == "admin") {
                     LaunchedEffect(Unit) {
-                        navController.navigate("admin") { popUpTo("home") { inclusive = true } }
+                        navController.navigate("admin_dashboard") { popUpTo("home") { inclusive = true } }
                     }
                 } else {
                     UserDashboardScreen(
@@ -440,18 +459,38 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() }
                 )
             }
-            composable("admin") {
+            composable("admin_allUser") {
                 if (profile?.role == "admin") {
-                    AdminScreen(
-                        vm = adminVm,
-                        onLogout = {
-                            adminVm.reset()
-                            profileViewModel.logout()
-                            navController.navigate("login") { popUpTo(0) { inclusive = true } }
-                        }
-                    )
+                    AdminScreen(vm = adminVm, onLogout = adminLogout)
                 } else {
                     LaunchedEffect(Unit) { navController.navigate("home") { popUpTo(0) } }
+                }
+            }
+            composable("admin_dashboard") {
+                Box(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
+                    AdminEmptyPage("Dashboard", Icons.Default.Dashboard, "No stats yet",
+                        "Total users, recipes and food waste summary will appear here.")
+                }
+            }
+            composable("admin_catalog") {
+                Box(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
+                    AdminEmptyPage("Catalog", Icons.Default.Category, "No catalog items yet",
+                        "Public ingredients and preset recipes will appear here.")
+                }
+            }
+            composable("admin_profile") {
+                val p = profile
+                if (p == null) {
+                    LoadingBox()
+                } else {
+                    ProfileScreen(
+                        profile = p,
+                        onChangePassword = { navController.navigate("change_password") },
+                        onAccountSecurity = {},
+                        onMyFavourite = {},
+                        onShoppingList = {},
+                        onLogout = { showAdminLogout = true }
+                    )
                 }
             }
 
@@ -603,12 +642,32 @@ fun AppNavHost(
                 )
             }
         }
-        if(currentRoute in bottomNavRoutes && (currentRoute!="recipes" || communityRoot)) {
+        if (profile?.role == "admin" && currentRoute in adminRoutes) {
             Box(Modifier.align(Alignment.BottomCenter)) {
-                FloatingBottomBar(items,currentRoute,{route->
-                    if(route=="home")goHome() else if(route!=navController.currentBackStackEntry?.destination?.route)navController.navigate(route){launchSingleTop=true;popUpTo("home"){saveState=true};restoreState=true}
-                },{})
+                AdminBottomBar(adminItems, currentRoute) { route ->
+                    if (route != currentRoute) navController.navigate(route) {
+                        launchSingleTop = true
+                        popUpTo("admin_dashboard") { saveState = true }
+                        restoreState = true
+                    }
+                }
             }
+        } else if (currentRoute in bottomNavRoutes && (currentRoute != "recipes" || communityRoot)) {
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                FloatingBottomBar(items, currentRoute, { route ->
+                    if (route == "home") goHome() else if (route != navController.currentBackStackEntry?.destination?.route) navController.navigate(route) { launchSingleTop = true; popUpTo("home") { saveState = true }; restoreState = true }
+                }, {})
+            }
+        }
+
+        if (showAdminLogout) {
+            AlertDialog(
+                onDismissRequest = { showAdminLogout = false },
+                title = { Text("Log out?") },
+                text = { Text("You will need to sign in again.") },
+                confirmButton = { TextButton(onClick = { showAdminLogout = false; adminLogout() }) { Text("Log out") } },
+                dismissButton = { TextButton(onClick = { showAdminLogout = false }) { Text("Cancel") } }
+            )
         }
     }
 }
@@ -668,6 +727,37 @@ private fun FloatingBottomBar(
         ) {
             items.forEach { item ->
                 NavBarTab(item=item,selected=currentRoute?.substringBefore('?')==item.route,onClick={onTabSelected(item.route)},modifier=Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminBottomBar(
+    items: List<BottomNavItem>,
+    currentRoute: String?,
+    onTabSelected: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.background,
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            modifier = Modifier.selectableGroup().padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { item ->
+                NavBarTab(
+                    item = item,
+                    selected = currentRoute == item.route,
+                    onClick = { onTabSelected(item.route) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }

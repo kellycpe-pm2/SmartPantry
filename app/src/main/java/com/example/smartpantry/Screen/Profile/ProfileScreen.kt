@@ -60,7 +60,7 @@ fun ProfileScreen(
             val unread by NotificationBadge.count.collectAsState()
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("My profile",Modifier.weight(1f),style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
-                IconButton(onClick=onNotifications){BadgedBox(badge={if(unread>0)Badge{Text(if(unread>99)"99+" else unread.toString())}}){Icon(Icons.Filled.NotificationsNone,"Notifications")}}
+                if (!isAdmin) IconButton(onClick = onNotifications) { BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) { Icon(Icons.Filled.NotificationsNone, "Notifications") } }
             }
 
             LazyColumn(Modifier.weight(1f)) {

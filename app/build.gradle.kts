@@ -53,9 +53,15 @@ android {
     }
 }
 
+configurations.all {
+    resolutionStrategy {
+        force("com.google.ai.edge.litert:litert-api:1.4.0")
+    }
+}
 
 dependencies {
     implementation(libs.androidx.runtime)
+    implementation(libs.litert.support.api)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     implementation(platform(libs.androidx.compose.bom))

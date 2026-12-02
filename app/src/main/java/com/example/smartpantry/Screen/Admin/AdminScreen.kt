@@ -86,7 +86,8 @@ fun AdminScreen(vm: AdminViewModel,
         vm.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (vm.searched && vm.users.isEmpty() && !vm.isLoading) Text("No users found.")
+        if (vm.searched && vm.users.isEmpty() && !vm.isLoading)
+            AdminEmptyState(Icons.Default.Search, "No users found", "Try another name or change the filter.")
 
         LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(bottom = 16.dp)) {
