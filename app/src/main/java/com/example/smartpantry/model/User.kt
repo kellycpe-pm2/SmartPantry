@@ -14,5 +14,6 @@ data class User(
     @SerialName("created_at") val memberSince: String,
     @SerialName("household_size") val householdSize: Int = 1,
     @SerialName("is_active") val isActive: Boolean = true,
-    @SerialName("date_of_birth") val dateOfBirth: String? = null
+    @SerialName("date_of_birth") val dateOfBirth: String? = null,
+    @SerialName("profile_image_url") val avatarUrl: String? = null,
 )

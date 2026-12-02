@@ -294,7 +294,8 @@ fun AppNavHost(
                         onAddPantry = {navController.navigate("add_ingredient")},
                         onCreateRecipe = {navController.navigate("community_create")},
                         onProfile = {navController.navigate("profile")},
-                        userName = profile?.displayName.orEmpty()
+                        userName = profile?.displayName.orEmpty(),
+                        avatarUrl = profile?.avatarUrl
                     )
                 }
             }
@@ -542,6 +543,7 @@ fun AppNavHost(
                         onChangeEmail = { newEmail -> profileViewModel.changeEmail(newEmail) },
                         onChangePassword = { navController.navigate("change_password") },
                         onDeleteAccount = { /* TODO */ },
+                        onAvatarPicked = { uri -> profileViewModel.uploadAvatar(appContext.contentResolver, uri) },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -655,7 +657,8 @@ fun AppNavHost(
         } else if (currentRoute in bottomNavRoutes && (currentRoute != "recipes" || communityRoot)) {
             Box(Modifier.align(Alignment.BottomCenter)) {
                 FloatingBottomBar(items, currentRoute, { route ->
-                    if (route == "home") goHome() else if (route != navController.currentBackStackEntry?.destination?.route) navController.navigate(route) { launchSingleTop = true; popUpTo("home") { saveState = true }; restoreState = true }
+                    if (route == "home") goHome()
+                    else if (route != navController.currentBackStackEntry?.destination?.route) navController.navigate(route) { launchSingleTop = true; popUpTo("home") { saveState = true }; restoreState = true }
                 }, {})
             }
         }

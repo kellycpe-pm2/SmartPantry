@@ -19,7 +19,8 @@ private data class ProfileUpdate(
     @SerialName("display_name") val displayName: String,
     @SerialName("phone_no") val phoneNo: String,
     @SerialName("household_size") val householdSize: Int,
-    @SerialName("date_of_birth") val dateOfBirth: String?
+    @SerialName("date_of_birth") val dateOfBirth: String?,
+    @SerialName("profile_image_url") val avatarUrl: String? = null
 )
 
 object ProfileRepository {
@@ -108,7 +109,8 @@ object ProfileRepository {
                 displayName = profile.displayName,
                 phoneNo = profile.phoneNo,
                 householdSize = profile.householdSize,
-                dateOfBirth = profile.dateOfBirth
+                dateOfBirth = profile.dateOfBirth,
+                avatarUrl = profile.avatarUrl
             )
         ) {
             filter { eq("user_id", userId) }

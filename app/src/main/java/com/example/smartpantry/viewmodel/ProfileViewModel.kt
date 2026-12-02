@@ -7,9 +7,12 @@ import com.example.smartpantry.Screen.Profile.ProfileRepository
 import com.example.smartpantry.model.User
 import com.example.smartpantry.storage.remote.supabase
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.storage.storage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ProfileViewModel : ViewModel() {
     private val _profile = MutableStateFlow<User?>(null)
@@ -49,6 +52,26 @@ class ProfileViewModel : ViewModel() {
         viewModelScope.launch {
             runCatching { ProfileRepository.changeEmail(newEmail) }
                 .onFailure { _error.value = it.message ?: "Failed to change email" }
+        }
+    }
+
+    fun uploadAvatar(resolver: android.content.ContentResolver, uri: android.net.Uri) {
+        val current = _profile.value ?: return
+        viewModelScope.launch {
+            runCatching {
+                val uid = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
+                val bytes = withContext(Dispatchers.IO) {
+                    resolver.openInputStream(uri)?.use { it.readBytes() }
+                } ?: error("Cannot read image")
+                val bucket = supabase.storage.from("avatars")
+                val path = "$uid/avatar.jpg"
+                bucket.upload(path, bytes) { upsert = true }
+                val url = bucket.publicUrl(path) + "?v=${System.currentTimeMillis()}"
+                save(current.copy(avatarUrl = url))
+            }.onFailure {
+                Log.e("ProfileViewModel", "avatar upload failed", it)
+                _error.value = "Could not upload photo."
+            }
         }
     }
 

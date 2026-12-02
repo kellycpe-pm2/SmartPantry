@@ -93,11 +93,20 @@ private fun Header(profile: User) {
             Modifier.size(96.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                profile.displayName.firstOrNull()?.uppercase() ?: "?",
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer // PrimaryDark on Primary
-            )
+            if (!profile.avatarUrl.isNullOrBlank()) {
+                coil.compose.AsyncImage(
+                    model = profile.avatarUrl,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    profile.displayName.firstOrNull()?.uppercase() ?: "?",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         Text(profile.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)

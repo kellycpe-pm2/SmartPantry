@@ -72,6 +72,7 @@ fun UserDashboardScreen(
     onAddPantry: () -> Unit = {},
     onCreateRecipe: () -> Unit = {},
     userName: String = "",
+    avatarUrl: String? = null,
     onProfile: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) { foodLogVm.syncExpired() }
@@ -171,12 +172,21 @@ fun UserDashboardScreen(
                             color = c.primaryContainer
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    userName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.take(2)
-                                        .joinToString("") { it.take(1) }.uppercase().ifBlank { "You" },
-                                    fontWeight = FontWeight.Bold,
-                                    color = c.primary
-                                )
+                                if (!avatarUrl.isNullOrBlank()) {
+                                    coil.compose.AsyncImage(
+                                        model = avatarUrl,
+                                        contentDescription = "Profile",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        userName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.take(2)
+                                            .joinToString("") { it.take(1) }.uppercase().ifBlank { "You" },
+                                        fontWeight = FontWeight.Bold,
+                                        color = c.primary
+                                    )
+                                }
                             }
                         }
                     }

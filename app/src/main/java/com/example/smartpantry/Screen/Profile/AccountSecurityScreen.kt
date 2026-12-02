@@ -20,6 +20,10 @@ import com.example.smartpantry.model.User
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.net.Uri
+import com.example.smartpantry.hardware.rememberCameraCapture
+import com.example.smartpantry.hardware.rememberGalleryPicker
+import com.example.smartpantry.ui.theme.ImageInput
 
 
 private enum class Field { NAME, HOUSEHOLD, DOB, PHONE, EMAIL }
@@ -34,11 +38,16 @@ fun AccountSecurityScreen(
     onChangeEmail: (String) -> Unit,   // separate on purpose: email lives in Supabase Auth, not the profile table
     onChangePassword: () -> Unit,
     onDeleteAccount: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onAvatarPicked: (Uri) -> Unit,
 ) {
     var current by remember(profile) { mutableStateOf(profile) }
     var editing by remember { mutableStateOf<Field?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    var showSource by remember { mutableStateOf(false) }
+    val pickGallery = rememberGalleryPicker { uri -> onAvatarPicked(uri) }
+    val pickCamera = rememberCameraCapture { uri -> onAvatarPicked(uri) }
 
     fun save(updated: User) {
         current = updated
@@ -68,15 +77,28 @@ fun AccountSecurityScreen(
             }
 
             LazyColumn(Modifier.weight(1f)) {
+                item {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        ImageInput(imagePath = current.avatarUrl, onClick = { showSource = true })
+                        TextButton(onClick = { showSource = true }) { Text("Change photo") }
+                    }
+                }
                 item { SectionTitle("Profile") }
                 items(profileRows, key = { it.label }) { row ->
-                    SettingRow(row.label, row.value, clickable = row.field != null) { editing = row.field }
+                    SettingRow(row.label, row.value, clickable = row.field != null) {
+                        editing = row.field
+                    }
                     HorizontalDivider()
                 }
 
                 item { SectionTitle("Security", topPadding = 56.dp) }
                 items(securityRows, key = { it.label }) { row ->
-                    SettingRow(row.label, row.value, clickable = row.field != null) { editing = row.field }
+                    SettingRow(row.label, row.value, clickable = row.field != null) {
+                        editing = row.field
+                    }
                     HorizontalDivider()
                 }
                 item {
@@ -99,6 +121,7 @@ fun AccountSecurityScreen(
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(displayName = it.trim())) }
         )
+
         Field.PHONE -> TextFieldDialog(
             title = "Phone",
             initial = current.phoneNo,
@@ -107,6 +130,7 @@ fun AccountSecurityScreen(
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(phoneNo = it)) }
         )
+
         Field.EMAIL -> TextFieldDialog(
             title = "Email",
             initial = current.email,
@@ -120,6 +144,7 @@ fun AccountSecurityScreen(
                 editing = null
             }
         )
+
         Field.DOB -> TextFieldDialog(
             title = "Date of birth",
             initial = current.dateOfBirth ?: "",
@@ -128,6 +153,7 @@ fun AccountSecurityScreen(
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(dateOfBirth = it.ifBlank { null })) }
         )
+
         Field.HOUSEHOLD -> TextFieldDialog(
             title = "Household size",
             initial = current.householdSize.toString(),
@@ -136,6 +162,7 @@ fun AccountSecurityScreen(
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(householdSize = it.toInt())) }
         )
+
         null -> Unit
     }
 
@@ -149,12 +176,33 @@ fun AccountSecurityScreen(
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showSource) {
+        AlertDialog(
+            onDismissRequest = { showSource = false },
+            title = { Text("Change photo") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        showSource = false; pickCamera()
+                    }) { Text("Take photo") }
+                    TextButton(onClick = {
+                        showSource = false; pickGallery()
+                    }) { Text("Choose from gallery") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showSource = false }) { Text("Cancel") } }
         )
     }
 }
-
-// ---------- Rows ----------
 @Composable
 private fun SectionTitle(text: String, topPadding: Dp = 24.dp) {
     Text(
