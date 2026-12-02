@@ -1,7 +1,6 @@
 package com.example.smartpantry.Ai
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -182,7 +180,7 @@ fun IngredientAiAssistantDialog(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    "Estimating shelf life, unit quantity, and storage tips",
+                                    "Estimating shelf life, unit quantity, and storage notes",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant
                                 )
@@ -263,32 +261,9 @@ fun IngredientAiAssistantDialog(
                                 MetricChipCard(
                                     icon = Icons.Default.Schedule,
                                     label = "Shelf life",
-                                    value = "suggestion.minExpiryDays–{suggestion.maxExpiryDays}d",
+                                    value = "${suggestion.minExpiryDays}–${suggestion.maxExpiryDays}d",
                                     modifier = Modifier.weight(1f)
                                 )
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = scheme.surface,
-                                border = BorderStroke(1.dp, scheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        "Description",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        suggestion.description,
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
                             }
 
                             Surface(
@@ -311,14 +286,14 @@ fun IngredientAiAssistantDialog(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Text(
-                                            "Storage Advice",
+                                            "Description & Storage Advice",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = scheme.onSecondaryContainer
                                         )
                                     }
                                     Text(
-                                        suggestion.storageAdvice,
+                                        suggestion.description,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onSecondaryContainer
                                     )
@@ -544,4 +519,3 @@ private fun MetricChipCard(
         }
     }
 }
-

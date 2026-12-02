@@ -687,14 +687,14 @@ fun CreateIngredientScreen(
                     }
 
                     CreateBalancedField(
-                        label = "Storage Advice",
+                        label = "Storage notes & Description",
                         value = description,
                         onValueChange = {
                             description = CommunityAlignedIngredientValidator.sanitizeDescription(it)
                             descriptionError = null
                             vm.onDescriptionChange(description)
                         },
-                        placeholder = "Optional storage notes (max 5000 chars)",
+                        placeholder = "Optional storage note & description (max 5000 chars)",
                         singleLine = false,
                         minLines = 2,
                         errorText = descriptionError

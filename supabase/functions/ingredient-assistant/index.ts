@@ -28,7 +28,7 @@ const ALLOWED_UNITS = [
   "g",
   "kg",
   "mL",
-  "L"
+  "L",
 ] as const;
 
 const corsHeaders = {
@@ -170,7 +170,7 @@ async function suggestIngredient(
 You are SmartPantry, an intelligent food ingredient assistant.
 
 Your task is to identify food ingredients and provide useful
-storage, unit quantity, and expiry information.
+storage advice, unit quantity, and expiry information.
 
 Return ONLY a valid JSON object with these exact fields:
 
@@ -181,8 +181,7 @@ Return ONLY a valid JSON object with these exact fields:
   "unitQuantity": 1,
   "minExpiryDays": 0,
   "maxExpiryDays": 0,
-  "description": "string",
-  "storageAdvice": "string"
+  "description": "string"
 }
 
 Rules:
@@ -194,9 +193,10 @@ Rules:
 - "unitQuantity" must be a positive number representing the typical default quantity/weight/volume for 1 unit of "unit" (for example, 100 or 130 for "g", 1 for "kg", 250 for "mL").
 - Expiry days must be reasonable whole numbers.
 - minExpiryDays must not exceed maxExpiryDays.
-- Explain storage advice clearly.
+- "description" must contain clear, practical storage advice for the ingredient.
 - Do not include Markdown.
 - Do not include text outside the JSON object.
+- "description" must be 1–2 concise sentences covering practical storage advice (where to store such as pantry, fridge, or freezer, how to keep it sealed/fresh, and what to avoid).
 `;
 
   const content = await callGroq(
@@ -231,7 +231,6 @@ Rules:
     "minExpiryDays",
     "maxExpiryDays",
     "description",
-    "storageAdvice",
   ];
 
   for (const field of requiredFields) {
@@ -247,10 +246,13 @@ Rules:
   const cleanUnitQuantity = sanitizeUnitQuantity(suggestion.unitQuantity, cleanUnit);
 
   return {
-    ...suggestion,
+    normalizedName: String(suggestion.normalizedName ?? "").trim(),
     category: cleanCategory,
     unit: cleanUnit,
     unitQuantity: cleanUnitQuantity,
+    minExpiryDays: Number(suggestion.minExpiryDays) || 0,
+    maxExpiryDays: Number(suggestion.maxExpiryDays) || 0,
+    description: String(suggestion.description ?? suggestion.storageAdvice ?? "").trim(),
   };
 }
 

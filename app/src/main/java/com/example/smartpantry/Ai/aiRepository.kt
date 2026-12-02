@@ -20,10 +20,8 @@ data class IngredientAiSuggestion(
     val unitQuantity: Double,
     val minExpiryDays: Int,
     val maxExpiryDays: Int,
-    val description: String,
-    val storageAdvice: String
+    val description: String
 )
-
 data class IngredientAiChatMessage(
     val role: String,
     val text: String
@@ -63,6 +61,9 @@ object IngredientAiRepository {
         val parsedUnitQty = suggestion.optDouble("unitQuantity", 1.0)
             .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
 
+        val descriptionText = suggestion.optString("description")
+            .ifBlank { suggestion.optString("storageAdvice") }
+
         IngredientAiSuggestion(
             normalizedName = suggestion.optString("normalizedName"),
             category = suggestion.optString("category"),
@@ -70,10 +71,8 @@ object IngredientAiRepository {
             unitQuantity = parsedUnitQty,
             minExpiryDays = suggestion.optInt("minExpiryDays"),
             maxExpiryDays = suggestion.optInt("maxExpiryDays"),
-            description = suggestion.optString("description"),
-            storageAdvice = suggestion.optString("storageAdvice")
-        )
-    }
+            description = descriptionText
+        )    }
 
     suspend fun chat(
         accessToken: String,
