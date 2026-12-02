@@ -13,10 +13,10 @@ import kotlinx.serialization.json.put
 @Serializable
 data class AdminUserRow(
     @SerialName("user_id") val userId: String,
-    @SerialName("display_name") val displayName: String,
+    @SerialName("display_name") val displayName: String = "",
     val email: String = "",
-    @SerialName("user_code") val userCode: String,
-    @SerialName("is_active") val isActive: Boolean,
+    @SerialName("user_code") val userCode: String = "",
+    @SerialName("is_active") val isActive: Boolean = true,
     @SerialName("total_count") val totalCount: Long = 0
 )
 

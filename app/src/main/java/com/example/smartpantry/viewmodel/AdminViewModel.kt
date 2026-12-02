@@ -63,7 +63,7 @@ class AdminViewModel : ViewModel() {
                 .onFailure {
                     Log.e("AdminViewModel", "search failed", it)
                     if (!reset) page--
-                    error = "Could not load users. Please try again."
+                    error = it.message ?: "Could not load users. Please try again."
                 }
             isLoading = false
         }
