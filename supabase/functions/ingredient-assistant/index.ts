@@ -196,6 +196,7 @@ Rules:
 - "description" must contain clear, practical storage advice for the ingredient.
 - Do not include Markdown.
 - Do not include text outside the JSON object.
+- "description" must be 1–2 concise sentences covering practical storage advice (where to store such as pantry, fridge, or freezer, how to keep it sealed/fresh, and what to avoid).
 `;
 
   const content = await callGroq(

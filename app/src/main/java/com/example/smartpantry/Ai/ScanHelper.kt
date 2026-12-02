@@ -372,6 +372,7 @@ object GeminiScanHelper {
                 3. "unit" must be one of: $allowedUnitsText.
                 4. "category" must be one of: $categoriesText.
                 5. "minExpiredDays" and "maxExpiredDays" (if estimated) must be non-negative integers with maxExpiredDays >= minExpiredDays, or null.
+                6. "description" must be 1–2 concise sentences covering practical storage advice (where to store such as pantry, fridge, or freezer, how to keep it sealed/fresh, and what to avoid).
                 Return ONLY a valid JSON object with these exact keys:
                 {
                   "isIngredient": true,
@@ -415,7 +416,8 @@ object GeminiScanHelper {
             val rawUnit = json.optString("unit").trim().ifBlank { fallbackUnit }
             val finalUnit = sanitizeAllowedUnit(rawUnit)
             val finalCategory = sanitizeIngredientCategory(json.optString("category"))
-            val finalDescription = cleanInput(json.optString("description"), 500, 2).trim()
+            val rawDescription = if (json.isNull("description")) "" else json.optString("description")
+            val finalDescription = cleanInput(rawDescription, 500, 0).trim()
 
             val rawMinDays = if (!json.isNull("minExpiredDays")) {
                 json.optInt("minExpiredDays", -1).takeIf { it >= 0 }
