@@ -7,6 +7,10 @@ import com.example.smartpantry.core.validShoppingQuantity
 import com.example.smartpantry.core.shoppingQuantityHint
 import com.example.smartpantry.core.measuredUnits
 import com.example.smartpantry.core.userMessage
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.core.feedbackFailure
+import com.example.smartpantry.core.isDeviceOffline
+import com.example.smartpantry.ui.theme.FeedbackBanner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -124,7 +128,9 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
     var catalog by remember { mutableStateOf(emptyList<ListItem>()) }
     var batches by remember { mutableStateOf(emptyList<PantryBatch>()) }
     var offline by remember { mutableStateOf(false) }
-    var syncStatus by remember { mutableStateOf<String?>(null) }
+    var issue by remember { mutableStateOf<FeedbackFailure?>(null) }
+    var issueTitle by remember { mutableStateOf<String?>(null) }
+    var updated by remember { mutableStateOf(false) }
     var pendingCount by remember { mutableStateOf(0) }
     var pantryReadFailed by remember { mutableStateOf(false) }
     var pantryKnown by remember { mutableStateOf(false) }
@@ -134,10 +140,17 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
 
-    fun mutate(block: suspend () -> Unit) {
+    fun mutate(
+        actionFailure: String? = "Couldn’t update your shopping list",
+        showSuccess: Boolean = false,
+        block: suspend () -> Unit
+    ) {
         if (busy) return
         busy = true
         message = null
+        issue = null
+        issueTitle = null
+        updated = false
         scope.launch {
             try {
                 block()
@@ -145,11 +158,16 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
                 throw e
             } catch (e: Exception) {
                 android.util.Log.e("ShoppingList", "Supabase operation failed", e)
-                message = userMessage(e)
+                val failure = feedbackFailure(e, isDeviceOffline(context))
+                issue = if (failure == FeedbackFailure.OTHER) repository.feedbackIssue ?: failure else failure
+                issueTitle = actionFailure
+                message = if (issue == FeedbackFailure.OTHER) userMessage(e)
+                    else issue?.title("Couldn’t save item", "Shopping is unavailable")
             } finally {
                 offline = repository.offline
                 pendingCount = repository.pendingCount
-                syncStatus = repository.syncStatus
+                issue = issue ?: repository.feedbackIssue
+                updated = showSuccess && issue == null && !offline && pendingCount == 0
                 busy = false
             }
         }
@@ -208,16 +226,26 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
         }
     }
 
-    LaunchedEffect(repository) { mutate { if(repository.hasCache)load(true);load() } }
+    LaunchedEffect(repository) { mutate(actionFailure = null) { if(repository.hasCache)load(true);load() } }
+    LaunchedEffect(updated) {
+        if (updated) { delay(3000); updated = false }
+    }
+    fun refreshShopping() {
+        if (busy) return
+        refreshing = true
+        mutate(actionFailure = null, showSuccess = true) {
+            try { load(forceSync = true) } finally { refreshing = false }
+        }
+    }
     val lifecycleOwner=LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner,repository) {
-        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_RESUME && ready && !busy) mutate { load() } }
+        val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_RESUME && ready && !busy) mutate(actionFailure = null) { load() } }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     // Reconcile when the connection returns while this screen stays open.
     LaunchedEffect(offline,pendingCount) {
-        if(offline || pendingCount>0) while(true) { delay(20000); if(!busy)mutate { load() } }
+        if(offline || pendingCount>0) while(true) { delay(20000); if(!busy)mutate(actionFailure = null) { load() } }
     }
 
     var page by rememberSaveable { mutableStateOf(ShoppingPage.LIST) }
@@ -286,7 +314,7 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
             // Shared header, spacing and theme with Community.
             com.example.smartpantry.ui.theme.DirectionalPage(targetState=page.name){visiblePage->
                 val visibleShoppingPage=ShoppingPage.valueOf(visiblePage)
-                PullToRefreshBox(isRefreshing=refreshing,onRefresh={if(!busy){refreshing=true;mutate{try{load(forceSync=true)}finally{refreshing=false}}}},modifier=Modifier.fillMaxSize()) {
+                PullToRefreshBox(isRefreshing=refreshing,onRefresh=::refreshShopping,modifier=Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().imePadding()) {
                         Column(
                             modifier = Modifier
@@ -297,19 +325,39 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            message?.let {
-                                Text(it, color = MaterialTheme.colorScheme.error)
-                                TextButton(onClick = { mutate { load() } }) { Text("Reload") }
-                            }
-                            if(offline || pendingCount>0) Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant) {
-                                Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                    Icon(if(offline)Icons.Default.CloudOff else Icons.Default.Sync,null,Modifier.size(20.dp))
-                                    Text(if(pendingCount>0) "$pendingCount change(s) saved on this device. Waiting to sync." else if(repository.hasCache) "Offline · Showing your saved list and ingredient catalogue." else "No connection. Connect once to load your list on this device.",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                                    TextButton(onClick={mutate{load(forceSync=true)}},enabled=!busy){Text("Sync")}
+                            if (editingItem == null) {
+                                val failure = issue ?: if (offline) {
+                                    if (isDeviceOffline(context)) FeedbackFailure.OFFLINE else FeedbackFailure.CONNECTION
+                                } else null
+                                val hasPending = pendingCount > 0
+                                val changes = if (pendingCount == 1) "1 change" else "$pendingCount changes"
+                                val canRetry = (hasPending || issueTitle == null) && (failure?.canRetry ?: hasPending)
+                                val fallback = when {
+                                    issueTitle != null -> issueTitle.orEmpty()
+                                    hasPending -> "Couldn’t sync your changes"
+                                    repository.hasCache -> "Couldn’t refresh your shopping list"
+                                    else -> "Couldn’t load your shopping list"
                                 }
-                            }
-                            syncStatus?.let { status ->
-                                Text(status,style=MaterialTheme.typography.bodySmall,color=if(pendingCount>0 && !offline) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                val unavailable = if (hasPending) "Shopping sync is unavailable" else "Shopping list is unavailable"
+                                if (failure != null || hasPending) {
+                                    FeedbackBanner(
+                                        title = failure?.title(fallback, unavailable) ?: "Changes waiting to sync",
+                                        detail = when {
+                                            hasPending && failure == FeedbackFailure.OFFLINE -> "Reconnect to sync $changes."
+                                            hasPending -> if (pendingCount == 1) "1 change saved on this device." else "$changes saved on this device."
+                                            issueTitle == null && repository.hasCache -> "Showing your saved shopping list."
+                                            failure == FeedbackFailure.OFFLINE -> "Connect to load your shopping list."
+                                            else -> null
+                                        },
+                                        failure = failure,
+                                        actionFailed = issueTitle != null,
+                                        actionLabel = if (canRetry) if (hasPending) "Sync" else "Retry" else null,
+                                        enabled = !busy,
+                                        onAction = ::refreshShopping
+                                    )
+                                } else if (updated) {
+                                    FeedbackBanner("Shopping list updated", success = true)
+                                }
                             }
                             when (visibleShoppingPage) {
                                 ShoppingPage.LIST -> {
@@ -415,7 +463,7 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
                                         item = item,
                                         onCancel = ::goBack,
                                         busy=busy,
-                                        onConfirm = { batch -> mutate {
+                                        onConfirm = { batch -> mutate(actionFailure = "Couldn’t add to pantry") {
                                             val storedItemId=repository.transfer(item.id,batch.name,batch.quantity,batch.unit,
                                                 batch.purchasedOn!!.toString(),batch.expiry.toString(),cleanDisplay(batch.note),batch.photoUri,batch.location)
                                             storedIds=storedIds+storedItemId

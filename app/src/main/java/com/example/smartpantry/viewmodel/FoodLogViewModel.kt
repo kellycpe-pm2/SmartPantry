@@ -11,6 +11,7 @@ import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.base
 import com.example.smartpantry.model.costText
 import com.example.smartpantry.model.totalText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -31,19 +32,26 @@ class FoodLogViewModel : ViewModel() {
 
     // this week's records (Mon to today) for the home dashboard
     var week by mutableStateOf<List<FoodLog>>(emptyList()); private set
-    fun loadWeek() = run {
-        val monday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-        week = FoodLogRepository.between(monday, LocalDate.now().plusDays(1))
+    internal var weekFailure by mutableStateOf<Throwable?>(null); private set
+    internal var weekSnapshotDate by mutableStateOf<LocalDate?>(null); private set
+    fun loadWeek() = run(onFailure = { weekFailure = it }) {
+        weekFailure = null
+        val today = LocalDate.now()
+        val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        week = FoodLogRepository.between(monday, today.plusDays(1))
+        weekSnapshotDate = today
     }
 
     val shown get() = records.filter { typeFilter == "All" || it.type == typeFilter }
 
     init { loadMonth() }
 
-    private fun run(block: suspend () -> Unit) {
+    private fun run(onFailure: (Exception) -> Unit = {}, block: suspend () -> Unit) {
         viewModelScope.launch {
             error = null
-            try { block() } catch (e: Exception) { error = e.message ?: "Something went wrong" }
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "Something went wrong"; onFailure(e) }
         }
     }
 
@@ -81,7 +89,12 @@ class FoodLogViewModel : ViewModel() {
         loadMonth(); done()
     }
     fun delete(r: FoodLog) = run { r.id?.let { FoodLogRepository.delete(it) }; loadMonth() }
-    fun syncExpired() = run { FoodLogRepository.syncExpired(); loadMonth(); loadWeek() }
+    fun syncExpired() = run(onFailure = { weekFailure = it }) {
+        weekFailure = null
+        FoodLogRepository.syncExpired()
+        loadMonth()
+        loadWeek()
+    }
 
     fun loadAnalysis(d: Int = days) = run {
         days = d

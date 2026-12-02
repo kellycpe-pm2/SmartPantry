@@ -1,5 +1,8 @@
 package com.example.smartpantry.Screen.CommunityScreen
 
+import com.example.smartpantry.ui.theme.FeedbackBanner
+import com.example.smartpantry.core.FeedbackFailure
+
 import com.example.smartpantry.model.*
 
 import com.example.smartpantry.Screen.CommunityScreen.CommunityHub
@@ -135,6 +138,7 @@ fun CommunityScreen(
     val recipeLoading by recipeVm.isLoading.collectAsState()
     val busy by vm.busy.collectAsState()
     val error by vm.error.collectAsState()
+    val publishIssue by vm.publishIssue.collectAsState()
     val recipeError by recipeVm.uiState.collectAsState()
     val privateNeeds by vm.privateNeeds.collectAsState()
     val notice by vm.notice.collectAsState()
@@ -338,6 +342,7 @@ fun CommunityScreen(
 
     val publish: (Long, String) -> Unit = { id, title ->
         vm.clearError()
+        vm.clearPublishIssue()
         dialogId = id
         dialogTitle = title
         dialog = "publish"
@@ -944,11 +949,21 @@ fun CommunityScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(dialogTitle, fontWeight = FontWeight.Bold)
                     Text("Your saved recipe will be visible to other members.")
+                    publishIssue?.let { failure ->
+                        FeedbackBanner(
+                            title = if (failure == FeedbackFailure.CONNECTION) "Couldn’t confirm publication"
+                                else "Couldn’t publish recipe",
+                            detail = failure.title("Your saved recipe is still available.", "Publishing is unavailable",
+                                "You don’t have permission to publish this recipe."),
+                            failure = failure,
+                            actionFailed = true
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = !isBusy,
+                    enabled = !isBusy && publishIssue !in setOf(FeedbackFailure.UNAVAILABLE, FeedbackFailure.SIGN_IN, FeedbackFailure.PERMISSION),
                     onClick = {
                         vm.publish(dialogId) { id ->
                             dialog = ""

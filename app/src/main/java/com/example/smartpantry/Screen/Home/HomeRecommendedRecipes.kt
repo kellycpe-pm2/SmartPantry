@@ -11,30 +11,34 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.smartpantry.Screen.CommunityScreen.PantryImageCard
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.ui.theme.FeedbackBanner
 import kotlinx.serialization.json.JsonObject
 
 internal fun LazyListScope.homeRecommendedRecipes(
     ranked: List<JsonObject>,
     hasRecommendations: Boolean,
-    recError: String?,
+    recError: FeedbackFailure?,
+    loading: Boolean,
+    onRetry: () -> Unit,
     onRecipes: () -> Unit,
     openRecipe: (JsonObject) -> Unit
 ) {
     item { HomeSectionTitle("Recommended recipes", onRecipes) }
-    if (recError != null && hasRecommendations) item {
-        Text(
-            recError + " Showing saved recommendations; stock may have changed.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+    if (recError != null) item {
+        FeedbackBanner(
+            title = recError.title(
+                if (hasRecommendations) "Couldn’t refresh recipes" else "Couldn’t load recipes",
+                "Recommendations are unavailable"
+            ),
+            detail = if (hasRecommendations) "Showing saved recipes." else null,
+            failure = recError,
+            actionLabel = if (recError.canRetry) "Retry" else null,
+            enabled = !loading,
+            onAction = onRetry
         )
     }
-    if (!hasRecommendations) item {
-        Text(
-            recError ?: "No recipes match your usable pantry stock yet.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    } else item {
+    if (hasRecommendations) item {
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -43,5 +47,11 @@ internal fun LazyListScope.homeRecommendedRecipes(
                 PantryImageCard(row, Modifier.width(176.dp)) { openRecipe(row) }
             }
         }
+    } else if (recError == null && !loading) item {
+        Text(
+            "No recipes match your usable pantry stock yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

@@ -1,6 +1,10 @@
 package com.example.smartpantry.Screen.Home
 
 import com.example.smartpantry.viewmodel.DashboardViewModel
+import com.example.smartpantry.core.feedbackFailure
+import com.example.smartpantry.core.isDeviceOffline
+import com.example.smartpantry.ui.theme.FeedbackBanner
+import androidx.compose.ui.platform.LocalContext
 
 import com.example.smartpantry.Screen.CommunityScreen.PantryImageCard
 import com.example.smartpantry.Screen.CommunityScreen.pantryMatchLabel
@@ -125,7 +129,12 @@ fun UserDashboardScreen(
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    val weekLogs = foodLogVm.week
+    val context = LocalContext.current
+    val weekError = foodLogVm.weekFailure?.let { feedbackFailure(it, isDeviceOffline(context)) }
+    val hasWeekSnapshot = foodLogVm.weekSnapshotDate?.let { date ->
+        date >= today.minusDays((today.dayOfWeek.value - 1).toLong()) && date <= today
+    } == true
+    val weekLogs = if (hasWeekSnapshot) foodLogVm.week else emptyList()
     val weekTotal = weekLogs.size
     val wastedWeek = weekLogs.filter { it.type == "Wasted" }
 
@@ -190,71 +199,95 @@ fun UserDashboardScreen(
                     )
                 }
 
-                message?.let { item { Text(it, color = c.error, style = MaterialTheme.typography.bodySmall) } }
-
                 item {
                     Surface(
-                        Modifier.fillMaxWidth().clickable { foodLogVm.showWeek(); onRecords() },
+                        Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(24.dp),
                         shadowElevation = 3.dp
                     ) {
-                        Row(
-                            Modifier.background(Brush.linearGradient(listOf(Color(0xFF235F62), Color(0xFF3D8C90))))
-                                .padding(18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Column(
+                            Modifier.background(Brush.linearGradient(listOf(Color(0xFF235F62), Color(0xFF3D8C90)))),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(shape = RoundedCornerShape(20.dp), color = Color.White.copy(alpha = .12f)) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { foodLogVm.showWeek(); onRecords() }.padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Surface(shape = RoundedCornerShape(20.dp), color = Color.White.copy(alpha = .12f)) {
+                                        Text(
+                                            "Weekly Waste Rate",
+                                            Modifier.padding(8.dp, 4.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFB8E7E7),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                     Text(
-                                        "Weekly Waste Rate",
-                                        Modifier.padding(8.dp, 4.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFB8E7E7),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Text(
-                                    if (weekTotal > 0) String.format(Locale.US, "%.1f%%", wasteRate) else "—",
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    if (weekTotal > 0) "${wastedWeek.size} wasted / $weekTotal entries this week"
-                                    else "No food log entries this week",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = .85f)
-                                )
-                                Text(
-                                    if (weekTotal > 0) "${wastedWeek.costText()} wasted · Tap for Food Log"
-                                    else "Tap to open Food Log",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = .85f)
-                                )
-                            }
-                            Box(Modifier.size(78.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(
-                                    progress = { if (weekTotal > 0) (saved / 100).toFloat() else 0f },
-                                    modifier = Modifier.fillMaxSize(),
-                                    color = Color(0xFFB8E7E7),
-                                    trackColor = Color.White.copy(alpha = .18f),
-                                    strokeWidth = 6.dp
-                                )
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        if (weekTotal > 0) String.format(Locale.US, "%.0f%%", saved) else "—",
-                                        fontWeight = FontWeight.Bold,
+                                        if (weekTotal > 0) String.format(Locale.US, "%.1f%%", wasteRate) else "—",
+                                        style = MaterialTheme.typography.headlineLarge,
+                                        fontWeight = FontWeight.ExtraBold,
                                         color = Color.White
                                     )
                                     Text(
-                                        "SAVED",
+                                        if (weekTotal > 0) "${wastedWeek.size} wasted / $weekTotal entries this week"
+                                        else if (hasWeekSnapshot) "No food log entries this week"
+                                        else if (weekError == null) "Loading weekly data…" else "Weekly data unavailable",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFB8E7E7)
+                                        color = Color.White.copy(alpha = .85f)
+                                    )
+                                    Text(
+                                        if (weekTotal > 0) "${wastedWeek.costText()} wasted · Tap for Food Log"
+                                        else "Tap to open Food Log",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = .85f)
                                     )
                                 }
+                                Box(Modifier.size(78.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        progress = { if (weekTotal > 0) (saved / 100).toFloat() else 0f },
+                                        modifier = Modifier.fillMaxSize(),
+                                        color = Color(0xFFB8E7E7),
+                                        trackColor = Color.White.copy(alpha = .18f),
+                                        strokeWidth = 6.dp
+                                    )
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            if (weekTotal > 0) String.format(Locale.US, "%.0f%%", saved) else "—",
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            "SAVED",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFB8E7E7)
+                                        )
+                                    }
+                                }
+                            }
+                            if (weekError != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                                FeedbackBanner(
+                                    title = weekError.title("Couldn’t load this week’s waste data", "Weekly waste data is unavailable"),
+                                    detail = if (hasWeekSnapshot) "Showing saved data." else null,
+                                    failure = weekError,
+                                    actionLabel = if (weekError.canRetry) "Retry" else null,
+                                    onAction = foodLogVm::syncExpired
+                                )
                             }
                         }
+                    }
+                }
+
+                message?.let { failure ->
+                    item {
+                        FeedbackBanner(
+                            title = failure.title("Couldn’t refresh your overview", "Home overview is unavailable"),
+                            detail = if (data.isNotEmpty()) "Showing saved totals." else null,
+                            failure = failure,
+                            actionLabel = if (failure.canRetry) "Retry" else null,
+                            enabled = !loading,
+                            onAction = { vm.refresh() }
+                        )
                     }
                 }
 
@@ -420,7 +453,10 @@ fun UserDashboardScreen(
                     }
                 }
 
-                homeRecommendedRecipes(ranked, recommendations.isNotEmpty(), recError, onRecipes, ::openRecipe)
+                homeRecommendedRecipes(
+                    ranked, recommendations.isNotEmpty(), recError.takeUnless { it == message },
+                    loading, { vm.refresh() }, onRecipes, ::openRecipe
+                )
                 item { CommunityDiscover(onOpenCommunityPost, onRecipes) }
             }
         }

@@ -10,7 +10,10 @@ import com.example.smartpantry.model.Ingredient
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.core.feedbackFailure
 import com.example.smartpantry.core.isConnectionFailure
+import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.model.IngredientUser
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -30,6 +33,8 @@ internal class ShoppingRepository(
     companion object { private val mutex = Mutex() }
     var syncStatus: String? = null
         private set
+    var feedbackIssue: FeedbackFailure? = null
+        private set
     var offline: Boolean = false
         private set
     val pendingCount: Int get() = cacheStore.pending().size
@@ -41,11 +46,12 @@ internal class ShoppingRepository(
         checkOwner()
         cacheStore.rememberReview(id, fingerprint)
     }
-    fun beginRefresh() { checkOwner(); offline = false }
+    fun beginRefresh() { checkOwner(); offline = false; feedbackIssue = null }
     private fun connected(): Boolean = networkAvailable?.invoke() ?: try {
         val manager=app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         manager.getNetworkCapabilities(manager.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)==true
     } catch(_: SecurityException) { true }
+    private fun deviceOffline(): Boolean = networkAvailable?.let { !it() } ?: isDeviceOffline(app)
     private fun checkOwner() { check(userId() == owner) { "Please reopen the shopping list after switching accounts." } }
     private suspend fun upgradeLegacyCache() {
         val result = remote.rpc("legacy_map")["map"] as? JsonObject
@@ -62,7 +68,7 @@ internal class ShoppingRepository(
         if(!cacheOnly && !connected())offline=true
         if(cacheOnly || offline) return@withContext cacheStore.cached(key,fallback)
         try { fetch().also { checkOwner();cacheStore.store(key,it) } }
-        catch(e: Exception) { if(!isConnectionFailure(e)) throw e; offline=true; cacheStore.cached(key,fallback) }
+        catch(e: Exception) { if(!isConnectionFailure(e)) throw e; offline=true; feedbackIssue=feedbackFailure(e, deviceOffline()); cacheStore.cached(key,fallback) }
     }
 
     private fun userId() = account()
@@ -75,7 +81,7 @@ internal class ShoppingRepository(
                 var rows = remote.items()
                 cacheStore.pending().forEach { op -> rows=rows.filterNot{it.id==op.item.id} + if(op.action=="save") listOf(op.item) else emptyList() }
                 checkOwner();cacheStore.store("items",rows.sortedBy{it.id}); rows.sortedBy{it.id}
-            } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true;cacheStore.cached("items",emptyList()) }
+            } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true;feedbackIssue=feedbackFailure(e, deviceOffline());cacheStore.cached("items",emptyList()) }
         }
     }
     suspend fun localIngredients(): List<RemoteShoppingItem> = withContext(Dispatchers.IO) {
@@ -118,10 +124,11 @@ internal class ShoppingRepository(
         runCatching { com.example.smartpantry.storage.NotificationRepository(app, owner).updateShoppingIssue(hasPending) }
     }
     private suspend fun flushLocked(onlyId: Long? = null, force: Boolean = false) {
-        if(!force && !connected()) { offline=true;syncStatus="Offline. Your changes are saved on this device.";updateSyncNotification(pendingCount > 0);return }
+        feedbackIssue = null
+        if(!force && !connected()) { feedbackIssue=if(deviceOffline()) FeedbackFailure.OFFLINE else FeedbackFailure.CONNECTION;offline=true;syncStatus="Offline. Your changes are saved on this device.";updateSyncNotification(pendingCount > 0);return }
         try { upgradeLegacyCache() }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { updateSyncNotification(pendingCount > 0); throw e }
+        catch (e: Exception) { feedbackIssue = feedbackFailure(e, deviceOffline()); updateSyncNotification(pendingCount > 0); throw e }
         val attempted=mutableSetOf<Long>()
         val failed=mutableListOf<String>()
         var synced=0
@@ -151,6 +158,8 @@ internal class ShoppingRepository(
             } catch(e: kotlinx.coroutines.CancellationException) { throw e }
             catch(e: Exception) {
                 android.util.Log.e("ShoppingSync","Sync failed for ${op.name}",e)
+                val issue = feedbackFailure(e, deviceOffline())
+                if (feedbackIssue == null || feedbackIssue == FeedbackFailure.OTHER) feedbackIssue = issue
                 val reason=com.example.smartpantry.core.userMessage(e)
                 failed+="${op.name}: $reason"
                 if(isConnectionFailure(e)) { offline=true;break }

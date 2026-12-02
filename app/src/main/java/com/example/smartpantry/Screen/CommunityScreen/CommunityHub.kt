@@ -1,5 +1,8 @@
 package com.example.smartpantry.Screen.CommunityScreen
 
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.ui.theme.FeedbackBanner
+
 import com.example.smartpantry.Screen.CommunityScreen.*
 import com.example.smartpantry.model.*
 
@@ -67,8 +70,13 @@ internal fun CommunityHub(
  val loading by vm.loading.collectAsState()
  val recLoading by vm.recommendationLoading.collectAsState()
  val localRecLoading by recipeVm.isLoading.collectAsState()
- val failed by vm.feedFailed.collectAsState()
- val recFailed by vm.recommendationFailed.collectAsState()
+ val feedIssue by vm.feedIssue.collectAsState()
+ val catalogIssue by vm.catalogIssue.collectAsState()
+ val recIssue by vm.recommendationIssue.collectAsState()
+ val myIssue = catalogIssue ?: feedIssue
+ val sharedIssue = feedIssue?.takeIf { mode == "post" && it == recIssue }
+ var refreshFeedback by remember(mode, search, category, filters) { mutableStateOf<String?>(null) }
+ var showRefreshResult by remember(mode, search, category, filters) { mutableStateOf(false) }
  val pantryEmpty by vm.pantryEmpty.collectAsState()
  val busy by vm.busy.collectAsState()
  val more by vm.more.collectAsState()
@@ -105,6 +113,42 @@ internal fun CommunityHub(
    vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
   } else if (mode == "personal") {
    recipeVm.loadRecommendedRecipes()
+  }
+ }
+
+ fun retryFeed() {
+  vm.feed(if (mode == "saved") "saved" else "feed", search, category, keepVisible = true, filters = filters)
+ }
+
+ fun retryRecommendations() {
+  vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
+ }
+
+ fun refreshRecipes() {
+  recipeVm.refreshRecipes()
+  recipeVm.loadRecommendedRecipes()
+  retryFeed()
+  retryRecommendations()
+  showRefreshResult = true
+  refreshFeedback = null
+ }
+
+ LaunchedEffect(showRefreshResult, loading, recLoading, localRecLoading) {
+  if (showRefreshResult && !loading && !recLoading && !localRecLoading) {
+   showRefreshResult = false
+   val issue = when (mode) {
+    "personal" -> myIssue
+    "for_me" -> recIssue
+    "saved" -> feedIssue
+    else -> feedIssue ?: recIssue
+   }
+   if (issue == null) refreshFeedback = "Recipes updated"
+  }
+ }
+ LaunchedEffect(refreshFeedback) {
+  if (refreshFeedback != null) {
+   kotlinx.coroutines.delay(3000)
+   refreshFeedback = null
   }
  }
 
@@ -240,12 +284,7 @@ internal fun CommunityHub(
 
    PullToRefreshBox(
     isRefreshing = loading || recLoading || localRecLoading,
-    onRefresh = {
-     recipeVm.refreshRecipes()
-     recipeVm.loadRecommendedRecipes()
-     vm.feed(if (mode == "saved") "saved" else "feed", search, category, keepVisible = true, filters = filters)
-     vm.loadRecommendations(if (mode == "for_me") search else "", mealTypes = filters.words("mealTypes"))
-    }
+    onRefresh = ::refreshRecipes
    ) {
     LazyColumn(
      Modifier.fillMaxSize(),
@@ -253,6 +292,17 @@ internal fun CommunityHub(
      contentPadding = PaddingValues(18.dp, 4.dp, 18.dp, 154.dp),
      verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+     refreshFeedback?.let { message ->
+      item(key = "refresh_success") { FeedbackBanner(message, success = true) }
+     }
+     if (sharedIssue != null) item(key = "community_refresh_issue") {
+      RecipeLoadFeedback(
+       sharedIssue,
+       filteredPosts.isNotEmpty() || filteredRecs.isNotEmpty(),
+       enabled = !loading && !recLoading,
+       onRetry = ::refreshRecipes
+      )
+     }
      if (mode == "post" || mode == "for_me") {
       item(key = "remote_rec_header") {
        Row(verticalAlignment = Alignment.CenterVertically) {
@@ -274,11 +324,11 @@ internal fun CommunityHub(
         )
        }
 
-       recFailed && filteredRecs.isEmpty() -> item(key = "rec_failed") {
-        HubNotice("Recommendations could not be refreshed. Check your connection and pull down to retry. Previously loaded results may be out of date.")
+       recIssue != null && sharedIssue == null -> item(key = "rec_failed") {
+        recIssue?.let { RecipeLoadFeedback(it, filteredRecs.isNotEmpty(), !recLoading, ::retryRecommendations) }
        }
 
-       filteredRecs.isEmpty() && !recLoading -> item(key = "rec_empty") {
+       filteredRecs.isEmpty() && !recLoading && recIssue == null -> item(key = "rec_empty") {
         HubNotice(
          if (search.isNotBlank()) "No pantry recommendations match \"$search\"."
          else if (pantryEmpty) "There is no available stock synced to the server. Add or sync stock in Pantry, then pull down to refresh."
@@ -337,10 +387,10 @@ internal fun CommunityHub(
         fontWeight = FontWeight.Bold
        )
       }
-      if (failed) item {
-       HubNotice("Recipes could not be refreshed. Check your connection and pull down to retry. Your saved forms are unchanged.")
+      if (feedIssue != null && sharedIssue == null) item(key = "posts_failed") {
+       feedIssue?.let { RecipeLoadFeedback(it, filteredPosts.isNotEmpty(), !loading, ::retryFeed) }
       }
-      if (filteredPosts.isEmpty() && !loading && !failed) item {
+      if (filteredPosts.isEmpty() && !loading && feedIssue == null) item {
        HubNotice(
         if (mode == "saved") "No favourites match this search. Save a community recipe using its bookmark."
         else if (search.isNotBlank() || filters.isNotEmpty() || category != "All") "No published recipes match your search and filters. Try Reset in the filter panel."
@@ -408,6 +458,9 @@ internal fun CommunityHub(
      }
 
      if (mode == "personal") {
+      if (myIssue != null) item(key = "mine_failed") {
+       RecipeLoadFeedback(myIssue, filteredMine.isNotEmpty(), !loading, ::retryFeed)
+      }
       if (filteredLocalRecs.isNotEmpty()) {
        item(key = "local_rec_header") {
         Text(
@@ -509,7 +562,7 @@ internal fun CommunityHub(
        )
       }
 
-      if (filteredMine.isEmpty() && !loading) {
+      if (filteredMine.isEmpty() && !loading && myIssue == null) {
        item(key = "my_recipes_empty") {
         HubNotice(
          if (search.isNotBlank() || publication != "All") {
@@ -636,4 +689,19 @@ private fun FilterGroup(label: String, options: List<String>, selected: String, 
    }
   }
  }
+}
+
+@Composable
+private fun RecipeLoadFeedback(failure: FeedbackFailure, hasRecipes: Boolean, enabled: Boolean, onRetry: () -> Unit) {
+    FeedbackBanner(
+        title = failure.title(
+            if (hasRecipes) "Couldn’t refresh recipes" else "Couldn’t load recipes",
+            "Recipes are unavailable"
+        ),
+        detail = if (hasRecipes) "Showing previously loaded recipes." else null,
+        failure = failure,
+        actionLabel = if (failure.canRetry) "Retry" else null,
+        enabled = enabled,
+        onAction = onRetry
+    )
 }

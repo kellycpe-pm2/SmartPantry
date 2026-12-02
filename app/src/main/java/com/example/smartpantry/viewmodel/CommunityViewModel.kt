@@ -5,6 +5,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.core.feedbackFailure
+import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.model.DraftIngredient
 import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.flag
@@ -72,8 +75,8 @@ class CommunityViewModel(
     private val _recommendationLoading = MutableStateFlow(false)
     val recommendationLoading = _recommendationLoading.asStateFlow()
 
-    private val _recommendationFailed = MutableStateFlow(false)
-    val recommendationFailed = _recommendationFailed.asStateFlow()
+    private val _recommendationIssue = MutableStateFlow<FeedbackFailure?>(null)
+    internal val recommendationIssue = _recommendationIssue.asStateFlow()
 
     private val _pantryEmpty = MutableStateFlow(false)
     val pantryEmpty = _pantryEmpty.asStateFlow()
@@ -81,8 +84,20 @@ class CommunityViewModel(
     private val _recommendationMore = MutableStateFlow(false)
     val recommendationMore = _recommendationMore.asStateFlow()
 
-    private val _feedFailed = MutableStateFlow(false)
-    val feedFailed = _feedFailed.asStateFlow()
+    private val _feedIssue = MutableStateFlow<FeedbackFailure?>(null)
+    internal val feedIssue = _feedIssue.asStateFlow()
+    private val _catalogIssue = MutableStateFlow<FeedbackFailure?>(null)
+    internal val catalogIssue = _catalogIssue.asStateFlow()
+    private val _publishIssue = MutableStateFlow<FeedbackFailure?>(null)
+    internal val publishIssue = _publishIssue.asStateFlow()
+
+    internal fun clearPublishIssue() { _publishIssue.value = null }
+
+    private fun presentationFailure(t: Throwable, operation: String): FeedbackFailure {
+        val issue = feedbackFailure(t, isDeviceOffline(getApplication<Application>()))
+        android.util.Log.e("Community", "$operation failed", t)
+        return issue
+    }
 
     private var recommendationJob: Job? = null
     private var recommendationPage = 0
@@ -100,7 +115,7 @@ class CommunityViewModel(
         val target = if (append) recommendationPage + 1 else 0
         recommendationJob = viewModelScope.launch {
             _recommendationLoading.value = true
-            _recommendationFailed.value = false
+            _recommendationIssue.value = null
             try {
                 val data = repo.recommendations(search.trim(), target, requestedMeals)
                 _recommendations.value = if (append) {
@@ -112,8 +127,7 @@ class CommunityViewModel(
                 _recommendationMore.value = data.flag("hasMore")
                 recommendationPage = target
             } catch (t: Throwable) {
-                if (t !is CancellationException) _recommendationFailed.value = true
-                failure(t)
+                _recommendationIssue.value = presentationFailure(t, "Recommendations")
             } finally {
                 if (kotlin.coroutines.coroutineContext[Job]?.isActive == true) {
                     _recommendationLoading.value = false
@@ -173,8 +187,11 @@ class CommunityViewModel(
             _privateNeeds.value = emptyList()
             _recommendations.value = emptyList()
             recommendationMeals = emptyList()
+            _recommendationIssue.value = null
+            clearPublishIssue()
             _pantryEmpty.value = false
-            _feedFailed.value = false
+            _feedIssue.value = null
+            _catalogIssue.value = null
             activePublishRecipeId = null
             activePublishRequestId = null
             boundUser = id
@@ -202,7 +219,9 @@ class CommunityViewModel(
         val targetPage = if (append) page + 1 else 0
         loadJob = viewModelScope.launch {
             _loading.value = true
-            _feedFailed.value = false
+            _feedIssue.value = null
+            _catalogIssue.value = null
+            var readingCatalog = false
             try {
                 val result = repo.call("feed", buildJsonObject {
                     put("mode", mode)
@@ -219,12 +238,13 @@ class CommunityViewModel(
                 _posts.value = if (append) (_posts.value + rows).distinctBy { it.long("id") } else rows
                 page = targetPage
                 _more.value = rows.size == 30
+                readingCatalog = true
                 val data = repo.call("catalog")
                 _catalog.value = data.rows("ingredients")
                 _mine.value = data.rows("recipes")
             } catch (t: Throwable) {
-                if (t !is CancellationException) _feedFailed.value = true
-                failure(t)
+                if (readingCatalog) _catalogIssue.value = presentationFailure(t, "My recipes")
+                else _feedIssue.value = presentationFailure(t, "Community feed")
             } finally {
                 if (kotlin.coroutines.coroutineContext[Job]?.isActive == true) {
                     _loading.value = false
@@ -547,19 +567,29 @@ class CommunityViewModel(
             }
         }
 
-        val result = repo.call(
-            "publish",
-            buildJsonObject {
-                put("recipeId", recipeId)
-                put("requestId", requestId)
-            }
-        )
+        clearPublishIssue()
+        val result = try {
+            repo.call(
+                "publish",
+                buildJsonObject {
+                    put("recipeId", recipeId)
+                    put("requestId", requestId)
+                }
+            )
+        } catch (t: Throwable) {
+            _publishIssue.value = presentationFailure(t, "Publish recipe")
+            return@mutate
+        }
 
         if (activePublishRecipeId == recipeId) {
             activePublishRecipeId = null
             activePublishRequestId = null
         }
-        refreshCatalog()
+        try {
+            refreshCatalog()
+        } catch (t: Throwable) {
+            _catalogIssue.value = presentationFailure(t, "Refresh recipes after publishing")
+        }
         if (_draft.value.recipeId == recipeId) resetDraft()
         _notice.value = "Recipe published to the community."
         done(result.long("postId"))
