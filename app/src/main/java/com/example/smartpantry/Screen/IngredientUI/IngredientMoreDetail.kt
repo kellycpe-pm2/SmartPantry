@@ -451,7 +451,7 @@ fun IngredientDetailScreen(
                                 Icon(Icons.Default.Kitchen, null, tint = cs.primary, modifier = Modifier.size(18.dp))
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("Storage information", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = cs.onSurface)
+                                Text("Storage notes & Description", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = cs.onSurface)
                                 Text(ingredient.description, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             }
                         }

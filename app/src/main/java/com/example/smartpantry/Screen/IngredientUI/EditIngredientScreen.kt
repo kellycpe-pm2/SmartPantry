@@ -647,13 +647,13 @@ fun EditIngredientScreen(
                     }
 
                     BalancedField(
-                        label = "Storage Advice",
+                        label = "Storage notes & Description",
                         value = description,
                         onValueChange = {
                             description = CommunityAlignedIngredientValidator.sanitizeDescription(it)
                             descriptionError = null
                         },
-                        placeholder = "Optional storage notes (max 5000 chars)",
+                        placeholder = "Optional storage notes & description (max 5000 chars)",
                         singleLine = false,
                         minLines = 2,
                         errorText = descriptionError

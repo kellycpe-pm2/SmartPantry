@@ -250,6 +250,7 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         val restrictedCategory = restrictCategory(suggestion.category)
         val restrictedUnit = restrictUnit(suggestion.unit)
         val filledQuantity = formatUnitQty(suggestion.unitQuantity)
+        val adviceText = suggestion.description.trim()
 
         _uiState.update {
             it.copy(
@@ -259,20 +260,12 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                 unit = restrictedUnit,
                 minExpiryDays = suggestion.minExpiryDays.toString(),
                 maxExpiryDays = suggestion.maxExpiryDays.toString(),
-                description = buildString {
-                    append(suggestion.description.trim())
-                    if (suggestion.storageAdvice.isNotBlank()) {
-                        if (isNotEmpty()) append("\n\n")
-                        append("Storage advice: ")
-                        append(suggestion.storageAdvice.trim())
-                    }
-                },
+                description = adviceText,
                 aiDialogVisible = false,
                 aiError = null
             )
         }
     }
-
     fun sendAiChatMessage() {
         val current = _uiState.value
         val message = current.aiChatInput.trim()
