@@ -34,7 +34,7 @@ class AuthViewModel : ViewModel() {
     var regDob by mutableStateOf("")
     var regSubmitted by mutableStateOf(false)   // show errors after the button was pressed
     var notice by mutableStateOf<String?>(null) // small info line, e.g. "A new code was sent."
-
+    var needsVerification by mutableStateOf(false)   // login found an unverified email
     private class InactiveAccount : Exception()
 
     fun clearError() {
@@ -61,21 +61,38 @@ class AuthViewModel : ViewModel() {
 
     // ---------- Login ----------
     fun login(onSuccess: () -> Unit) {
+        val email = loginEmail.trim()
+        when {
+            email.isEmpty() -> { _error.value = "Please enter your email."; return }
+            !EMAIL_REGEX.matches(email) -> {
+                _error.value = "That doesn't look like a valid email (example: name@example.com)."; return
+            }
+            loginPassword.isEmpty() -> { _error.value = "Please enter your password."; return }
+        }
         viewModelScope.launch {
             _isLoading.value = true
             _error.value = null
             runCatching {
-                ProfileRepository.signIn(loginEmail.trim(), loginPassword)
+                ProfileRepository.signIn(email, loginPassword)
                 if (!ProfileRepository.loadMyProfile().isActive) {
                     ProfileRepository.signOut()
                     throw InactiveAccount()
                 }
             }.onSuccess {
-                loginPassword = ""   // do not keep the password in memory
+                loginPassword = ""
                 onSuccess()
             }.onFailure {
                 Log.e("AuthViewModel", "login failed", it)
-                _error.value = loginMessage(it)
+                if ("email not confirmed" in it.text()) {
+                    regEmail = email
+                    regCode = ""
+                    regStep = 1                       // the code page
+                    runCatching { ProfileRepository.resendSignUpCode(email.lowercase()) }
+                    notice = "Your email isn't verified yet. We sent you a new code."
+                    needsVerification = true
+                } else {
+                    _error.value = loginMessage(it, email)
+                }
             }
             _isLoading.value = false
         }
@@ -95,10 +112,17 @@ class AuthViewModel : ViewModel() {
                 .onSuccess { regStep = 1; regSubmitted = false }
                 .onFailure {
                     Log.e("AuthViewModel", "signUp failed", it)
-                    _error.value =
-                        if (it.message?.contains("already registered", true) == true)
-                            "This email is already registered."
-                        else "Could not send the code. Please check your internet and try again."
+                    val t = it.text()
+                    _error.value = when {
+                        "already registered" in t -> "This email is already registered. Try logging in instead."
+                        it.isNetwork() -> NO_INTERNET
+                        it.isRateLimited() -> "Too many code requests. Please wait a minute and try again."
+                        "weak_password" in t || "password should" in t ->
+                            "Password is too weak. Use at least 8 characters with letters and numbers."
+                        "unable to validate email" in t || ("invalid" in t && "email" in t) ->
+                            "That email address isn't valid. Check for typos."
+                        else -> "Could not send the code. Please try again."
+                    }
                 }
             _isLoading.value = false
         }
@@ -117,7 +141,11 @@ class AuthViewModel : ViewModel() {
                 regStep = 2        // email confirmed and signed in -> ask for the details
             }.onFailure {
                 Log.e("AuthViewModel", "verify failed", it)
-                _error.value = "Wrong or expired code. Please try again."
+                _error.value = when {
+                    it.isNetwork() -> NO_INTERNET
+                    it.isRateLimited() -> TOO_MANY
+                    else -> "Wrong or expired code. Check the digits, or tap Resend code for a new one."
+                }
             }
             _isLoading.value = false
         }
@@ -158,14 +186,38 @@ class AuthViewModel : ViewModel() {
         }
     }
 
-    private fun loginMessage(e: Throwable): String = when {
-        e is InactiveAccount ->
-            "Your account has been deactivated. Please contact the administrator."
+    private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
 
-        e.message?.contains("invalid login credentials", true) == true ->
-            "Incorrect email or password"
+    private fun Throwable.text() =
+        generateSequence(this) { it.cause }.mapNotNull { it.message }.joinToString(" | ").lowercase()
 
-        else -> "Could not log in. Check your internet connection and try again."
+    private fun Throwable.isNetwork() =
+        generateSequence(this) { it.cause }.any { it is java.io.IOException } ||
+                text().let { "timeout" in it || "unable to resolve" in it || "failed to connect" in it }
+
+    private fun Throwable.isRateLimited() =
+        text().let { "rate limit" in it || "too many" in it || "429" in it }
+
+    private val NO_INTERNET = "No internet connection. Check your Wi-Fi or mobile data and try again."
+    private val TOO_MANY = "Too many attempts. Please wait a minute and try again."
+
+    private suspend fun loginMessage(e: Throwable, email: String): String {
+        val t = e.text()
+        return when {
+            e is InactiveAccount ->
+                "Your account has been deactivated. Please contact the administrator."
+            e.isNetwork() -> NO_INTERNET
+            e.isRateLimited() -> TOO_MANY
+            "email not confirmed" in t ->
+                "Your email isn't verified yet. Check your inbox for the code and verify it first."
+            "invalid login credentials" in t ->
+                when (runCatching { ProfileRepository.emailExists(email.lowercase()) }.getOrNull()) {
+                    false -> "No account found with this email. Tap Create account to sign up."
+                    true -> "Incorrect password. Try again or tap Forgot password."
+                    null -> "Incorrect email or password."
+                }
+            else -> "Something went wrong while logging in. Please try again."
+        }
     }
 
 
@@ -216,9 +268,12 @@ class AuthViewModel : ViewModel() {
                 resetCode = ""; resetStep = 2
             }.onFailure {
                 Log.e("AuthViewModel", "verify reset code failed", it)
-                _error.value = if (it is InactiveAccount)
-                    "Your account has been deactivated. Please contact the administrator."
-                else "Wrong or expired code. Please try again."
+                _error.value = when {
+                    it is InactiveAccount -> "Your account has been deactivated. Please contact the administrator."
+                    it.isNetwork() -> NO_INTERNET
+                    it.isRateLimited() -> TOO_MANY
+                    else -> "Wrong or expired code. Check the digits, or tap Resend code for a new one."
+                }
             }
             _isLoading.value = false
         }
@@ -235,10 +290,16 @@ class AuthViewModel : ViewModel() {
                 resetPassword = ""; resetConfirm = ""; resetStep = 3
             }.onFailure {
                 Log.e("AuthViewModel", "change password failed", it)
-                _error.value =
-                    if (it.message?.contains("different from the old", true) == true)
-                        "New password must be different from your current one."
-                    else "Could not change password. Please try again."
+                val t = it.text()
+                _error.value = when {
+                    "different from the old" in t -> "New password must be different from your current one."
+                    "weak_password" in t || "password should" in t ->
+                        "Password is too weak. Use at least 8 characters with letters and numbers."
+                    it.isNetwork() -> NO_INTERNET
+                    "jwt" in t || "not authenticated" in t || "session" in t ->
+                        "Your reset session expired. Please start again."
+                    else -> "Could not change password. Please try again."
+                }
             }
             _isLoading.value = false
         }

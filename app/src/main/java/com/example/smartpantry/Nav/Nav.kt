@@ -233,6 +233,12 @@ fun AppNavHost(
         ) {
             composable("login") {
                 LaunchedEffect(Unit) { authViewModel.clearError() }
+                LaunchedEffect(authViewModel.needsVerification) {
+                    if (authViewModel.needsVerification) {
+                        authViewModel.needsVerification = false
+                        navController.navigate("register")
+                    }
+                }
                 LoginScreen(
                     vm = authViewModel,
                     onLoggedIn = {
