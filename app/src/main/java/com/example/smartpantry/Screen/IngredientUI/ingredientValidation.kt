@@ -60,7 +60,7 @@ object CommunityAlignedIngredientValidator {
             null
         }
 
-        val parsedDouble = rawQuantity.trim().toDoubleOrNull()
+        val parsedDouble = rawQuantity.orEmpty().trim().toDoubleOrNull()
         val processedDouble = if (parsedDouble != null && parsedDouble.isFinite()) {
             if (canonicalUnit in threeDecimalUnits) {
                 String.format(Locale.US, "%.3f", parsedDouble).toDouble()
@@ -83,7 +83,7 @@ object CommunityAlignedIngredientValidator {
         val formattedQty = if (processedDouble != null && quantityError == null) {
             formatQuantity(processedDouble, canonicalUnit)
         } else {
-            rawQuantity.trim()
+            rawQuantity.orEmpty().trim()
         }
 
         return IngredientValidationOutput(
