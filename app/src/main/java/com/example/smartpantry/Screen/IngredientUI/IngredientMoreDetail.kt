@@ -80,12 +80,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
-import com.example.smartpantry.Screen.InventoryUI.convertQuantityWithUnitWeight
-import com.example.smartpantry.Screen.InventoryUI.tryConvertQuantityWithUnitWeight
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.Screen.CommunityScreen.convertQuantityWithUnitWeight
 import com.example.smartpantry.model.quantityText
-import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.storage.remote.supabase
@@ -262,7 +260,7 @@ fun IngredientDetailScreen(
     var editingBatch by remember { mutableStateOf<IngredientUser?>(null) }
     var deleteDialogGroup by remember { mutableStateOf<SpBatchGroup?>(null) }
 
-    var sheetQty by remember { mutableStateOf("") }
+    var sheetQty: String? by remember { mutableStateOf("") }
     var sheetUnit by remember { mutableStateOf("pcs") }
     var sheetLocation by remember { mutableStateOf("Fridge") }
     var sheetExpiryDaysText by remember { mutableStateOf("") }
@@ -839,7 +837,7 @@ fun IngredientDetailScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
-                            value = sheetQty,
+                            value = sheetQty.toString(),
                             onValueChange = {
                                 sheetQty = it.take(12)
                                 sheetErrorText = null
@@ -870,7 +868,7 @@ fun IngredientDetailScreen(
                                         text = { Text(opt) },
                                         onClick = {
                                             sheetQty = convertQuantityWithUnitWeight(
-                                                currentText = sheetQty,
+                                                currentText = sheetQty.toString(),
                                                 fromUnit = sheetUnit,
                                                 toUnit = opt,
                                                 unitQuantity = ingredient.weight,
@@ -886,7 +884,7 @@ fun IngredientDetailScreen(
                         }
                     }
 
-                    val parsedSheetQty = sheetQty.trim().toDoubleOrNull()
+                    val parsedSheetQty = sheetQty?.trim()?.toDoubleOrNull()
                     val equivalents = remember(sheetQty, sheetUnit, ingredient.weight, ingredient.unit) {
                         if (parsedSheetQty == null || !parsedSheetQty.isFinite() || parsedSheetQty <= 0.0) {
                             emptyList()
@@ -895,13 +893,13 @@ fun IngredientDetailScreen(
                                 .filterNot { it.equals(sheetUnit, ignoreCase = true) }
                                 .mapNotNull { target ->
                                     val converted = convertQuantityWithUnitWeight(
-                                        currentText = sheetQty,
+                                        currentText = sheetQty.toString(),
                                         fromUnit = sheetUnit,
                                         toUnit = target,
                                         unitQuantity = ingredient.weight,
                                         unitQuantityUnit = ingredient.unit
                                     )
-                                    if (converted != sheetQty.trim() && converted.toDoubleOrNull() != null) {
+                                    if (converted != sheetQty?.trim() && converted?.toDoubleOrNull() != null) {
                                         "$converted $target"
                                     } else {
                                         null
@@ -1029,12 +1027,13 @@ fun IngredientDetailScreen(
                             val resolvedUnit = sheetUnit.ifBlank { "pcs" }
                             val check = CommunityAlignedIngredientValidator.validate(
                                 rawName = ingredient.ingredientName,
-                                rawQuantity = sheetQty,
-                                rawUnit = resolvedUnit,
-                                rawDescription = "",
+                                rawQuantity = sheetQty.toString(),
+                                resolvedUnit,
+                                rawDescription = "" ,
                                 allowZero = false
                             )
-                            val qty: Double? = (check.quantityText.ifBlank { sheetQty }).trim().toDoubleOrNull()
+                            val qty: Double? = (check.quantityText.ifBlank { sheetQty })?.trim()
+                                ?.toDoubleOrNull()
                             if (!check.isValid || check.quantityError != null || qty == null || !qty.isFinite() || qty <= 0.0) {
                                 sheetErrorText = check.quantityError ?: "Enter a valid quantity greater than 0."
                                 return@SpPrimaryGradientButton

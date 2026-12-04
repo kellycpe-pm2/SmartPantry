@@ -20,6 +20,24 @@ interface RecipeDao {
     @Query("SELECT * FROM recipe WHERE id = :id")
     suspend fun getById(id: Long): RecipeEntity?
 
+    @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState = 'pending_create'")
+    suspend fun getPendingCreates(userId: String): List<RecipeEntity>
+
+    @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState = 'pending_update'")
+    suspend fun getPendingUpdates(userId: String): List<RecipeEntity>
+
+    @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState = 'pending_delete'")
+    suspend fun getPendingDeletes(userId: String): List<RecipeEntity>
+
+    @Query("SELECT MIN(id) FROM recipe")
+    suspend fun getMinLocalId(): Long?
+
+    @Query("UPDATE recipe SET syncState = :state WHERE id = :id")
+    suspend fun updateSyncState(id: Long, state: String)
+
+    @Query("DELETE FROM recipe WHERE syncState = 'synced' AND userId = :userId AND id NOT IN (:remoteIds)")
+    suspend fun deleteSyncedNotIn(userId: String, remoteIds: List<Long>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: RecipeEntity): Long
 
@@ -39,5 +57,11 @@ interface RecipeDao {
     suspend fun replaceId(oldId: Long, newEntity: RecipeEntity) {
         deleteById(oldId)
         insert(newEntity)
+    }
+
+    @Transaction
+    suspend fun replaceLocalWithRemote(localId: Long, remote: RecipeEntity) {
+        deleteById(localId)
+        insert(remote)
     }
 }

@@ -1,7 +1,5 @@
 package com.example.smartpantry.viewmodel
 
-import com.example.smartpantry.viewmodel.CommunityViewModel
-
 import android.app.Application
 import android.net.Uri
 import android.util.Log
@@ -9,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Screen.CommunityScreen.ingredientProblem
 import com.example.smartpantry.Screen.CommunityScreen.stepProblem
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.model.DraftIngredient
 import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.Recipe
@@ -29,6 +28,7 @@ import com.example.smartpantry.storage.remote.getRecipes
 import com.example.smartpantry.storage.remote.supabase
 import com.example.smartpantry.storage.remote.updateIngredientUser
 import com.example.smartpantry.storage.remote.updateRecipe as updateRecipeRemote
+import com.example.smartpantry.storage.remote.updateRecipeIngredient as updateRecipeIngredientRemote
 import com.example.smartpantry.storage.remote.uploadRecipeImage
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -141,6 +141,16 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         return a.isNotEmpty() && b.isNotEmpty() && a.equals(b, ignoreCase = true)
     }
 
+    private fun isDeviceOnline(): Boolean {
+        val ctx = getApplication<Application>()
+        val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                as? android.net.ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     init {
         viewModelScope.launch {
             activeUserId.collect { uid ->
@@ -200,7 +210,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             .map { list -> list.map { it.toModel() } }
 
     private suspend fun resolvePersistedRecipeId(candidateId: Long, title: String): Long {
-        if (candidateId > 0L && dao.getById(candidateId) != null) {
+        if (candidateId != 0L && dao.getById(candidateId) != null) {
             return candidateId
         }
         val cleanTitle = title.trim()
@@ -209,15 +219,11 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 recipe.recipeName.trim().equals(cleanTitle, ignoreCase = true)
             }
             val matchedId = matched?.recipeId
-            if (matchedId != null && matchedId > 0L) return matchedId
+            if (matchedId != null && matchedId != 0L) return matchedId
         }
         return candidateId
     }
 
-    /**
-     * Primary entry point: saves or updates the personal recipe in Room + Supabase,
-     * then syncs the draft to CommunityViewModel if provided.
-     */
     fun saveRecipeFromDraft(
         draft: RecipeDraft,
         isEditingExisting: Boolean = true,
@@ -251,9 +257,19 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     resolvePersistedRecipeId(savedId, draft.title)
                 }
 
-                communityVm?.syncDraftToCommunitySuspend(
-                    draft.copy(recipeId = resolvedId)
-                )
+                if (isDeviceOnline()) {
+                    try {
+                        communityVm?.syncDraftToCommunitySuspend(
+                            draft.copy(recipeId = resolvedId)
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("RecipeSync", "Community sync deferred: ${e.message}")
+                    }
+                } else {
+                    Log.d("RecipeSync", "Offline — community sync deferred for $resolvedId")
+                }
 
                 _uiState.update { it.copy(saved = true, error = null) }
                 onSuccess(resolvedId)
@@ -270,10 +286,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Primary delete entry point: deletes from personal Room + Supabase and also
-     * removes the linked community recipe if communityVm is provided.
-     */
     fun deleteRecipeEverywhere(
         recipeId: Long,
         communityRecipeId: Long = recipeId,
@@ -284,21 +296,48 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                if (recipeId > 0L) {
-                    withContext(Dispatchers.IO) {
-                        val uid = currentUserId()
-                        val existing = dao.getById(recipeId)
-                        if (existing != null && (uid == null || existing.userId.isNullOrBlank() || isSameUser(existing.userId, uid))) {
-                            deleteLocalImage(existing.localRecipeImage)
+                withContext(Dispatchers.IO) {
+                    val uid = currentUserId()
+                    val existing = dao.getById(recipeId)
+                    if (existing != null) {
+                        if (uid != null && !existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
+                            return@withContext
+                        }
+
+                        if (recipeId < 0L) {
+                            existing.localRecipeImage?.let { deleteLocalImage(it) }
                             ingredientDao.deleteByRecipe(recipeId)
                             dao.deleteById(recipeId)
-                            deleteIngredientsRemote(existing.id)
-                            deleteRecipeRemote(existing.id, uid)
+                            return@withContext
                         }
+
+                        dao.updateSyncState(recipeId, "pending_delete")
+                        if (isDeviceOnline()) {
+                            try {
+                                deleteIngredientsRemote(existing.id)
+                                deleteRecipeRemote(existing.id, uid)
+                                existing.localRecipeImage?.let { deleteLocalImage(it) }
+                                ingredientDao.deleteByRecipe(recipeId)
+                                dao.deleteById(recipeId)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.d("RecipeSync", "Offline delete queued: $recipeId", e)
+                            }
+                        }
+                    } else if (recipeId != 0L) {
+                        ingredientDao.deleteByRecipe(recipeId)
+                        dao.deleteById(recipeId)
                     }
                 }
-                if (communityVm != null && communityRecipeId > 0L) {
-                    communityVm.deleteCommunityRecipeOnly(communityRecipeId)
+                if (communityVm != null && communityRecipeId > 0L && isDeviceOnline()) {
+                    try {
+                        communityVm.deleteCommunityRecipeOnly(communityRecipeId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("RecipeSync", "Community delete deferred: ${e.message}")
+                    }
                 }
                 onComplete()
             } catch (e: CancellationException) {
@@ -314,15 +353,64 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun restoreDeletedRecipe(
+        recipe: Recipe,
+        ingredients: List<RecipeIngredient> = emptyList(),
+        onRestored: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val uid = currentUserId() ?: return@launch
+                val targetId = recipe.recipeId ?: return@launch
+                val isLocalOnly = targetId < 0L
+                val syncState = if (isLocalOnly) "pending_create" else "pending_update"
+
+                dao.insert(
+                    recipe.copy(
+                        recipeId = targetId,
+                        userId = recipe.userId?.takeIf { it.isNotBlank() } ?: uid
+                    ).toEntity().copy(
+                        syncState = syncState,
+                        pendingImagePath = if (isLocalOnly) recipe.localRecipeImage else null
+                    )
+                )
+
+                if (ingredients.isNotEmpty()) {
+                    ingredientDao.deleteByRecipe(targetId)
+                    ingredientDao.insertAll(
+                        ingredients.map { ing ->
+                            ing.copy(
+                                id = if (isLocalOnly) null else ing.id,
+                                recipeId = targetId
+                            ).toEntity().copy(syncState = syncState)
+                        }
+                    )
+                }
+
+                if (isDeviceOnline()) {
+                    if (isLocalOnly) {
+                        pushRecipeToSupabase(targetId)
+                    } else {
+                        refreshRecipes(force = true)
+                    }
+                }
+                withContext(Dispatchers.Main) { onRestored() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("RecipeSync", "restoreDeletedRecipe failed", e)
+            }
+        }
+    }
+
     suspend fun saveDraftNow(draft: RecipeDraft): Result<Long> = withContext(Dispatchers.IO) {
         try {
             val uid = currentUserId()
                 ?: return@withContext Result.failure(IllegalStateException("Please sign in first."))
 
             val cleanName = draft.title.trim()
-            if (cleanName.isBlank()) {
+            if (cleanName.isBlank())
                 return@withContext Result.failure(IllegalArgumentException("Recipe name is required."))
-            }
             draft.ingredientProblem()?.let {
                 return@withContext Result.failure(IllegalArgumentException(it))
             }
@@ -340,59 +428,90 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            val existingRecipeId = draft.recipeId.takeIf { it > 0L }
-            val existingEntity = existingRecipeId?.let { dao.getById(it) }
-
-            val baseRecipe = Recipe(
-                recipeId = existingEntity?.id,
+            val tempId = dao.getMinLocalId()?.let { if (it >= 0L) -1L else it - 1L } ?: -1L
+            val localRecipe = Recipe(
+                recipeId = tempId,
                 recipeName = cleanName,
                 recipeCategory = draft.category.ifBlank { draft.cuisine.ifBlank { "Other" } },
                 isVegan = draft.vegan || draft.dietary.equals("Vegan", ignoreCase = true),
                 description = draft.description.trim().ifBlank { null },
                 cookingSteps = cleanSteps,
-                createAt = existingEntity?.createAt ?: System.currentTimeMillis(),
-                localRecipeImage = localPath ?: existingEntity?.localRecipeImage,
-                recipeImage = existingEntity?.recipeImage,
+                createAt = System.currentTimeMillis(),
+                localRecipeImage = localPath,
+                recipeImage = null,
                 userId = uid
             )
 
-            val savedRecipeId: Long = if (existingEntity != null) {
-                dao.update(baseRecipe.toEntity())
-                updateRecipeRemote(existingEntity.id, baseRecipe)
-                existingEntity.id
-            } else {
-                val insertedLocalId = dao.insert(baseRecipe.toEntity())
-                pushRecipeToSupabase(insertedLocalId)
-                resolvePersistedRecipeId(insertedLocalId, cleanName)
-            }
+            dao.insert(localRecipe.toEntity().copy(
+                syncState = "pending_create",
+                pendingImagePath = localPath
+            ))
 
-            val resolvedIngredients = draft.ingredients
+            val draftIngredients = draft.ingredients
                 .filter { it.id > 0L }
                 .map { item: DraftIngredient ->
                     val qty = item.quantity.trim().toDoubleOrNull()
                         ?.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
                     RecipeIngredient(
                         id = null,
-                        recipeId = savedRecipeId,
+                        recipeId = tempId,
                         ingredientId = item.id,
                         quantity = qty,
                         unit = item.unit.trim().ifBlank { "g" }
                     )
                 }
+            if (draftIngredients.isNotEmpty()) {
+                ingredientDao.insertAll(draftIngredients.map {
+                    it.toEntity().copy(syncState = "pending_create")
+                })
+            }
 
-            ingredientDao.deleteByRecipe(savedRecipeId)
-            deleteIngredientsRemote(savedRecipeId)
-            if (resolvedIngredients.isNotEmpty()) {
-                ingredientDao.insertAll(resolvedIngredients.map { it.toEntity() })
-                resolvedIngredients.forEach { item ->
-                    createRecipeIngredient(item.copy(id = null, recipeId = savedRecipeId))
+            if (isDeviceOnline()) {
+                try {
+                    var remoteUrl: String? = null
+                    if (!localPath.isNullOrBlank()) {
+                        val file = File(localPath)
+                        if (file.exists()) {
+                            remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
+                        }
+                    }
+                    val created = createRecipe(
+                        localRecipe.copy(recipeId = null, recipeImage = remoteUrl)
+                    )
+                    val remoteId = created.recipeId
+                    if (remoteId != null) {
+                        val localIngRows = ingredientDao.getIngredientsForRecipeOnce(tempId)
+                        localIngRows.forEach { local ->
+                            try {
+                                val createdIng = createRecipeIngredient(
+                                    local.toModel().copy(id = null, recipeId = remoteId)
+                                )
+                                val serverIngId = createdIng?.id
+                                if (serverIngId != null) {
+                                    ingredientDao.replaceId(
+                                        local.id,
+                                        local.copy(id = serverIngId, recipeId = remoteId, syncState = "synced")
+                                    )
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) {
+                                Log.w("RecipeSync", "Ingredient create failed for ${local.id}", e)
+                            }
+                        }
+                        dao.replaceLocalWithRemote(
+                            tempId,
+                            created.toEntity().copy(syncState = "synced", pendingImagePath = null)
+                        )
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    Log.d("RecipeSync", "Offline create queued: $tempId", e)
                 }
             }
 
-            Result.success(savedRecipeId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+            Result.success(tempId)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
             Log.e("RecipeSync", "saveDraftNow failed", e)
             Result.failure(e)
         }
@@ -409,14 +528,12 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             val existing = dao.getById(recipeId)
                 ?: return@withContext Result.failure(IllegalStateException("Recipe not found."))
 
-            if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
+            if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid))
                 return@withContext Result.failure(IllegalStateException("You cannot edit another user's recipe."))
-            }
 
             val cleanName = draft.title.trim()
-            if (cleanName.isBlank()) {
+            if (cleanName.isBlank())
                 return@withContext Result.failure(IllegalArgumentException("Recipe name is required."))
-            }
             draft.ingredientProblem()?.let {
                 return@withContext Result.failure(IllegalArgumentException(it))
             }
@@ -436,17 +553,9 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             }
 
             val imageChanged = finalLocalPath != existing.localRecipeImage
-            if (imageChanged) deleteLocalImage(existing.localRecipeImage)
-
-            var remoteUrl = if (imageChanged) null else existing.recipeImage
-            if (remoteUrl == null && finalLocalPath != null) {
-                val file = File(finalLocalPath)
-                if (file.exists()) {
-                    remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
-                }
+            if (imageChanged) {
+                existing.localRecipeImage?.let { deleteLocalImage(it) }
             }
-
-            check(isSameUser(currentUserId(), uid)) { "Please reopen this page after switching accounts." }
 
             val merged = existing.toModel().copy(
                 recipeId = existing.id,
@@ -456,14 +565,16 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 description = draft.description.trim().ifBlank { null },
                 cookingSteps = cleanSteps,
                 localRecipeImage = finalLocalPath,
-                recipeImage = remoteUrl,
+                recipeImage = if (imageChanged) null else existing.recipeImage,
                 userId = uid
             )
 
-            dao.update(merged.toEntity())
-            updateRecipeRemote(existing.id, merged)
+            dao.insert(merged.toEntity().copy(
+                syncState = "pending_update",
+                pendingImagePath = if (imageChanged) finalLocalPath else existing.pendingImagePath
+            ))
 
-            val resolvedIngredients = draft.ingredients
+            val draftIngredients = draft.ingredients
                 .filter { it.id > 0L }
                 .map { item: DraftIngredient ->
                     val qty = item.quantity.trim().toDoubleOrNull()
@@ -476,20 +587,62 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                         unit = item.unit.trim().ifBlank { "g" }
                     )
                 }
-
             ingredientDao.deleteByRecipe(existing.id)
-            deleteIngredientsRemote(existing.id)
-            if (resolvedIngredients.isNotEmpty()) {
-                ingredientDao.insertAll(resolvedIngredients.map { it.toEntity() })
-                resolvedIngredients.forEach { item ->
-                    createRecipeIngredient(item.copy(id = null, recipeId = existing.id))
+            if (draftIngredients.isNotEmpty()) {
+                ingredientDao.insertAll(draftIngredients.map {
+                    it.toEntity().copy(syncState = "pending_create")
+                })
+            }
+
+            if (isDeviceOnline()) {
+                try {
+                    var remoteUrl = if (imageChanged) null else existing.recipeImage
+                    if (remoteUrl.isNullOrBlank() && !finalLocalPath.isNullOrBlank()) {
+                        val file = File(finalLocalPath)
+                        if (file.exists()) {
+                            remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
+                        }
+                    }
+                    updateRecipeRemote(existing.id, merged.copy(recipeImage = remoteUrl))
+                    deleteIngredientsRemote(existing.id)
+
+                    val localIngRows = ingredientDao.getIngredientsForRecipeOnce(existing.id)
+                    localIngRows.forEach { local ->
+                        try {
+                            val createdIng = createRecipeIngredient(
+                                local.toModel().copy(id = null, recipeId = existing.id)
+                            )
+                            val serverIngId = createdIng?.id
+                            if (serverIngId != null) {
+                                ingredientDao.replaceId(
+                                    local.id,
+                                    local.copy(id = serverIngId, syncState = "synced")
+                                )
+                            } else {
+                                ingredientDao.updateSyncState(local.id, "synced")
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            Log.w("RecipeSync", "Ingredient sync failed for ${local.id}", e)
+                        }
+                    }
+                    dao.replaceId(
+                        existing.id,
+                        merged.toEntity().copy(
+                            syncState = "synced",
+                            recipeImage = remoteUrl,
+                            pendingImagePath = null
+                        )
+                    )
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    Log.d("RecipeSync", "Offline update queued: ${existing.id}", e)
                 }
             }
 
             Result.success(existing.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
             Log.e("RecipeSync", "updateFromDraft failed", e)
             Result.failure(e)
         }
@@ -511,7 +664,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 IllegalStateException("Please sign in before using inventory.")
             )
         }
-        val master = masterIngredientDao.getAllForUser(uid).firstOrNull { it.id == ingredientId }
+        val master = masterIngredientDao.getAllForUser(uid).firstOrNull { it.ingredientId == ingredientId }
             ?: return@withContext Result.failure(
                 IllegalStateException("Ingredient information could not be found.")
             )
@@ -541,25 +694,23 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             if (remainingInRequestedUnit <= 1e-6) break
             val currentQuantity = batch.quantity ?: 0.0
             val batchUnit = batch.quantityUnit.orEmpty()
-            val availableInRequestedUnit = com.example.smartpantry.Screen.CommunityScreen
-                .UnitConversionHelper.convert(
-                    amount = currentQuantity,
-                    fromUnit = batchUnit,
-                    toUnit = unit,
-                    unitWeight = referenceWeight,
-                    unitWeightUnit = referenceUnit
-                ) ?: continue
+            val availableInRequestedUnit = UnitConversionHelper.convert(
+                amount = currentQuantity,
+                fromUnit = batchUnit,
+                toUnit = unit,
+                unitWeight = referenceWeight,
+                unitWeightUnit = referenceUnit
+            ) ?: continue
             if (availableInRequestedUnit <= 0.0) continue
 
             val useInRequestedUnit = minOf(availableInRequestedUnit, remainingInRequestedUnit)
-            val useInBatchUnit = com.example.smartpantry.Screen.CommunityScreen
-                .UnitConversionHelper.convert(
-                    amount = useInRequestedUnit,
-                    fromUnit = unit,
-                    toUnit = batchUnit,
-                    unitWeight = referenceWeight,
-                    unitWeightUnit = referenceUnit
-                ) ?: return@withContext Result.failure(
+            val useInBatchUnit = UnitConversionHelper.convert(
+                amount = useInRequestedUnit,
+                fromUnit = unit,
+                toUnit = batchUnit,
+                unitWeight = referenceWeight,
+                unitWeightUnit = referenceUnit
+            ) ?: return@withContext Result.failure(
                 IllegalArgumentException("Cannot convert $unit to $batchUnit for this ingredient.")
             )
 
@@ -580,12 +731,21 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
 
         val updatedBatches = batches.filter { it.id in plannedUpdates }
-            .map { batch -> batch.copy(quantity = plannedUpdates.getValue(batch.id)) }
+            .map { it.copy(quantity = plannedUpdates.getValue(it.id)) }
 
         try {
             updatedBatches.forEach { updated ->
-                ingredientUserDao.insert(updated)
-                updateIngredientUser(updated.id, updated.toModel())
+                ingredientUserDao.insert(updated.copy(syncState = "pending_update"))
+
+                if (isDeviceOnline()) {
+                    try {
+                        updateIngredientUser(updated.id, updated.toModel())
+                        ingredientUserDao.insert(updated.copy(syncState = "synced"))
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.d("RecipeUsage", "Offline stock update queued: ${updated.id}", e)
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e("RecipeUsage", "Stock update failed", e)
@@ -600,17 +760,21 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             val uid = currentUserId().orEmpty()
             var recipeItems = ingredientDao.getIngredientsForRecipeOnce(recipeId).map { it.toModel() }
-            if (recipeItems.isEmpty()) {
-                val remote = getRecipeIngredientsFromRemote(recipeId)
-                if (remote.isNotEmpty()) {
-                    ingredientDao.insertAll(remote.map { it.toEntity() })
-                    recipeItems = ingredientDao.getIngredientsForRecipeOnce(recipeId).map { it.toModel() }
+            if (recipeItems.isEmpty() && isDeviceOnline()) {
+                try {
+                    val remote = getRecipeIngredientsFromRemote(recipeId)
+                    if (remote.isNotEmpty()) {
+                        ingredientDao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
+                        recipeItems = ingredientDao.getIngredientsForRecipeOnce(recipeId).map { it.toModel() }
+                    }
+                } catch (e: Exception) {
+                    Log.d("RecipeSync", "Offline: recipe ingredients only from cache", e)
                 }
             }
             val masterIngredients = if (uid.isNotBlank()) {
-                masterIngredientDao.getAllForUser(uid).associateBy { it.id }
+                masterIngredientDao.getAllForUser(uid).associateBy { it.ingredientId }
             } else {
-                masterIngredientDao.getAll().associateBy { it.id }
+                masterIngredientDao.getAll().associateBy { it.ingredientId }
             }
             val pantryItems = if (uid.isNotBlank()) {
                 ingredientUserDao.getAllByUser(uid)
@@ -629,14 +793,13 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                             java.time.Instant.ofEpochMilli(batch.expiredDate).atZone(zone).toLocalDate() >= today
                 }
                 val convertibleStocks = stocks.mapNotNull { batch ->
-                    val converted = com.example.smartpantry.Screen.CommunityScreen
-                        .UnitConversionHelper.convert(
-                            amount = batch.quantity ?: 0.0,
-                            fromUnit = batch.quantityUnit.orEmpty(),
-                            toUnit = item.unit.orEmpty(),
-                            unitWeight = master?.weight,
-                            unitWeightUnit = master?.unit
-                        )
+                    val converted = UnitConversionHelper.convert(
+                        amount = batch.quantity ?: 0.0,
+                        fromUnit = batch.quantityUnit.orEmpty(),
+                        toUnit = item.unit.orEmpty(),
+                        unitWeight = master?.weight,
+                        unitWeightUnit = master?.unit
+                    )
                     converted?.takeIf { it.isFinite() && it > 0.0 }?.let { batch to it }
                 }
                 val availableQuantity = convertibleStocks.sumOf { it.second }
@@ -668,7 +831,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         if (recipeItems.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("This recipe has no ingredients."))
         }
-        val masterMap = masterIngredientDao.getAllForUser(uid).associateBy { it.id }
+        val masterMap = masterIngredientDao.getAllForUser(uid).associateBy { it.ingredientId }
         val allBatches = ingredientUserDao.getAllByUser(uid)
         val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
         val today = java.time.LocalDate.now(zone)
@@ -693,14 +856,13 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                         IllegalArgumentException("Invalid quantity for ${master.ingredientName}.")
                     )
                 }
-                val normalizedQty = com.example.smartpantry.Screen.CommunityScreen
-                    .UnitConversionHelper.convert(
-                        amount = rowQty,
-                        fromUnit = rowUnit,
-                        toUnit = requiredUnit,
-                        unitWeight = master.weight,
-                        unitWeightUnit = master.unit
-                    ) ?: return@withContext Result.failure(
+                val normalizedQty = UnitConversionHelper.convert(
+                    amount = rowQty,
+                    fromUnit = rowUnit,
+                    toUnit = requiredUnit,
+                    unitWeight = master.weight,
+                    unitWeightUnit = master.unit
+                ) ?: return@withContext Result.failure(
                     IllegalArgumentException("Cannot combine $rowUnit and $requiredUnit for ${master.ingredientName}.")
                 )
                 requiredQty += normalizedQty
@@ -723,25 +885,23 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 if (remaining <= 1e-6) break
                 val currentQty = batch.quantity ?: 0.0
                 val batchUnit = batch.quantityUnit.orEmpty()
-                val availableInRequiredUnit = com.example.smartpantry.Screen.CommunityScreen
-                    .UnitConversionHelper.convert(
-                        amount = currentQty,
-                        fromUnit = batchUnit,
-                        toUnit = requiredUnit,
-                        unitWeight = master.weight,
-                        unitWeightUnit = master.unit
-                    ) ?: continue
+                val availableInRequiredUnit = UnitConversionHelper.convert(
+                    amount = currentQty,
+                    fromUnit = batchUnit,
+                    toUnit = requiredUnit,
+                    unitWeight = master.weight,
+                    unitWeightUnit = master.unit
+                ) ?: continue
                 if (availableInRequiredUnit <= 0.0) continue
 
                 val deductInRequiredUnit = minOf(availableInRequiredUnit, remaining)
-                val deductInBatchUnit = com.example.smartpantry.Screen.CommunityScreen
-                    .UnitConversionHelper.convert(
-                        amount = deductInRequiredUnit,
-                        fromUnit = requiredUnit,
-                        toUnit = batchUnit,
-                        unitWeight = master.weight,
-                        unitWeightUnit = master.unit
-                    ) ?: return@withContext Result.failure(
+                val deductInBatchUnit = UnitConversionHelper.convert(
+                    amount = deductInRequiredUnit,
+                    fromUnit = requiredUnit,
+                    toUnit = batchUnit,
+                    unitWeight = master.weight,
+                    unitWeightUnit = master.unit
+                ) ?: return@withContext Result.failure(
                     IllegalArgumentException("Cannot convert ${master.ingredientName} from $requiredUnit to $batchUnit.")
                 )
                 if (deductInBatchUnit > currentQty + 1e-6) {
@@ -764,12 +924,21 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
 
         val batchesToUpdate = allBatches.filter { it.id in plannedUpdates }
-            .map { batch -> batch.copy(quantity = plannedUpdates.getValue(batch.id)) }
+            .map { it.copy(quantity = plannedUpdates.getValue(it.id)) }
 
         try {
             batchesToUpdate.forEach { updated ->
-                ingredientUserDao.insert(updated)
-                updateIngredientUser(updated.id, updated.toModel())
+                ingredientUserDao.insert(updated.copy(syncState = "pending_update"))
+
+                if (isDeviceOnline()) {
+                    try {
+                        updateIngredientUser(updated.id, updated.toModel())
+                        ingredientUserDao.insert(updated.copy(syncState = "synced"))
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.d("RecipeUsage", "Offline whole-recipe stock update queued: ${updated.id}", e)
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e("RecipeUsage", "Whole recipe stock update failed", e)
@@ -784,6 +953,9 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         try {
             currentUserId()
                 ?: return@withContext Result.failure(IllegalStateException("Please sign in again."))
+            if (!isDeviceOnline()) {
+                return@withContext Result.failure(IllegalStateException("You need to be online to publish to Community."))
+            }
             val entity = dao.getById(recipeId)
                 ?: return@withContext Result.failure(IllegalStateException("Recipe not found."))
             val recipe = entity.toModel()
@@ -799,7 +971,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             if (ings.isEmpty()) {
                 val remote = getRecipeIngredientsFromRemote(recipeId)
                 if (remote.isNotEmpty()) {
-                    ingredientDao.insertAll(remote.map { it.toEntity() })
+                    ingredientDao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
                     ings = ingredientDao.getIngredientsForRecipeOnce(recipeId)
                 }
             }
@@ -893,22 +1065,35 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 val cleanSteps = s.cookingSteps.map { it.trim() }.filter { it.isNotEmpty() }
-                val newRecipe = Recipe(
-                    recipeName = cleanName,
-                    recipeCategory = s.category.takeIf { it.isNotEmpty() },
-                    isVegan = s.isVegan,
-                    description = s.description.takeIf { it.isNotEmpty() },
-                    cookingSteps = cleanSteps,
-                    createAt = System.currentTimeMillis(),
-                    localRecipeImage = localPath,
-                    recipeImage = null,
-                    userId = currentUserId
-                )
-                val localRecipeId = dao.insert(newRecipe.toEntity())
-                if (ingredients.isNotEmpty()) {
-                    val withFk = ingredients.map { it.copy(id = null, recipeId = localRecipeId) }
-                    ingredientDao.insertAll(withFk.map { it.toEntity() })
+
+                val localRecipeId = withContext(Dispatchers.IO) {
+                    val tempId = dao.getMinLocalId()?.let { if (it >= 0L) -1L else it - 1L } ?: -1L
+                    val newRecipe = Recipe(
+                        recipeId = tempId,
+                        recipeName = cleanName,
+                        recipeCategory = s.category.takeIf { it.isNotEmpty() },
+                        isVegan = s.isVegan,
+                        description = s.description.takeIf { it.isNotEmpty() },
+                        cookingSteps = cleanSteps,
+                        createAt = System.currentTimeMillis(),
+                        localRecipeImage = localPath,
+                        recipeImage = null,
+                        userId = currentUserId
+                    )
+                    dao.insert(newRecipe.toEntity().copy(
+                        syncState = "pending_create",
+                        pendingImagePath = localPath
+                    ))
+
+                    if (ingredients.isNotEmpty()) {
+                        val withFk = ingredients.map { it.copy(id = null, recipeId = tempId) }
+                        ingredientDao.insertAll(withFk.map {
+                            it.toEntity().copy(syncState = "pending_create")
+                        })
+                    }
+                    tempId
                 }
+
                 _uiState.update { it.copy(isSaving = false, saved = true) }
                 yield()
                 _uiState.update {
@@ -921,7 +1106,10 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                         imagePath = null
                     )
                 }
-                pushRecipeToSupabase(localRecipeId)
+
+                if (isDeviceOnline()) {
+                    pushRecipeToSupabase(localRecipeId)
+                }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Create failed", e)
                 _uiState.update { it.copy(isSaving = false, error = com.example.smartpantry.core.userMessage(e)) }
@@ -932,37 +1120,44 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     private suspend fun pushRecipeToSupabase(localRecipeId: Long) = withContext(Dispatchers.IO) {
         val uid = currentUserId() ?: throw IllegalStateException("Please sign in first.")
         val entity = dao.getById(localRecipeId) ?: return@withContext
-        val recipeWithUser = entity.toModel().copy(
-            recipeId = null,
-            userId = entity.userId?.trim()?.takeIf { it.isNotBlank() } ?: uid
-        )
+
         var remoteUrl = entity.recipeImage
-        val localPath = entity.localRecipeImage
+        val localPath = entity.pendingImagePath ?: entity.localRecipeImage
         if (remoteUrl == null && localPath != null) {
             val file = File(localPath)
             if (file.exists()) {
                 remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
             }
         }
+
+        val recipeWithUser = entity.toModel().copy(
+            recipeId = null,
+            userId = entity.userId?.trim()?.takeIf { it.isNotBlank() } ?: uid,
+            recipeImage = remoteUrl
+        )
+
         val savedRemote = try {
-            createRecipe(recipeWithUser.copy(recipeImage = remoteUrl))
+            createRecipe(recipeWithUser)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("RecipeSync", "createRecipe failed", e)
             throw e
         }
+
         val serverRecipeId = savedRemote.recipeId
             ?: throw IllegalStateException("Recipe was created without a server ID.")
+
         val localIngredients = ingredientDao.getIngredientsForRecipeOnce(localRecipeId)
         localIngredients.forEach { local ->
             val created = createRecipeIngredient(local.toModel().copy(id = null, recipeId = serverRecipeId))
             val serverIngredientId = created?.id
             if (serverIngredientId != null) {
-                ingredientDao.replaceId(local.id, local.copy(id = serverIngredientId))
+                ingredientDao.replaceId(local.id, local.copy(id = serverIngredientId, syncState = "synced"))
             }
         }
-        dao.replaceId(localRecipeId, entity.copy(id = serverRecipeId, userId = uid, recipeImage = remoteUrl))
+
+        dao.replaceLocalWithRemote(localRecipeId, savedRemote.toEntity().copy(syncState = "synced", pendingImagePath = null))
     }
 
     fun updateRecipe(recipeId: Long, updated: Recipe) {
@@ -976,6 +1171,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 val uid = currentUserId() ?: return@launch
                 val existing = dao.getById(recipeId) ?: return@launch
                 if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) return@launch
+
                 val finalLocalPath = when {
                     updated.localRecipeImage == null -> existing.localRecipeImage
                     updated.localRecipeImage.startsWith("/data") -> updated.localRecipeImage
@@ -984,23 +1180,32 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     } catch (_: Exception) { existing.localRecipeImage }
                 }
                 val imageChanged = finalLocalPath != existing.localRecipeImage
-                if (imageChanged) deleteLocalImage(existing.localRecipeImage)
-                var remoteUrl = if (imageChanged) null else existing.recipeImage
-                if (remoteUrl == null && finalLocalPath != null) {
-                    val f = File(finalLocalPath)
-                    if (f.exists()) remoteUrl = uploadRecipeImage(Uri.fromFile(f), getApplication())
-                }
-                if (!isSameUser(currentUserId(), uid)) return@launch
+                if (imageChanged) existing.localRecipeImage?.let { deleteLocalImage(it) }
+
                 val merged = updated.copy(
                     recipeId = existing.id,
                     recipeName = cleanName,
                     userId = uid,
                     createAt = existing.createAt,
                     localRecipeImage = finalLocalPath,
-                    recipeImage = remoteUrl
+                    recipeImage = if (imageChanged) null else existing.recipeImage
                 )
-                dao.update(merged.toEntity())
-                updateRecipeRemote(existing.id, merged)
+
+                if (recipeId < 0L) {
+                    dao.insert(merged.toEntity().copy(
+                        syncState = "pending_create",
+                        pendingImagePath = finalLocalPath
+                    ))
+                } else {
+                    dao.insert(merged.toEntity().copy(
+                        syncState = "pending_update",
+                        pendingImagePath = if (imageChanged) finalLocalPath else existing.pendingImagePath
+                    ))
+                }
+
+                if (isDeviceOnline()) {
+                    refreshRecipes(force = true)
+                }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Update failed", e)
             }
@@ -1015,11 +1220,27 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 val uid = currentUserId() ?: return@launch
                 val existing = dao.getById(recipeId) ?: return@launch
                 if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) return@launch
-                deleteLocalImage(existing.localRecipeImage)
-                ingredientDao.deleteByRecipe(recipeId)
-                dao.deleteById(recipeId)
-                deleteIngredientsRemote(existing.id)
-                deleteRecipeRemote(existing.id, uid)
+
+                if (recipeId < 0L) {
+                    existing.localRecipeImage?.let { deleteLocalImage(it) }
+                    ingredientDao.deleteByRecipe(recipeId)
+                    dao.deleteById(recipeId)
+                    return@launch
+                }
+
+                dao.updateSyncState(recipeId, "pending_delete")
+                if (isDeviceOnline()) {
+                    try {
+                        deleteIngredientsRemote(existing.id)
+                        deleteRecipeRemote(existing.id, uid)
+                        existing.localRecipeImage?.let { deleteLocalImage(it) }
+                        ingredientDao.deleteByRecipe(recipeId)
+                        dao.deleteById(recipeId)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.d("RecipeSync", "Offline delete queued: $recipeId", e)
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Delete failed", e)
             }
@@ -1029,20 +1250,31 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     fun addIngredientToRecipe(recipeId: Long, ingredientId: Long, quantity: Double?, unit: String?) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val recipe = dao.getById(recipeId) ?: return@launch
-                val serverRecipeId = recipe.id
+                dao.getById(recipeId) ?: return@launch
+                val tempId = ingredientDao.getMinLocalId()?.let { if (it >= 0L) -1L else it - 1L } ?: -1L
                 val newItem = RecipeIngredient(
-                    id = null,
+                    id = tempId,
                     recipeId = recipeId,
                     ingredientId = ingredientId,
                     quantity = quantity,
                     unit = unit
                 )
-                val localId = ingredientDao.insert(newItem.toEntity())
-                val created = createRecipeIngredient(newItem.copy(id = null, recipeId = serverRecipeId))
-                val serverIngredientId = created?.id
-                if (serverIngredientId != null) {
-                    ingredientDao.replaceId(localId, newItem.copy(id = serverIngredientId).toEntity())
+                ingredientDao.insert(newItem.toEntity().copy(syncState = "pending_create"))
+
+                if (recipeId > 0L && isDeviceOnline()) {
+                    try {
+                        val created = createRecipeIngredient(newItem.copy(id = null, recipeId = recipeId))
+                        val serverIngredientId = created?.id
+                        if (serverIngredientId != null) {
+                            ingredientDao.replaceId(
+                                tempId,
+                                newItem.copy(id = serverIngredientId).toEntity().copy(syncState = "synced")
+                            )
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.d("RecipeSync", "Offline ingredient-add queued", e)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "addIngredient failed", e)
@@ -1055,8 +1287,22 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             try {
                 val existing = ingredientDao.getById(recipeIngredientId) ?: return@launch
                 val merged = existing.toModel().copy(quantity = quantity, unit = unit)
-                ingredientDao.update(merged.toEntity())
-                com.example.smartpantry.storage.remote.updateRecipeIngredient(recipeIngredientId, merged)
+
+                if (recipeIngredientId < 0L) {
+                    ingredientDao.insert(merged.toEntity().copy(syncState = "pending_create"))
+                    return@launch
+                }
+
+                ingredientDao.insert(merged.toEntity().copy(syncState = "pending_update"))
+                if (isDeviceOnline()) {
+                    try {
+                        updateRecipeIngredientRemote(recipeIngredientId, merged)
+                        ingredientDao.insert(merged.toEntity().copy(syncState = "synced"))
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.d("RecipeSync", "Offline ingredient-update queued", e)
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Update ingredient failed", e)
             }
@@ -1066,8 +1312,20 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     fun deleteRecipeIngredient(recipeIngredientId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                ingredientDao.deleteById(recipeIngredientId)
-                deleteIngredientRemote(recipeIngredientId)
+                if (recipeIngredientId < 0L) {
+                    ingredientDao.deleteById(recipeIngredientId)
+                    return@launch
+                }
+                ingredientDao.updateSyncState(recipeIngredientId, "pending_delete")
+                if (isDeviceOnline()) {
+                    try {
+                        deleteIngredientRemote(recipeIngredientId)
+                        ingredientDao.deleteById(recipeIngredientId)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.d("RecipeSync", "Offline ingredient-delete queued", e)
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Delete ingredient failed", e)
             }
@@ -1075,36 +1333,121 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncPendingItems() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val uid = currentUserId() ?: return@launch
-                val all = dao.observeByUser(uid).first()
-                all.filter { it.recipeImage == null }.forEach { pushRecipeToSupabase(it.id) }
-            } catch (e: Exception) {
-                Log.e("RecipeSync", "sync failed", e)
-            }
-        }
+        if (!isDeviceOnline()) return
+        refreshRecipes(force = true)
     }
 
     fun refreshRecipes(force: Boolean = false) {
+        if (!isDeviceOnline()) {
+            Log.d("RecipeSync", "Offline, skipping refreshRecipes.")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val uid = currentUserId() ?: return@launch
             _isLoading.value = true
             try {
                 dao.deleteOtherUsers(uid)
+                masterIngredientDao.deleteOtherUsersPrivate(uid)
+
+                for (row in dao.getPendingCreates(uid)) {
+                    try {
+                        pushRecipeToSupabase(row.id)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.w("RecipeSync", "Pending create failed for ${row.id}", e)
+                    }
+                }
+
+                for (row in dao.getPendingUpdates(uid)) {
+                    try {
+                        var remoteUrl = row.recipeImage
+                        val localPath = row.pendingImagePath ?: row.localRecipeImage
+                        if (remoteUrl.isNullOrBlank() && !localPath.isNullOrBlank()) {
+                            val file = File(localPath)
+                            if (file.exists()) {
+                                remoteUrl = uploadRecipeImage(Uri.fromFile(file), getApplication())
+                            }
+                        }
+                        updateRecipeRemote(row.id, row.toModel().copy(recipeImage = remoteUrl))
+                        deleteIngredientsRemote(row.id)
+
+                        for (local in ingredientDao.getIngredientsForRecipeOnce(row.id)) {
+                            try {
+                                val createdIng = createRecipeIngredient(
+                                    local.toModel().copy(id = null, recipeId = row.id)
+                                )
+                                val serverIngId = createdIng?.id
+                                if (serverIngId != null) {
+                                    ingredientDao.replaceId(
+                                        local.id,
+                                        local.copy(id = serverIngId, syncState = "synced")
+                                    )
+                                } else {
+                                    ingredientDao.updateSyncState(local.id, "synced")
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) {
+                                Log.w("RecipeSync", "Ingredient update failed for ${local.id}", e)
+                            }
+                        }
+                        dao.replaceId(
+                            row.id,
+                            row.copy(syncState = "synced", recipeImage = remoteUrl, pendingImagePath = null)
+                        )
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.w("RecipeSync", "Pending update failed for ${row.id}", e)
+                    }
+                }
+
+                for (row in dao.getPendingDeletes(uid)) {
+                    try {
+                        deleteIngredientsRemote(row.id)
+                        deleteRecipeRemote(row.id, uid)
+                        ingredientDao.deleteByRecipe(row.id)
+                        dao.deleteById(row.id)
+                        row.localRecipeImage?.let { deleteLocalImage(it) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.w("RecipeSync", "Pending delete failed for ${row.id}", e)
+                    }
+                }
+
                 val remote = getRecipes().filter { isSameUser(it.userId, uid) }
                 if (remote.isNotEmpty()) {
-                    dao.insertAll(remote.map { it.toEntity() })
+                    dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
                     remote.forEach { r ->
                         val rId = r.recipeId ?: return@forEach
-                        val remoteIngs = getRecipeIngredientsFromRemote(rId)
-                        ingredientDao.deleteByRecipe(rId)
-                        if (remoteIngs.isNotEmpty()) {
-                            ingredientDao.insertAll(remoteIngs.map { it.toEntity() })
+                        try {
+                            val remoteIngs = getRecipeIngredientsFromRemote(rId)
+                            ingredientDao.deleteByRecipe(rId)
+                            if (remoteIngs.isNotEmpty()) {
+                                ingredientDao.insertAll(remoteIngs.map {
+                                    it.toEntity().copy(syncState = "synced")
+                                })
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            Log.w("RecipeSync", "Ingredient pull failed for $rId", e)
                         }
                     }
                 }
-            } catch (e: Exception) {
+
+                val remoteIds = remote.mapNotNull { it.recipeId }
+                dao.deleteSyncedNotIn(uid, remoteIds)
+
+                remote.forEach { r ->
+                    val rId = r.recipeId ?: return@forEach
+                    try {
+                        val remoteIngIds = getRecipeIngredientsFromRemote(rId).mapNotNull { it.id }
+                        ingredientDao.deleteSyncedNotIn(rId, remoteIngIds)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.w("RecipeSync", "Ingredient prune failed for $rId", e)
+                    }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
                 Log.e("RecipeSync", "Refresh failed", e)
             } finally {
                 _isLoading.value = false
@@ -1127,9 +1470,9 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 val userPantry = if (uid.isNotBlank()) ingredientUserDao.getAllByUser(uid) else ingredientUserDao.getAll()
                 val pantryGrouped = userPantry.groupBy { it.ingredientId }
                 val masterIngredients = if (uid.isNotBlank()) {
-                    masterIngredientDao.getAllForUser(uid).associateBy { it.id }
+                    masterIngredientDao.getAllForUser(uid).associateBy { it.ingredientId }
                 } else {
-                    masterIngredientDao.getAll().associateBy { it.id }
+                    masterIngredientDao.getAll().associateBy { it.ingredientId }
                 }
                 val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
                 val startOfTodayMs = java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -1160,14 +1503,13 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                                     (batch.expiredDate <= 0L || batch.expiredDate >= startOfTodayMs)
                         }
                         val convertedBatches = validBatches.mapNotNull { batch ->
-                            val convertedQty = com.example.smartpantry.Screen.CommunityScreen
-                                .UnitConversionHelper.convert(
-                                    amount = batch.quantity ?: 0.0,
-                                    fromUnit = batch.quantityUnit.orEmpty(),
-                                    toUnit = requiredUnit,
-                                    unitWeight = master?.weight,
-                                    unitWeightUnit = master?.unit
-                                )
+                            val convertedQty = UnitConversionHelper.convert(
+                                amount = batch.quantity ?: 0.0,
+                                fromUnit = batch.quantityUnit.orEmpty(),
+                                toUnit = requiredUnit,
+                                unitWeight = master?.weight,
+                                unitWeightUnit = master?.unit
+                            )
                             convertedQty?.takeIf { it.isFinite() && it > 0.0 }?.let { batch to it }
                         }
                         if (convertedBatches.isEmpty()) {

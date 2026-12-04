@@ -11,7 +11,8 @@ data class RecipeIngredientEntity(
     val recipeId: Long? = null,
     val ingredientId: Long,
     val quantity: Double? = null,
-    val unit: String? = null
+    val unit: String? = null,
+    val syncState: String = "synced"
 )
 
 fun RecipeIngredientEntity.toModel() = RecipeIngredient(

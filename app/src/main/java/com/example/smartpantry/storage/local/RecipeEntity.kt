@@ -25,7 +25,9 @@ data class RecipeEntity(
     val dietaryPreference: String? = null,
     val cookingVideoUrl: String? = null,
     val stepTimersJson: String? = null,
-    val mealTypesJson: String = "[]"
+    val mealTypesJson: String = "[]",
+    val syncState: String = "synced",
+    val pendingImagePath: String? = null
 )
 
 fun RecipeEntity.toModel() = Recipe(

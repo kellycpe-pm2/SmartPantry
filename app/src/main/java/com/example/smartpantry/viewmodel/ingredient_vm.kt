@@ -1,4 +1,3 @@
-
 package com.example.smartpantry.viewmodel
 
 import android.app.Application
@@ -10,6 +9,7 @@ import com.example.smartpantry.Ai.IngredientAiChatMessage
 import com.example.smartpantry.Ai.IngredientAiRepository
 import com.example.smartpantry.Ai.IngredientAiSuggestion
 import com.example.smartpantry.model.Ingredient
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.deleteLocalImage
 import com.example.smartpantry.storage.local.saveImageToInternalStorage
@@ -55,35 +55,13 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     private val dao by lazy { AppDatabase.get(app).ingredientDao() }
 
     private val allowedCategories = listOf(
-        "Vegetable",
-        "Fruit",
-        "Meat",
-        "Poultry",
-        "Seafood",
-        "Dairy & Eggs",
-        "Grains & Noodles",
-        "Legumes & Nuts",
-        "Oils & Fats",
-        "Spices & Herbs",
-        "Condiments & Sauces",
-        "Baking & Sweeteners",
-        "Canned & Jarred",
-        "Frozen Foods",
-        "Beverages",
-        "Other"
+        "Vegetable", "Fruit", "Meat", "Poultry", "Seafood",
+        "Dairy & Eggs", "Grains & Noodles", "Legumes & Nuts",
+        "Oils & Fats", "Spices & Herbs", "Condiments & Sauces",
+        "Baking & Sweeteners", "Canned & Jarred", "Frozen Foods",
+        "Beverages", "Other"
     )
-
-    private val allowedUnits = listOf(
-        "g",
-        "kg",
-        "mL",
-        "L",
-        "pcs",
-        "pack",
-        "bag",
-        "carton",
-        "bunch"
-    )
+    private val allowedUnits = listOf("g", "kg", "mL", "L")
 
     private val activeUserId: Flow<String?> = supabase.auth.sessionStatus
         .map { status ->
@@ -114,15 +92,12 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     _ingredients.value = emptyList()
                     _uiState.value = CreateIngredientUiState()
                 } else {
-                    withContext(Dispatchers.IO) {
-                        dao.deleteOtherUsersPrivate(uid)
-                    }
+                    withContext(Dispatchers.IO) { dao.deleteOtherUsersPrivate(uid) }
                     refreshIngredients(force = true)
                     syncPendingImages()
                 }
             }
         }
-
         viewModelScope.launch {
             activeUserId
                 .flatMapLatest { uid ->
@@ -135,7 +110,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // --- Form Updaters ---
     fun onNameChange(v: String)        = _uiState.update { it.copy(ingredientName = v, error = null) }
     fun onQuantityChange(v: String)    = _uiState.update { it.copy(quantityText = v, error = null) }
     fun onMinExpiryChange(v: String)   = _uiState.update { it.copy(minExpiryDays = v, error = null) }
@@ -152,16 +126,9 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         publishOnCreate = false
         _uiState.update {
             it.copy(
-                ingredientName = "",
-                category = "",
-                quantityText = "",
-                unit = "",
-                description = "",
-                imagePath = null,
-                minExpiryDays = "",
-                maxExpiryDays = "",
-                error = null,
-                saved = false
+                ingredientName = "", category = "", quantityText = "",
+                unit = "", description = "", imagePath = null,
+                minExpiryDays = "", maxExpiryDays = "", error = null, saved = false
             )
         }
     }
@@ -187,41 +154,20 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         val trimmed = raw.trim()
         allowedUnits.firstOrNull { it.equals(trimmed, ignoreCase = true) }?.let { return it }
         return when (trimmed.lowercase()) {
-            "ml" -> "mL"
-            "l" -> "L"
-            "pc", "piece", "pieces" -> "pcs"
-            "packs" -> "pack"
-            "bags" -> "bag"
-            "cartons" -> "carton"
-            "bunches" -> "bunch"
-            else -> "pcs"
+            "ml" -> "mL"; "l" -> "L"; "kg" -> "kg"; "g" -> "g"; else -> "g"
         }
     }
 
-    private fun formatUnitQty(value: Double): String {
-        val clean = value.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
-        return if (clean % 1.0 == 0.0) clean.toInt().toString() else clean.toString()
-    }
+    private fun formatUnitQty(value: Double): String =
+        quantityText(value.takeIf { it.isFinite() && it > 0.0 } ?: 1.0)
 
-    // ==========================================
-    // GEMINI AI INGREDIENT ASSISTANT
-    // ==========================================
     fun openAiAssistant() {
         _uiState.update { it.copy(aiDialogVisible = true, aiError = null, aiTab = "suggestions") }
         if (_uiState.value.ingredientName.isNotBlank()) requestAiSuggestions()
     }
-
-    fun closeAiAssistant() {
-        _uiState.update { it.copy(aiDialogVisible = false, aiError = null) }
-    }
-
-    fun setAiTab(tab: String) {
-        _uiState.update { it.copy(aiTab = tab, aiError = null) }
-    }
-
-    fun onAiChatInputChange(value: String) {
-        _uiState.update { it.copy(aiChatInput = value) }
-    }
+    fun closeAiAssistant() = _uiState.update { it.copy(aiDialogVisible = false, aiError = null) }
+    fun setAiTab(tab: String) = _uiState.update { it.copy(aiTab = tab, aiError = null) }
+    fun onAiChatInputChange(value: String) = _uiState.update { it.copy(aiChatInput = value) }
 
     fun requestAiSuggestions() {
         val ingredientName = _uiState.value.ingredientName.trim()
@@ -230,7 +176,6 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (_uiState.value.aiLoading) return
-
         _uiState.update { it.copy(aiLoading = true, aiError = null, aiSuggestion = null, aiTab = "suggestions") }
         viewModelScope.launch {
             try {
@@ -247,25 +192,20 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyAiSuggestion() {
         val suggestion = _uiState.value.aiSuggestion ?: return
-        val restrictedCategory = restrictCategory(suggestion.category)
-        val restrictedUnit = restrictUnit(suggestion.unit)
-        val filledQuantity = formatUnitQty(suggestion.unitQuantity)
-        val adviceText = suggestion.description.trim()
-
         _uiState.update {
             it.copy(
                 ingredientName = suggestion.normalizedName.trim().ifBlank { it.ingredientName },
-                category = restrictedCategory,
-                quantityText = filledQuantity,
-                unit = restrictedUnit,
+                category = restrictCategory(suggestion.category),
+                quantityText = formatUnitQty(suggestion.unitQuantity),
+                unit = restrictUnit(suggestion.unit),
                 minExpiryDays = suggestion.minExpiryDays.toString(),
                 maxExpiryDays = suggestion.maxExpiryDays.toString(),
-                description = adviceText,
-                aiDialogVisible = false,
-                aiError = null
+                description = suggestion.description.trim(),
+                aiDialogVisible = false, aiError = null
             )
         }
     }
+
     fun sendAiChatMessage() {
         val current = _uiState.value
         val message = current.aiChatInput.trim()
@@ -273,22 +213,18 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         val ingredientName = current.ingredientName.trim()
             .ifBlank { current.aiSuggestion?.normalizedName.orEmpty() }
             .ifBlank { "general pantry ingredients" }
-        val previousHistory = current.aiChatMessages
         val userMessage = IngredientAiChatMessage(role = "user", text = message)
         _uiState.update {
             it.copy(
                 aiChatMessages = it.aiChatMessages + userMessage,
-                aiChatInput = "",
-                aiChatSending = true,
-                aiError = null,
-                aiTab = "chat"
+                aiChatInput = "", aiChatSending = true, aiError = null, aiTab = "chat"
             )
         }
         viewModelScope.launch {
             try {
                 val accessToken = supabase.auth.currentSessionOrNull()?.accessToken
                     ?: throw IllegalStateException("Please sign in again before chatting with AI.")
-                val reply = IngredientAiRepository.chat(accessToken, ingredientName, message, previousHistory)
+                val reply = IngredientAiRepository.chat(accessToken, ingredientName, message, current.aiChatMessages)
                 _uiState.update {
                     it.copy(
                         aiChatMessages = it.aiChatMessages + IngredientAiChatMessage("assistant", reply),
@@ -305,61 +241,48 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     private fun currentUserId(): String? =
         try { supabase.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
 
-    // ==========================================
-    // CREATE (Non-null required Min & Max Shelf Life)
-    // ==========================================
     fun create() {
         val s = _uiState.value
         if (s.isSaving) return
 
         val name = s.ingredientName.trim()
-        if (name.isBlank()) {
-            _uiState.update { it.copy(error = "Ingredient name is required.") }
-            return
-        }
+        if (name.isBlank()) { _uiState.update { it.copy(error = "Ingredient name is required.") }; return }
 
-        val isDuplicate = _ingredients.value.any {
-            it.ingredientName.trim().equals(name, ignoreCase = true)
-        }
-        if (isDuplicate) {
-            _uiState.update { it.copy(error = "An ingredient named \"$name\" already exists.") }
-            return
+        if (s.ingredientName.length > 50) {
+            _uiState.update { it.copy(error = "Name cannot exceed 50 characters.") }; return
         }
 
         val weight: Double? = if (s.quantityText.isNotBlank()) {
             val parsed = s.quantityText.trim().toDoubleOrNull()
             if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
-                _uiState.update { it.copy(error = "Quantity must be a number greater than 0.") }
-                return
+                _uiState.update { it.copy(error = "Quantity must be a number greater than 0.") }; return
             }
             parsed
         } else null
 
         val minParsed = s.minExpiryDays.trim().toIntOrNull()
         if (s.minExpiryDays.isBlank() || minParsed == null || minParsed <= 0 || minParsed > Short.MAX_VALUE) {
-            _uiState.update { it.copy(error = "Min expiry days is required and must be a positive number.") }
-            return
+            _uiState.update { it.copy(error = "Min expiry days is required.") }; return
         }
-
         val maxParsed = s.maxExpiryDays.trim().toIntOrNull()
         if (s.maxExpiryDays.isBlank() || maxParsed == null || maxParsed <= 0 || maxParsed > Short.MAX_VALUE) {
-            _uiState.update { it.copy(error = "Max expiry days is required and must be a positive number.") }
-            return
+            _uiState.update { it.copy(error = "Max expiry days is required.") }; return
         }
-
         if (minParsed > maxParsed) {
-            _uiState.update { it.copy(error = "Min expiry days cannot be greater than max expiry days.") }
-            return
+            _uiState.update { it.copy(error = "Min expiry cannot exceed max expiry.") }; return
+        }
+        if (s.description.length > 5000) {
+            _uiState.update { it.copy(error = "Description cannot exceed 5000 characters.") }; return
         }
 
         val minDays: Short = minParsed.toShort()
         val maxDays: Short = maxParsed.toShort()
 
         val uid = currentUserId()
-        if (uid.isNullOrBlank()) {
-            _uiState.update { it.copy(error = "Please sign in before creating an ingredient.") }
-            return
-        }
+        if (uid.isNullOrBlank()) { _uiState.update { it.copy(error = "Please sign in first.") }; return }
+
+        val shouldPublish = publishOnCreate
+        publishOnCreate = false
 
         _uiState.update { it.copy(isSaving = true, error = null) }
 
@@ -370,14 +293,17 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                         try {
                             if (path.startsWith("/data")) path
                             else saveImageToInternalStorage(getApplication(), Uri.parse(path))
-                        } catch (e: Exception) {
-                            Log.e("IngredientSync", "Image save failed", e)
-                            null
-                        }
+                        } catch (e: Exception) { Log.e("IngredientSync", "Image save failed", e); null }
                     }
                 }
 
-                val ingredient = Ingredient(
+                val tempId = withContext(Dispatchers.IO) {
+                    val min = dao.getMinLocalId() ?: 0L
+                    if (min >= 0L) -1L else min - 1L
+                }
+
+                val draft = Ingredient(
+                    ingredientId = tempId,
                     ingredientName = name,
                     category = s.category.takeIf { it.isNotEmpty() },
                     weight = weight,
@@ -389,12 +315,11 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     maxExpiredDuration = maxDays,
                     createAt = System.currentTimeMillis(),
                     updateAt = System.currentTimeMillis(),
-                    isPublish = publishOnCreate,
+                    isPublish = shouldPublish,
                     userId = uid
                 )
-
-                val localId = dao.insert(ingredient.toEntity())
-                Log.d("IngredientSync", "Saved locally: id=localId,publish=publishOnCreate, image=$persistedPath")
+                // 本地优先写入
+                dao.insert(draft.toEntity().copy(syncState = "pending_create"))
 
                 _uiState.update { it.copy(isSaving = false, saved = true) }
                 yield()
@@ -406,11 +331,8 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
 
-                uploadImageOnly(localId)
-
-                if (publishOnCreate) {
-                    publishIngredientToSupabase(localId)
-                }
+                // 后台尝试同步
+                tryPublishPending(tempId)
             } catch (e: Exception) {
                 Log.e("IngredientSync", "Save failed", e)
                 _uiState.update { it.copy(isSaving = false, error = com.example.smartpantry.core.userMessage(e)) }
@@ -418,50 +340,33 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun uploadImageOnly(localId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
+    private suspend fun tryPublishPending(localId: Long) {
+        withContext(Dispatchers.IO) {
+            val entity = dao.getById(localId) ?: return@withContext
             try {
-                val entity = dao.getById(localId) ?: return@launch
-                val localPath = entity.localImagePath ?: return@launch
-                if (entity.image != null) return@launch
-
-                val file = File(localPath)
-                if (!file.exists()) {
-                    Log.e("IngredientSync", "Local image file missing: $localPath")
-                    return@launch
+                val remoteImageUrl = entity.localImagePath?.let { path ->
+                    val file = File(path)
+                    if (file.exists()) {
+                        try { uploadIngredientImage(Uri.fromFile(file), getApplication()) }
+                        catch (e: Exception) { null }
+                    } else null
                 }
 
-                Log.d("IngredientSync", "Uploading image: ${file.length()} bytes")
-                val remoteUrl = uploadIngredientImage(Uri.fromFile(file), getApplication())
-                Log.d("IngredientSync", "Image uploaded: $remoteUrl")
-
-                if (remoteUrl != null) {
-                    val updated = entity.toModel().copy(image = remoteUrl)
-                    dao.insert(updated.toEntity())
-                }
-            } catch (e: Exception) {
-                Log.e("IngredientSync", "Image upload failed", e)
-            }
-        }
-    }
-
-    private fun publishIngredientToSupabase(localId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val entity = dao.getById(localId) ?: return@launch
-                val model = entity.toModel().copy(isPublish = true)
-                dao.insert(model.toEntity())
-                val created = createIngredient(model)
-                if (created.ingredientId != null && created.ingredientId > 0) {
-                    dao.deleteById(localId)
-                    dao.insert(
-                        created.copy(localImagePath = model.localImagePath ?: created.localImagePath)
-                            .toEntity()
+                val created = createIngredient(
+                    entity.toModel().copy(ingredientId = null, image = remoteImageUrl)
+                )
+                val remoteId = created.ingredientId ?: return@withContext
+                dao.replaceLocalWithRemote(
+                    oldLocalId = localId,
+                    remote = created.toEntity().copy(
+                        syncState = "synced",
+                        localImagePath = entity.localImagePath ?: created.localImagePath
                     )
-                }
-                Log.d("IngredientSync", "Published to Supabase: id=$localId")
+                )
+
+                Log.d("IngredientSync", "Synced: $localId → $remoteId")
             } catch (e: Exception) {
-                Log.e("IngredientSync", "Publish failed", e)
+                Log.w("IngredientSync", "Still pending: $localId", e)
             }
         }
     }
@@ -471,8 +376,23 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val uid = currentUserId() ?: return@launch
                 val all = dao.observeForUser(uid).first()
-                all.filter { it.userId == uid && it.localImagePath != null && it.image == null }
-                    .forEach { uploadImageOnly(it.id) }
+                all.filter {
+                    it.userId == uid &&
+                            it.localImagePath != null &&
+                            it.image == null &&
+                            it.syncState == "synced"
+                }.forEach { entity ->
+                    try {
+                        val file = File(entity.localImagePath!!)
+                        if (!file.exists()) return@forEach
+                        val url = uploadIngredientImage(Uri.fromFile(file), getApplication()) ?: return@forEach
+                        val updated = entity.toModel().copy(image = url)
+                        com.example.smartpantry.storage.remote.updateIngredient(entity.ingredientId, updated)
+                        dao.insert(updated.toEntity())
+                    } catch (e: Exception) {
+                        Log.e("IngredientSync", "Pending image sync failed for ${entity.ingredientId}", e)
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("IngredientSync", "Pending sync failed", e)
             }
@@ -480,6 +400,11 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshIngredients(force: Boolean = false) {
+        if (!isDeviceOnline(getApplication())) {
+            Log.d("IngredientSync", "Device offline, skipping refresh to protect cache.")
+            return
+        }
+
         val uid = currentUserId() ?: return
         val now = System.currentTimeMillis()
         if (!force && (now - lastSyncTime) < syncIntervalMs) return
@@ -488,13 +413,43 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         _isRefreshing.value = true
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    dao.deleteOtherUsersPrivate(uid)
+                withContext(Dispatchers.IO) { dao.deleteOtherUsersPrivate(uid) }
+
+                val pendingCreates = withContext(Dispatchers.IO) { dao.getPendingCreates(uid) }
+                for (row in pendingCreates) {
+                    tryPublishPending(row.ingredientId)
                 }
+
+                val pendingUpdates = withContext(Dispatchers.IO) { dao.getPendingUpdates(uid) }
+                for (row in pendingUpdates) {
+                    try {
+                        com.example.smartpantry.storage.remote.updateIngredient(row.ingredientId, row.toModel())
+                        dao.updateSyncState(row.ingredientId, "synced")
+                        Log.d("IngredientSync", "Replayed update: ${row.ingredientId}")
+                    } catch (e: Exception) {
+                        Log.w("IngredientSync", "Update replay failed: ${row.ingredientId}", e)
+                    }
+                }
+
+                val pendingDeletes = withContext(Dispatchers.IO) { dao.getPendingDeletes(uid) }
+                for (row in pendingDeletes) {
+                    try {
+                        com.example.smartpantry.storage.remote.deleteIngredient(row.ingredientId)
+                        dao.deleteById(row.ingredientId)
+                        Log.d("IngredientSync", "Replayed delete: ${row.ingredientId}")
+                    } catch (e: Exception) {
+                        Log.w("IngredientSync", "Delete replay failed: ${row.ingredientId}", e)
+                    }
+                }
+
                 val remote = getIngredients()
                 if (remote.isNotEmpty()) {
-                    dao.insertAll(remote.map { it.toEntity() })
+                    dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
                 }
+
+                val remoteIds = remote.mapNotNull { it.ingredientId }.toSet()
+                withContext(Dispatchers.IO) { dao.deleteSyncedNotIn(uid, remoteIds) }
+
                 lastSyncTime = System.currentTimeMillis()
             } catch (e: Exception) {
                 Log.e("IngredientSync", "Refresh failed", e)
@@ -505,22 +460,17 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateIngredient(id: Long?, updated: Ingredient) {
-        if (id == null || id <= 0L) return
+        if (id == null || id == 0L) return
         val cleanName = updated.ingredientName.trim()
-        if (cleanName.isBlank()) return
+        if (cleanName.isBlank()) { _uiState.update { it.copy(error = "Ingredient name is required.") }; return }
 
-        val isDuplicate = _ingredients.value.any {
-            it.ingredientId != id && it.ingredientName.trim().equals(cleanName, ignoreCase = true)
+        if (updated.weight != null && (!updated.weight.isFinite() || updated.weight <= 0.0)) {
+            _uiState.update { it.copy(error = "Quantity must be a number greater than 0.") }; return
         }
-        if (isDuplicate) {
-            _uiState.update { it.copy(error = "An ingredient named \"$cleanName\" already exists.") }
-            return
-        }
-
-        if (updated.weight != null && (!updated.weight.isFinite() || updated.weight <= 0.0)) return
-        val minD = updated.minExpiredDuration ?: return
-        val maxD = updated.maxExpiredDuration ?: return
-        if (minD <= 0 || maxD <= 0 || minD > maxD) return
+        val minD = updated.minExpiredDuration; val maxD = updated.maxExpiredDuration
+        if (minD == null || maxD == null) { _uiState.update { it.copy(error = "Min and max expiry days are required.") }; return }
+        if (minD <= 0 || maxD <= 0) { _uiState.update { it.copy(error = "Expiry days must be positive.") }; return }
+        if (minD > maxD) { _uiState.update { it.copy(error = "Min expiry cannot exceed max expiry.") }; return }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -528,17 +478,31 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                 val existing = dao.getById(id) ?: return@launch
                 if (existing.userId != uid) return@launch
 
-                val merged = updated.copy(
-                    ingredientId = id,
-                    ingredientName = cleanName,
-                    userId = uid,
+                if (id < 0L) {
+                    dao.insert(updated.copy(
+                        ingredientId = id, userId = uid, updateAt = System.currentTimeMillis()
+                    ).toEntity().copy(syncState = "pending_create"))
+                    return@launch
+                }
+
+                dao.insert(updated.copy(
+                    ingredientId = id, ingredientName = cleanName, userId = uid,
                     updateAt = System.currentTimeMillis()
-                )
-                dao.insert(merged.toEntity())
-                com.example.smartpantry.storage.remote.updateIngredient(id, merged)
-                refreshIngredients(force = true)
+                ).toEntity().copy(syncState = "pending_update"))
+
+                try {
+                    com.example.smartpantry.storage.remote.updateIngredient(id, updated)
+                    dao.insert(updated.copy(
+                        ingredientId = id, ingredientName = cleanName, userId = uid,
+                        updateAt = System.currentTimeMillis()
+                    ).toEntity().copy(syncState = "synced"))
+                    refreshIngredients(force = true)
+                } catch (e: Exception) {
+                    Log.d("IngredientSync", "Offline update queued: id=$id")
+                }
             } catch (e: Exception) {
                 Log.e("IngredientSync", "Update failed", e)
+                _uiState.update { it.copy(error = "No internet connection. Reconnect to update.") }
             }
         }
     }
@@ -550,12 +514,24 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                 val existing = dao.getById(id) ?: return@launch
                 if (existing.userId != uid) return@launch
 
-                deleteLocalImage(existing.localImagePath)
-                dao.deleteById(id)
-                com.example.smartpantry.storage.remote.deleteIngredient(id)
-                refreshIngredients(force = true)
+                if (id < 0L) {
+                    deleteLocalImage(existing.localImagePath)
+                    dao.deleteById(id)
+                    return@launch
+                }
+
+                dao.updateSyncState(id, "pending_delete")
+
+                try {
+                    com.example.smartpantry.storage.remote.deleteIngredient(id)
+                    deleteLocalImage(existing.localImagePath)
+                    dao.deleteById(id)
+                } catch (e: Exception) {
+                    Log.d("IngredientSync", "Offline delete queued: $id")
+                }
             } catch (e: Exception) {
                 Log.e("IngredientSync", "Delete failed", e)
+                _uiState.update { it.copy(error = "Failed to delete. Try again.") }
             }
         }
     }
@@ -567,37 +543,37 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                 val existing = dao.getById(id) ?: return@launch
                 if (existing.userId != uid) return@launch
 
-                val newState = targetPublish ?: !(ing.isPublish ?: false)
-                val updated = ing.copy(
-                    ingredientId = id,
+                val currentPublish = existing.toModel().isPublish ?: false
+                val newState = targetPublish ?: !currentPublish
+                val updated = existing.toModel().copy(
                     isPublish = newState,
-                    userId = uid,
                     updateAt = System.currentTimeMillis()
                 )
-                dao.insert(updated.toEntity())
 
-                if (newState) {
-                    uploadImageOnly(id)
-                    val created = createIngredient(updated)
-                    if (created.ingredientId != null && created.ingredientId > 0 && created.ingredientId != id) {
-                        dao.deleteById(id)
-                        dao.insert(
-                            created.copy(localImagePath = updated.localImagePath ?: created.localImagePath)
-                                .toEntity()
-                        )
-                    }
-                    Log.d("IngredientSync", "Published to Supabase: localId=id,remoteId={created.ingredientId}")
-                } else {
-                    com.example.smartpantry.storage.remote.deleteIngredient(id)
-                    Log.d("IngredientSync", "Unpublished from Supabase: id=$id")
+                if (id < 0L) {
+                    dao.insert(updated.copy(ingredientId = id).toEntity().copy(syncState = "pending_create"))
+                    return@launch
+                }
+
+                dao.insert(updated.toEntity().copy(syncState = "pending_update"))
+
+                try {
+                    com.example.smartpantry.storage.remote.updateIngredient(id, updated)
+                    dao.insert(updated.toEntity().copy(syncState = "synced"))
+                } catch (e: Exception) {
+                    Log.d("IngredientSync", "Offline publish toggle queued: id=$id")
                 }
             } catch (e: Exception) {
                 Log.e("IngredientSync", "Toggle publish failed", e)
-                _uiState.update {
-                    it.copy(error = e.localizedMessage ?: "Failed to sync publish status to Supabase.")
-                }
+                _uiState.update { it.copy(error = "No internet connection. Reconnect to change status.") }
             }
         }
     }
 }
-
+private fun isDeviceOnline(context: android.content.Context): Boolean {
+    val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}

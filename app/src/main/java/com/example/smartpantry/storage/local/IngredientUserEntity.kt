@@ -7,7 +7,7 @@ import com.example.smartpantry.model.IngredientUser
 
 @Entity(tableName = "ingredient_user")
 data class IngredientUserEntity(
-    @PrimaryKey(autoGenerate = true) @ColumnInfo(name = "IngredientUser_Id") val id: Long = 0,
+    @PrimaryKey @ColumnInfo(name = "IngredientUser_Id") val id: Long,
     @ColumnInfo(name = "created_at") val createdAt: String? = null,
     val quantity: Double? = null,
     @ColumnInfo(name = "quantity_unit") val quantityUnit: String? = null,
@@ -19,7 +19,8 @@ data class IngredientUserEntity(
     @ColumnInfo(name = "purchase_date") val purchaseDate: String? = null,
     @ColumnInfo(name = "note") val note: String? = null,
     @ColumnInfo(name = "batch_name") val batchName: String? = null,
-    @ColumnInfo(name = "photo_path") val photoPath: String? = null
+    @ColumnInfo(name = "photo_path") val photoPath: String? = null,
+    @ColumnInfo(name = "syncState", defaultValue = "synced") val syncState: String = "synced" // 新增
 )
 
 fun IngredientUserEntity.toModel() = IngredientUser(

@@ -4,18 +4,19 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface IngredientUserDao {
 
-    @Query("SELECT * FROM ingredient_user WHERE user_id = :userId ORDER BY expiredDate ASC")
+    @Query("SELECT * FROM ingredient_user WHERE user_id = :userId AND syncState != 'pending_delete' ORDER BY expiredDate ASC")
     fun observeByUser(userId: String): Flow<List<IngredientUserEntity>>
 
     @Query("SELECT * FROM ingredient_user ORDER BY expiredDate ASC")
     fun observeAll(): Flow<List<IngredientUserEntity>>
 
-    @Query("SELECT * FROM ingredient_user WHERE user_id = :userId ORDER BY expiredDate ASC")
+    @Query("SELECT * FROM ingredient_user WHERE user_id = :userId AND syncState != 'pending_delete' ORDER BY expiredDate ASC")
     suspend fun getAllByUser(userId: String): List<IngredientUserEntity>
 
     @Query("SELECT * FROM ingredient_user ORDER BY expiredDate ASC")
@@ -35,4 +36,31 @@ interface IngredientUserDao {
 
     @Query("DELETE FROM ingredient_user WHERE user_id IS NOT NULL AND user_id != :activeUserId")
     suspend fun deleteOtherUsers(activeUserId: String)
+
+    @Query("SELECT MIN(IngredientUser_Id) FROM ingredient_user WHERE IngredientUser_Id < 0")
+    suspend fun getMinLocalId(): Long?
+
+    @Query("SELECT * FROM ingredient_user WHERE user_id = :uid AND syncState = 'pending_create'")
+    suspend fun getPendingCreates(uid: String): List<IngredientUserEntity>
+
+    @Query("SELECT * FROM ingredient_user WHERE user_id = :uid AND syncState = 'pending_delete'")
+    suspend fun getPendingDeletes(uid: String): List<IngredientUserEntity>
+
+    @Query("UPDATE ingredient_user SET syncState = :state WHERE IngredientUser_Id = :id")
+    suspend fun updateSyncState(id: Long, state: String)
+
+    @Transaction
+    suspend fun replaceLocalWithRemote(oldLocalId: Long, remote: IngredientUserEntity) {
+        deleteById(oldLocalId)
+        insert(remote)
+    }
+
+    @Query("""
+        DELETE FROM ingredient_user
+        WHERE user_id = :uid
+          AND syncState = 'synced'
+          AND IngredientUser_Id > 0
+          AND IngredientUser_Id NOT IN (:keepIds)
+    """)
+    suspend fun deleteSyncedNotIn(uid: String, keepIds: Set<Long>)
 }

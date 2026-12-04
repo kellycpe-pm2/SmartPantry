@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
@@ -403,6 +404,10 @@ fun InventoryScreen(
     val isLoading by vm.isLoading.collectAsState()
     val haptics = LocalHapticFeedback.current
     val currentLocale = LocalLocale.current.platformLocale
+    val context = LocalContext.current
+
+    // ✅ Added SnackbarHostState for offline messages
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var undoMessage by remember { mutableStateOf<String?>(null) }
     var undoBatches by remember { mutableStateOf<List<IngredientUser>>(emptyList()) }
@@ -447,8 +452,22 @@ fun InventoryScreen(
     var isRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
+    // ✅ Updated onRefresh to check connectivity and show a Snackbar if offline
     val onRefresh: () -> Unit = {
         coroutineScope.launch {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val network = cm?.activeNetwork
+            val caps = cm?.getNetworkCapabilities(network)
+            val isOnline = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+            if (!isOnline) {
+                snackbarHostState.showSnackbar(
+                    message = "You are offline. Showing local pantry items.",
+                    duration = SnackbarDuration.Short
+                )
+                return@launch
+            }
+
             isRefreshing = true
             try {
                 vm.refreshData()
@@ -521,6 +540,7 @@ fun InventoryScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = cs.background,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }, // ✅ Added SnackbarHost
             topBar = {
                 SmartPantrySectionHeader(
                     title = "My pantry",

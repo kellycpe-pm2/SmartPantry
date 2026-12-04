@@ -23,13 +23,26 @@ interface Recipe_IngredientDao {
     @Query("SELECT * FROM recipe_ingredient WHERE id = :id")
     suspend fun getById(id: Long): RecipeIngredientEntity?
 
+    @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState = 'pending_create'")
+    suspend fun getPendingCreates(recipeId: Long): List<RecipeIngredientEntity>
+
+    @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState = 'pending_delete'")
+    suspend fun getPendingDeletes(recipeId: Long): List<RecipeIngredientEntity>
+
+    @Query("SELECT MIN(id) FROM recipe_ingredient")
+    suspend fun getMinLocalId(): Long?
+
+    @Query("UPDATE recipe_ingredient SET syncState = :state WHERE id = :id")
+    suspend fun updateSyncState(id: Long, state: String)
+
+    @Query("DELETE FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState = 'synced' AND id NOT IN (:remoteIds)")
+    suspend fun deleteSyncedNotIn(recipeId: Long, remoteIds: List<Long>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: RecipeIngredientEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entities: List<RecipeIngredientEntity>)
-
-
 
     @Update
     suspend fun update(entity: RecipeIngredientEntity)

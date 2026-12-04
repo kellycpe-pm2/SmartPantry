@@ -1,4 +1,3 @@
-
 package com.example.smartpantry.Screen.CommunityScreen
 
 import kotlinx.serialization.json.JsonObject
@@ -9,9 +8,7 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 
-enum class UnitFamily {
-    MASS, VOLUME, COUNT, OTHER
-}
+enum class UnitFamily { MASS, VOLUME, COUNT, OTHER }
 
 data class NormalizedUnit(
     val canonical: String,
@@ -19,7 +16,23 @@ data class NormalizedUnit(
     val factorToBase: BigDecimal
 )
 
+data class StockEvaluation(
+    val comparable: Boolean,
+    val sufficient: Boolean,
+    val requiredInReqUnit: Double,
+    val requiredInStockUnit: Double,
+    val availableInReqUnit: Double,
+    val missingInReqUnit: Double,
+    val missingInStockUnit: Double,
+    val remainingStockInStockUnit: Double,
+    val displayUnit: String,
+    val stockDisplayUnit: String
+)
+
 object UnitConversionHelper {
+
+    private const val SCALE = 6
+    private val EPSILON = 1e-6
 
     private val aliasMap: Map<String, NormalizedUnit> = mapOf(
         // Mass: base unit = g
@@ -64,7 +77,6 @@ object UnitConversionHelper {
             .lowercase()
             .replace(".", "")
             .replace(Regex("\\s+"), " ")
-
         return aliasMap[cleaned] ?: NormalizedUnit(
             canonical = cleaned,
             family = UnitFamily.OTHER,
@@ -77,49 +89,39 @@ object UnitConversionHelper {
 
     fun formatQuantity(value: Double): String {
         if (!value.isFinite()) return "0"
+        if (value == 0.0) return "0"
         return BigDecimal.valueOf(value)
             .stripTrailingZeros()
             .toPlainString()
     }
 
-    /**
-     * Reads the reference quantity and unit from the master ingredient.
-     *
-     * Example:
-     * weight = 130
-     * unit = "g"
-     *
-     * Means 1 pcs = 130 g when converting individual pieces.
-     */
     fun resolveUnitQuantity(
         catalogRow: JsonObject?,
-        fromUnit: String,
-        toUnit: String,
         fallbackGramsPerPiece: Double = 0.0
-    ): Pair<Double?, String?> {
+    ): Pair<Double, String>? {
+        if (catalogRow == null) {
+            return fallbackGramsPerPiece
+                .takeIf { it.isFinite() && it > 0.0 }
+                ?.let { it to "g" }
+        }
 
-        val qty = catalogRow?.get("unitQuantity")
-            ?.jsonPrimitive?.doubleOrNull
-            ?: catalogRow?.get("unitWeight")
-                ?.jsonPrimitive?.doubleOrNull
-            ?: catalogRow?.get("defaultUnitQuantity")
-                ?.jsonPrimitive?.doubleOrNull
-            ?: catalogRow?.get("weight")
-                ?.jsonPrimitive?.doubleOrNull
-            ?: fallbackGramsPerPiece.takeIf {
-                it.isFinite() && it > 0.0
-            }
+        val qty = catalogRow["unitQuantity"]?.jsonPrimitive?.doubleOrNull
+            ?: catalogRow["unitWeight"]?.jsonPrimitive?.doubleOrNull
+            ?: catalogRow["defaultUnitQuantity"]?.jsonPrimitive?.doubleOrNull
+            ?: catalogRow["weight"]?.jsonPrimitive?.doubleOrNull
 
-        val unit = catalogRow?.get("unitQuantityUnit")
-            ?.jsonPrimitive?.contentOrNull
-            ?: catalogRow?.get("unitWeightUnit")
-                ?.jsonPrimitive?.contentOrNull
-            ?: catalogRow?.get("defaultUnitQuantityUnit")
-                ?.jsonPrimitive?.contentOrNull
-            ?: catalogRow?.get("unit")
-                ?.jsonPrimitive?.contentOrNull
+        val unit = catalogRow["unitQuantityUnit"]?.jsonPrimitive?.contentOrNull
+            ?: catalogRow["unitWeightUnit"]?.jsonPrimitive?.contentOrNull
+            ?: catalogRow["defaultUnitQuantityUnit"]?.jsonPrimitive?.contentOrNull
+            ?: catalogRow["unit"]?.jsonPrimitive?.contentOrNull
 
-        return qty to unit
+        if (qty != null && qty.isFinite() && qty > 0.0 && !unit.isNullOrBlank()) {
+            return qty to unit
+        }
+
+        return fallbackGramsPerPiece
+            .takeIf { it.isFinite() && it > 0.0 }
+            ?.let { it to "g" }
     }
 
     fun convert(
@@ -127,21 +129,20 @@ object UnitConversionHelper {
         fromUnit: String,
         toUnit: String,
         unitWeight: Double? = null,
-        unitWeightUnit: String? = null
+        unitWeightUnit: String? = null,
+        allowMassVolumeOneToOne: Boolean = true
     ): Double? {
-
         if (!amount.isFinite()) return null
-
         val weight = unitWeight
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { BigDecimal.valueOf(it) }
-
         return convert(
             amount = BigDecimal.valueOf(amount),
             fromUnit = fromUnit,
             toUnit = toUnit,
             unitWeight = weight,
-            unitWeightUnit = unitWeightUnit
+            unitWeightUnit = unitWeightUnit,
+            allowMassVolumeOneToOne = allowMassVolumeOneToOne
         )?.toDouble()
     }
 
@@ -150,104 +151,52 @@ object UnitConversionHelper {
         fromUnit: String,
         toUnit: String,
         unitWeight: BigDecimal? = null,
-        unitWeightUnit: String? = null
+        unitWeightUnit: String? = null,
+        allowMassVolumeOneToOne: Boolean = true
     ): BigDecimal? {
-
         val src = normalizeUnit(fromUnit)
         val dst = normalizeUnit(toUnit)
 
-        if (src.canonical.isBlank() || dst.canonical.isBlank()) {
-            return null
+        if (src.canonical.isBlank() || dst.canonical.isBlank()) return null
+        if (src.canonical == dst.canonical) return amount.stripTrailingZeros()
+
+        val isSrcMeasurable = src.family == UnitFamily.MASS || src.family == UnitFamily.VOLUME
+        val isDstMeasurable = dst.family == UnitFamily.MASS || dst.family == UnitFamily.VOLUME
+
+        // MASS <-> MASS, VOLUME <-> VOLUME, or MASS <-> VOLUME (1 g = 1 ml)
+        if (isSrcMeasurable && isDstMeasurable) {
+            if (src.family != dst.family && !allowMassVolumeOneToOne) return null
+            val inBase = amount.multiply(src.factorToBase, MathContext.DECIMAL64)
+            return inBase.divide(dst.factorToBase, SCALE, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
         }
 
-        // Same exact unit, including pack -> pack or pcs -> pcs.
-        if (src.canonical == dst.canonical) {
-            return amount.stripTrailingZeros()
-        }
-
-        // MASS -> MASS or VOLUME -> VOLUME
-        if (
-            src.family == dst.family &&
-            (src.family == UnitFamily.MASS ||
-                    src.family == UnitFamily.VOLUME)
-        ) {
-            val inBase = amount.multiply(
-                src.factorToBase,
-                MathContext.DECIMAL64
-            )
-
-            return inBase.divide(
-                dst.factorToBase,
-                6,
-                RoundingMode.HALF_UP
-            ).stripTrailingZeros()
-        }
-
-        val validWeight = unitWeight?.takeIf {
-            it > BigDecimal.ZERO
-        } ?: return null
-
+        val validWeight = unitWeight?.takeIf { it > BigDecimal.ZERO } ?: return null
         val refUnitRaw = unitWeightUnit?.trim().orEmpty()
         if (refUnitRaw.isBlank()) return null
-
         val refNorm = normalizeUnit(refUnitRaw)
+        val isRefMeasurable = refNorm.family == UnitFamily.MASS || refNorm.family == UnitFamily.VOLUME
+        if (!isRefMeasurable) return null
 
-        // Only individual pieces can use the ingredient reference weight.
-        // pack, bag, carton and bunch are deliberately excluded.
-
-        // pcs -> MASS / VOLUME
-        if (
-            src.canonical == "pcs" &&
-            (dst.family == UnitFamily.MASS ||
-                    dst.family == UnitFamily.VOLUME)
-        ) {
-            if (refNorm.family != dst.family) return null
-
-            val totalInReferenceUnit = amount.multiply(
-                validWeight,
-                MathContext.DECIMAL64
-            )
-
-            val inBase = totalInReferenceUnit.multiply(
-                refNorm.factorToBase,
-                MathContext.DECIMAL64
-            )
-
-            return inBase.divide(
-                dst.factorToBase,
-                6,
-                RoundingMode.HALF_UP
-            ).stripTrailingZeros()
+        // pcs -> MASS / VOLUME (supports g, kg, ml, l)
+        if (src.canonical == "pcs" && isDstMeasurable) {
+            if (refNorm.family != dst.family && !allowMassVolumeOneToOne) return null
+            val totalInRefUnit = amount.multiply(validWeight, MathContext.DECIMAL64)
+            val inBase = totalInRefUnit.multiply(refNorm.factorToBase, MathContext.DECIMAL64)
+            return inBase.divide(dst.factorToBase, SCALE, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
         }
 
-        // MASS / VOLUME -> pcs
-        if (
-            (src.family == UnitFamily.MASS ||
-                    src.family == UnitFamily.VOLUME) &&
-            dst.canonical == "pcs"
-        ) {
-            if (refNorm.family != src.family) return null
-
-            val sourceInBase = amount.multiply(
-                src.factorToBase,
-                MathContext.DECIMAL64
-            )
-
-            val perPieceInBase = validWeight.multiply(
-                refNorm.factorToBase,
-                MathContext.DECIMAL64
-            )
-
+        // MASS / VOLUME -> pcs (supports g, kg, ml, l)
+        if (isSrcMeasurable && dst.canonical == "pcs") {
+            if (refNorm.family != src.family && !allowMassVolumeOneToOne) return null
+            val sourceInBase = amount.multiply(src.factorToBase, MathContext.DECIMAL64)
+            val perPieceInBase = validWeight.multiply(refNorm.factorToBase, MathContext.DECIMAL64)
             if (perPieceInBase <= BigDecimal.ZERO) return null
-
-            return sourceInBase.divide(
-                perPieceInBase,
-                6,
-                RoundingMode.HALF_UP
-            ).stripTrailingZeros()
+            return sourceInBase.divide(perPieceInBase, SCALE, RoundingMode.HALF_UP)
+                .stripTrailingZeros()
         }
 
-        // No conversion for incompatible or unknown units.
         return null
     }
 
@@ -258,79 +207,57 @@ object UnitConversionHelper {
         catalogRow: JsonObject? = null,
         fallbackGramsPerPiece: Double = 0.0
     ): String? {
-
         val previous = canonicalUnitName(previousUnit)
         val target = canonicalUnitName(targetUnit)
-
         if (previous == target) return null
 
         val amount = currentQuantityText.trim().toDoubleOrNull()
             ?.takeIf { it.isFinite() }
             ?: return null
 
-        val (weight, weightUnit) = resolveUnitQuantity(
-            catalogRow = catalogRow,
-            fromUnit = previous,
-            toUnit = target,
-            fallbackGramsPerPiece = fallbackGramsPerPiece
-        )
+        val ref = resolveUnitQuantity(catalogRow, fallbackGramsPerPiece)
 
         val converted = convert(
             amount = amount,
             fromUnit = previous,
             toUnit = target,
-            unitWeight = weight,
-            unitWeightUnit = weightUnit
+            unitWeight = ref?.first,
+            unitWeightUnit = ref?.second
         ) ?: return null
 
-        return if (converted.isFinite()) {
-            formatQuantity(converted)
-        } else {
-            null
-        }
+        return if (converted.isFinite()) formatQuantity(converted) else null
     }
 
-    fun prepareInventorySave(
+
+        fun prepareInventorySave(
         inputQuantityText: String,
         selectedUnit: String,
         catalogRow: JsonObject? = null,
         storageUnit: String? = null,
         fallbackGramsPerPiece: Double = 0.0
     ): Pair<Double, String>? {
-
-        val rawQty = inputQuantityText.trim().toDoubleOrNull()
-            ?: return null
-
+        val rawQty = inputQuantityText.trim().toDoubleOrNull() ?: return null
         if (!rawQty.isFinite() || rawQty <= 0.0) return null
 
         val selected = canonicalUnitName(selectedUnit)
-
         val target = storageUnit
             ?.takeIf { it.isNotBlank() }
             ?.let { canonicalUnitName(it) }
             ?: selected
 
-        if (selected == target) {
-            return rawQty to selected
-        }
+        if (selected == target) return rawQty to selected
 
-        val (weight, weightUnit) = resolveUnitQuantity(
-            catalogRow = catalogRow,
-            fromUnit = selected,
-            toUnit = target,
-            fallbackGramsPerPiece = fallbackGramsPerPiece
-        )
+        val ref = resolveUnitQuantity(catalogRow, fallbackGramsPerPiece)
 
         val converted = convert(
             amount = rawQty,
             fromUnit = selected,
             toUnit = target,
-            unitWeight = weight,
-            unitWeightUnit = weightUnit
+            unitWeight = ref?.first,
+            unitWeightUnit = ref?.second
         ) ?: return null
 
         if (!converted.isFinite() || converted <= 0.0) return null
-
         return converted to target
     }
 
@@ -346,6 +273,23 @@ object UnitConversionHelper {
         val reqNorm = normalizeUnit(requiredUnit)
         val invNorm = normalizeUnit(inventoryUnit)
 
+        fun failFallback(
+            requiredInStock: Double = 0.0,
+            missingInStock: Double = 0.0,
+            remainingInStock: Double = inventoryQty.coerceAtLeast(0.0)
+        ) = StockEvaluation(
+            comparable = false,
+            sufficient = false,
+            requiredInReqUnit = requiredQty,
+            requiredInStockUnit = requiredInStock,
+            availableInReqUnit = 0.0,
+            missingInReqUnit = requiredQty.coerceAtLeast(0.0),
+            missingInStockUnit = missingInStock,
+            remainingStockInStockUnit = remainingInStock,
+            displayUnit = reqNorm.canonical,
+            stockDisplayUnit = invNorm.canonical
+        )
+
         val requiredInInventoryUnit = convert(
             amount = requiredQty,
             fromUnit = requiredUnit,
@@ -360,23 +304,11 @@ object UnitConversionHelper {
             !requiredQty.isFinite() ||
             !inventoryQty.isFinite()
         ) {
-            return StockEvaluation(
-                comparable = false,
-                sufficient = false,
-                requiredInReqUnit = requiredQty,
-                requiredInStockUnit = 0.0,
-                availableInReqUnit = 0.0,
-                missingInReqUnit = requiredQty.coerceAtLeast(0.0),
-                missingInStockUnit = 0.0,
-                remainingStockInStockUnit = inventoryQty.coerceAtLeast(0.0),
-                displayUnit = reqNorm.canonical,
-                stockDisplayUnit = invNorm.canonical
-            )
+            return failFallback()
         }
 
         val missingInStockUnit =
             (requiredInInventoryUnit - inventoryQty).coerceAtLeast(0.0)
-
         val remainingInStockUnit =
             (inventoryQty - requiredInInventoryUnit).coerceAtLeast(0.0)
 
@@ -386,17 +318,10 @@ object UnitConversionHelper {
             toUnit = requiredUnit,
             unitWeight = defaultUnitQuantity,
             unitWeightUnit = defaultUnitQuantityUnit
-        ) ?: return StockEvaluation(
-            comparable = false,
-            sufficient = false,
-            requiredInReqUnit = requiredQty,
-            requiredInStockUnit = requiredInInventoryUnit,
-            availableInReqUnit = 0.0,
-            missingInReqUnit = requiredQty.coerceAtLeast(0.0),
-            missingInStockUnit = missingInStockUnit,
-            remainingStockInStockUnit = remainingInStockUnit,
-            displayUnit = reqNorm.canonical,
-            stockDisplayUnit = invNorm.canonical
+        ) ?: return failFallback(
+            requiredInStock = requiredInInventoryUnit,
+            missingInStock = missingInStockUnit,
+            remainingInStock = remainingInStockUnit
         )
 
         val availableInRequiredUnit = convert(
@@ -405,22 +330,15 @@ object UnitConversionHelper {
             toUnit = requiredUnit,
             unitWeight = defaultUnitQuantity,
             unitWeightUnit = defaultUnitQuantityUnit
-        ) ?: return StockEvaluation(
-            comparable = false,
-            sufficient = false,
-            requiredInReqUnit = requiredQty,
-            requiredInStockUnit = requiredInInventoryUnit,
-            availableInReqUnit = 0.0,
-            missingInReqUnit = requiredQty.coerceAtLeast(0.0),
-            missingInStockUnit = missingInStockUnit,
-            remainingStockInStockUnit = remainingInStockUnit,
-            displayUnit = reqNorm.canonical,
-            stockDisplayUnit = invNorm.canonical
+        ) ?: return failFallback(
+            requiredInStock = requiredInInventoryUnit,
+            missingInStock = missingInStockUnit,
+            remainingInStock = remainingInStockUnit
         )
 
         return StockEvaluation(
             comparable = true,
-            sufficient = missingInStockUnit <= 1e-6,
+            sufficient = missingInStockUnit <= EPSILON,
             requiredInReqUnit = requiredQty,
             requiredInStockUnit = requiredInInventoryUnit,
             availableInReqUnit = availableInRequiredUnit,
@@ -440,7 +358,6 @@ object UnitConversionHelper {
         unitWeight: Double? = null,
         unitWeightUnit: String? = null
     ): Double? {
-
         val requiredInInventoryUnit = convert(
             amount = requiredQty,
             fromUnit = requiredUnit,
@@ -449,21 +366,66 @@ object UnitConversionHelper {
             unitWeightUnit = unitWeightUnit
         ) ?: return null
 
-        if (inventoryQty + 1e-6 < requiredInInventoryUnit) return null
-
+        if (inventoryQty + EPSILON < requiredInInventoryUnit) return null
         return (inventoryQty - requiredInInventoryUnit).coerceAtLeast(0.0)
     }
 }
 
-data class StockEvaluation(
-    val comparable: Boolean,
-    val sufficient: Boolean,
-    val requiredInReqUnit: Double,
-    val requiredInStockUnit: Double,
-    val availableInReqUnit: Double,
-    val missingInReqUnit: Double,
-    val missingInStockUnit: Double,
-    val remainingStockInStockUnit: Double,
-    val displayUnit: String,
-    val stockDisplayUnit: String
-)
+fun convertQuantityTextForUi(
+    currentText: String,
+    fromUnit: String,
+    toUnit: String,
+    unitQuantity: Double? = null,
+    unitQuantityUnit: String? = null
+): String {
+    if (fromUnit.trim().equals(toUnit.trim(), ignoreCase = true)) return currentText
+    val amount = currentText.trim().toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it > 0.0 }
+        ?: return currentText
+
+    val converted = UnitConversionHelper.convert(
+        amount = amount,
+        fromUnit = fromUnit,
+        toUnit = toUnit,
+        unitWeight = unitQuantity,
+        unitWeightUnit = unitQuantityUnit
+    ) ?: return currentText
+
+    return if (converted.isFinite()) {
+        UnitConversionHelper.formatQuantity(converted)
+    } else {
+        currentText
+    }
+}
+fun convertQuantityWithUnitWeight(
+    currentText: String,
+    fromUnit: String,
+    toUnit: String,
+    unitQuantity: Double?,
+    unitQuantityUnit: String?,
+    allowMassVolumeOneToOne: Boolean = true
+): String? {
+    val parsedAmount = currentText.trim()
+        .replace(",", ".")
+        .toBigDecimalOrNull() ?: return null
+
+    val validWeight = unitQuantity
+        ?.takeIf { it.isFinite() && it > 0.0 }
+        ?.let { BigDecimal.valueOf(it) }
+
+    val converted = UnitConversionHelper.convert(
+        amount = parsedAmount,
+        fromUnit = fromUnit,
+        toUnit = toUnit,
+        unitWeight = validWeight,
+        unitWeightUnit = unitQuantityUnit,
+        allowMassVolumeOneToOne = allowMassVolumeOneToOne
+    ) ?: return null
+
+    return converted
+        .stripTrailingZeros()
+        .toPlainString()
+}
+
+
+

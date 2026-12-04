@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -20,7 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,6 +38,7 @@ import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.storage.remote.supabase
@@ -54,14 +53,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.collections.getValue
-import kotlin.compareTo
-import kotlin.getValue
-import kotlin.text.category
-import kotlin.text.format
-import kotlin.text.get
-import kotlin.text.set
-import kotlin.text.toInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -1271,13 +1262,16 @@ fun AddInventoryFlowScreen(
                             value = editUnit,
                             options = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch"),
                             onSelected = { newUnit ->
-                                editWeight = convertQuantityWithUnitWeight(
-                                    currentText = editWeight,
+                                val converted = UnitConversionHelper.convert(
+                                    amount = editWeight.trim().toDoubleOrNull() ?: 0.0,
                                     fromUnit = editUnit,
                                     toUnit = newUnit,
-                                    unitQuantity = targetIng.weight,
-                                    unitQuantityUnit = targetIng.unit
+                                    unitWeight = targetIng.weight,
+                                    unitWeightUnit = targetIng.unit
                                 )
+                                editWeight = if (converted != null && converted.isFinite())
+                                    UnitConversionHelper.formatQuantity(converted)
+                                else editWeight
                                 editUnit = newUnit
                                 editError = ""
                             }
@@ -1458,8 +1452,6 @@ fun AddInventoryFlowScreen(
         )
     }
 
-
-
     configuringIngredient?.let { ingredient ->
         val defaultQty = ingredient.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1"
         var qty by remember(ingredient) { mutableStateOf(defaultQty) }
@@ -1622,13 +1614,16 @@ fun AddInventoryFlowScreen(
                             value = unit,
                             options = allUnits,
                             onSelected = { newUnit ->
-                                qty = convertQuantityWithUnitWeight(
-                                    currentText = qty,
+                                val converted = UnitConversionHelper.convert(
+                                    amount = qty.trim().toDoubleOrNull() ?: 0.0,
                                     fromUnit = unit,
                                     toUnit = newUnit,
-                                    unitQuantity = ingredient.weight,
-                                    unitQuantityUnit = ingredient.unit
+                                    unitWeight = ingredient.weight,
+                                    unitWeightUnit = ingredient.unit
                                 )
+                                qty = if (converted != null && converted.isFinite())
+                                    UnitConversionHelper.formatQuantity(converted)
+                                else qty
                                 unit = newUnit
                                 fieldError = ""
                             }
@@ -1644,15 +1639,15 @@ fun AddInventoryFlowScreen(
                         allUnits
                             .filterNot { it.equals(unit, ignoreCase = true) }
                             .mapNotNull { target ->
-                                val converted = convertQuantityWithUnitWeight(
-                                    currentText = qty,
+                                val converted = UnitConversionHelper.convert(
+                                    amount = parsedQtyNum,
                                     fromUnit = unit,
                                     toUnit = target,
-                                    unitQuantity = ingredient.weight,
-                                    unitQuantityUnit = ingredient.unit
+                                    unitWeight = ingredient.weight,
+                                    unitWeightUnit = ingredient.unit
                                 )
-                                if (converted != qty.trim() && converted.toDoubleOrNull() != null) {
-                                    "$converted $target"
+                                if (converted != null && converted.isFinite()) {
+                                    "${UnitConversionHelper.formatQuantity(converted)} $target"
                                 } else {
                                     null
                                 }
@@ -1787,7 +1782,8 @@ fun AddInventoryFlowScreen(
                 )
             }
         }
-    }}
+    }
+}
 
 @Composable
 private fun ManageActionRow(
@@ -1835,6 +1831,7 @@ private fun ManageActionRow(
         }
     }
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompactDropdownField(
@@ -1897,50 +1894,3 @@ fun CompactDropdownField(
         }
     }
 }
-
-fun tryConvertQuantityWithUnitWeight(
-    currentText: String,
-    fromUnit: String,
-    toUnit: String,
-    unitQuantity: Double? = null,
-    unitQuantityUnit: String? = null
-): String? {
-    val from = fromUnit.trim().lowercase()
-    val to = toUnit.trim().lowercase()
-    if (from.isBlank() || to.isBlank()) return null
-    if (from == to || currentText.isBlank()) return currentText
-    val value = currentText.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return null
-
-    fun massFactor(u: String): Double? = when (u) { "g", "gram", "grams" -> 1.0; "kg", "kilogram", "kilograms" -> 1000.0; else -> null }
-    fun volumeFactor(u: String): Double? = when (u) { "ml", "milliliter", "millilitre" -> 1.0; "l", "liter", "litre" -> 1000.0; else -> null }
-    val fromMass = massFactor(from); val toMass = massFactor(to)
-    if (fromMass != null && toMass != null) return quantityText(value * fromMass / toMass)
-    val fromVolume = volumeFactor(from); val toVolume = volumeFactor(to)
-    if (fromVolume != null && toVolume != null) return quantityText(value * fromVolume / toVolume)
-
-    val isPcsFrom = from in setOf("pc", "pcs", "piece", "pieces")
-    val isPcsTo = to in setOf("pc", "pcs", "piece", "pieces")
-    val refQty = unitQuantity?.takeIf { it.isFinite() && it > 0.0 } ?: return null
-    val refUnit = unitQuantityUnit?.trim()?.lowercase().orEmpty()
-    val refFactor = massFactor(refUnit) ?: volumeFactor(refUnit) ?: return null
-    val targetFactor = toMass ?: toVolume
-    val sourceFactor = fromMass ?: fromVolume
-
-    return when {
-        isPcsFrom && targetFactor != null && ((toMass != null && massFactor(refUnit) != null) || (toVolume != null && volumeFactor(refUnit) != null)) ->
-            quantityText(value * refQty * refFactor / targetFactor)
-        isPcsTo && sourceFactor != null && ((fromMass != null && massFactor(refUnit) != null) || (fromVolume != null && volumeFactor(refUnit) != null)) ->
-            quantityText(value * sourceFactor / (refQty * refFactor))
-        else -> null
-    }
-}
-
-fun convertQuantityWithUnitWeight(
-    currentText: String,
-    fromUnit: String,
-    toUnit: String,
-    unitQuantity: Double? = null,
-    unitQuantityUnit: String? = null
-): String = tryConvertQuantityWithUnitWeight(
-    currentText, fromUnit, toUnit, unitQuantity, unitQuantityUnit
-) ?: currentText

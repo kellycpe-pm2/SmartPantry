@@ -1,12 +1,18 @@
 package com.example.smartpantry.storage.local
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "ingredient")
+@Entity(
+    tableName = "ingredient",
+    indices = [
+        Index(value = ["userId"]),
+        Index(value = ["syncState"])
+    ]
+)
 data class IngredientEntity(
-    @PrimaryKey(autoGenerate = true)
-    val id: Long = 0,
+    @PrimaryKey val ingredientId: Long,
     val ingredientName: String,
     val weight: Double? = null,
     val unit: String? = null,
@@ -20,5 +26,6 @@ data class IngredientEntity(
     val updateAt: Long? = null,
     val isPublish: Boolean? = null,
     val userId: String? = null,
-    val legacyCustomIngredientId: Long? = null
+    val legacyCustomIngredientId: Long? = null,
+    val syncState: String = "synced"
 )

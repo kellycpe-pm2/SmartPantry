@@ -330,16 +330,15 @@ class CommunityViewModel(
             "Enter an ingredient name with 1–50 characters on one line."
         }
         require(unit in com.example.smartpantry.model.recipeUnits) { "Choose a supported unit." }
+
         refreshCatalog()
         check(repo.userId() == owner) { "Please reopen this page after switching accounts." }
-        val existing = _catalog.value.firstOrNull { it.str("name").trim().equals(trimmed, ignoreCase = true) }
-        if (existing != null) {
-            done(DraftIngredient(existing.long("id"), existing.str("name"), unit = unit, image = existing.str("image")))
-            return@mutate
-        }
+
+
         val uploadedImage = repo.uploadImage(imagePath)
         check(repo.userId() == owner) { "Please reopen this page after switching accounts." }
         val now = System.currentTimeMillis()
+
         val created = createIngredient(
             Ingredient(
                 ingredientName = trimmed,
@@ -353,15 +352,18 @@ class CommunityViewModel(
             )
         )
         check(repo.userId() == owner) { "Please reopen this page after switching accounts." }
+
         val id = checkNotNull(created.ingredientId) {
             "The server did not return an ingredient ID. Refresh the catalogue before retrying."
         }
+
         _catalog.value = (_catalog.value + buildJsonObject {
             put("id", id)
             put("name", created.ingredientName)
             put("unit", unit)
             put("image", created.image.orEmpty())
         }).distinctBy { it.long("id") }
+
         done(DraftIngredient(id, created.ingredientName, unit = unit, image = created.image.orEmpty()))
     }
 

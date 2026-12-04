@@ -30,34 +30,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Ai.GeminiScanHelper
 import com.example.smartpantry.Ai.IngredientAiAssistantDialog
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.viewmodel.IngredientViewModel
 import kotlinx.coroutines.launch
 
-private fun convertCreateIngredientQuantity(
-    currentText: String,
-    fromUnit: String,
-    toUnit: String
-): String {
-    val cleanFrom = fromUnit.trim()
-    val cleanTo = toUnit.trim()
-    if (cleanFrom.isBlank() || cleanTo.isBlank() || cleanFrom.equals(cleanTo, ignoreCase = true)) {
-        return currentText
-    }
-    val value = currentText.trim().toDoubleOrNull() ?: return currentText
-    if (!value.isFinite() || value <= 0.0) return currentText
-
-    val converted = when {
-        cleanFrom.equals("g", ignoreCase = true) && cleanTo.equals("kg", ignoreCase = true) -> value / 1000.0
-        cleanFrom.equals("kg", ignoreCase = true) && cleanTo.equals("g", ignoreCase = true) -> value * 1000.0
-        cleanFrom.equals("mL", ignoreCase = true) && cleanTo.equals("L", ignoreCase = true) -> value / 1000.0
-        cleanFrom.equals("L", ignoreCase = true) && cleanTo.equals("mL", ignoreCase = true) -> value * 1000.0
-        else -> value
-    }
-    return quantityText(converted)
-}
+// DELETED: private fun convertCreateIngredientQuantity(...)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,7 +52,10 @@ fun CreateIngredientScreen(
     val scope = rememberCoroutineScope()
 
     val state by vm.uiState.collectAsState()
-    val unitOptions = listOf("g", "kg", "mL", "L")
+
+    // Expanded to include COUNT-family units supported by UnitConversionHelper.
+    val unitOptions = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch")
+
     val categoryOptions = listOf(
         "Vegetable",
         "Fruit",
@@ -295,7 +278,7 @@ fun CreateIngredientScreen(
         descriptionError = coreCheck.descriptionError
         categoryError = if (category.isBlank()) "Required" else null
         quantityError = if (quantity.isBlank()) "Required" else coreCheck.quantityError
-        unitError = if (cleanUnit.isBlank() || cleanUnit !in unitOptions) "Required (g, kg, mL, L)" else null
+        unitError = if (cleanUnit.isBlank() || cleanUnit !in unitOptions) "Required" else null
 
         val minD = minExpiry.trim().toIntOrNull()
         val maxD = maxExpiry.trim().toIntOrNull()
@@ -639,7 +622,14 @@ fun CreateIngredientScreen(
                                 options = unitOptions,
                                 errorText = unitError,
                                 onSelected = { newUnit ->
-                                    quantity = convertCreateIngredientQuantity(quantity, unit, newUnit)
+                                    val converted = UnitConversionHelper.convert(
+                                        amount = quantity.trim().toDoubleOrNull() ?: 0.0,
+                                        fromUnit = unit,
+                                        toUnit = newUnit
+                                    )
+                                    quantity = if (converted != null && converted.isFinite())
+                                        UnitConversionHelper.formatQuantity(converted)
+                                    else quantity
                                     unit = newUnit
                                     unitError = null
                                     quantityError = null

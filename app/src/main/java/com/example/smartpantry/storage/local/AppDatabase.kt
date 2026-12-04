@@ -4,17 +4,17 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
         IngredientEntity::class,
         IngredientUserEntity::class,
         RecipeEntity::class,
-        RecipeIngredientEntity::class
+        RecipeIngredientEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,16 +31,25 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "pantry.db"
+                    "smartpantry.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(
+                        // ... 你现有的迁移，保持不变 ...
+                        MIGRATION_CLEAR_INGREDIENTS   // ← 加这个
+                    )
                     .build()
                     .also { INSTANCE = it }
             }
+        val MIGRATION_CLEAR_INGREDIENTS = object : Migration(
+            10,  11
+        ) {
+            override fun migrate(db: SupportSQLiteDatabase) {
 
-        /** Call on sign-out or whenever a different user signs in on this device. */
-        suspend fun clearUserCache(context: Context) = withContext(Dispatchers.IO) {
-            get(context).clearAllTables()
+                db.execSQL("DELETE FROM recipe_ingredients")
+                db.execSQL("DELETE FROM recipe_entities")
+                db.execSQL("DELETE FROM ingredient_users")
+                db.execSQL("DELETE FROM ingredients")
+            }
         }
     }
 }

@@ -3,7 +3,7 @@ package com.example.smartpantry.storage.local
 import com.example.smartpantry.model.Ingredient
 
 fun IngredientEntity.toModel() = Ingredient(
-    ingredientId = id,
+    ingredientId = ingredientId,
     ingredientName = ingredientName,
     weight = weight,
     unit = unit,
@@ -21,7 +21,7 @@ fun IngredientEntity.toModel() = Ingredient(
 )
 
 fun Ingredient.toEntity() = IngredientEntity(
-    id = ingredientId ?: 0,
+    ingredientId = ingredientId ?: 0L,
     ingredientName = ingredientName,
     weight = weight,
     unit = unit,

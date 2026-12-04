@@ -39,7 +39,7 @@ object CommunityAlignedIngredientValidator {
 
     fun validate(
         rawName: String,
-        rawQuantity: String,
+        rawQuantity: String?,
         rawUnit: String,
         rawDescription: String,
         allowZero: Boolean = false
