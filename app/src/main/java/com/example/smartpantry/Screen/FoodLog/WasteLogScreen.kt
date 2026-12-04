@@ -40,6 +40,7 @@ fun WasteLogScreen(
  onEdit: (FoodLog) -> Unit
 ) {
  var deleting by remember { mutableStateOf<FoodLog?>(null) }
+ var viewing by remember { mutableStateOf<FoodLog?>(null) }
  val list = vm.shown
  val c = MaterialTheme.colorScheme
 
@@ -52,8 +53,8 @@ fun WasteLogScreen(
   topBar = {
    SmartPantrySectionHeader(
     title = "Usage & waste log",
-    showBack = true,
-    onBack = onBack
+    showBack = false,
+    onBack = null
    )
   },
   floatingActionButton = {
@@ -193,7 +194,7 @@ fun WasteLogScreen(
 
     item {
      Text(
-      "Tap a record to edit · Swipe left to delete",
+      "Tap a record to see its history · Swipe left to delete",
       style = MaterialTheme.typography.bodySmall,
       color = c.onSurfaceVariant
      )
@@ -230,7 +231,7 @@ fun WasteLogScreen(
       }
      ) {
       Surface(
-       onClick = { onEdit(r) },
+       onClick = { viewing = r },
        shape = RoundedCornerShape(14.dp),
        border = BorderStroke(1.dp, c.outlineVariant),
        color = c.surface
@@ -260,6 +261,18 @@ fun WasteLogScreen(
   }
  }
 
+ viewing?.let { r ->
+  FoodLogDetailScreen(
+   selected = r,
+   history = vm.records
+    .filter { it.foodName.equals(r.foodName, ignoreCase = true) }
+    .sortedByDescending { it.date },
+   onBack = { viewing = null },
+   onEdit = { rec -> viewing = null; onEdit(rec) },
+   onDelete = { rec -> deleting = rec }
+  )
+ }
+
  deleting?.let { r ->
   DeleteDialog(
    onConfirm = { vm.delete(r); deleting = null },
@@ -268,6 +281,28 @@ fun WasteLogScreen(
  }
 }
 
+@Composable
+private fun SheetCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+ val c = MaterialTheme.colorScheme
+ Surface(
+  shape = RoundedCornerShape(20.dp),
+  color = c.surfaceContainerLow,
+  border = BorderStroke(1.dp, c.outlineVariant),
+  modifier = Modifier.fillMaxWidth()
+ ) {
+  Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+   Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = c.primary)
+   content()
+  }
+ }
+}
+@Composable
+private fun DetailRow(label: String, value: String) {
+ Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+  Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  Text(value, fontWeight = FontWeight.Medium)
+ }
+}
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SummaryCard(

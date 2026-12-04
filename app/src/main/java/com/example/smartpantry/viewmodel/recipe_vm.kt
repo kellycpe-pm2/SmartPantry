@@ -32,6 +32,7 @@ import com.example.smartpantry.storage.remote.updateRecipeIngredient as updateRe
 import com.example.smartpantry.storage.remote.uploadRecipeImage
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
+import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -99,6 +100,10 @@ data class RecommendedRecipeResult(
     val displayPercentage: Int get() = (expiredRate * 100).toInt()
 }
 
+private data class UsedRow(
+    val name: String, val category: String,
+    val qty: Double, val unit: String, val batchId: Long
+)
 @OptIn(ExperimentalCoroutinesApi::class)
 class recipe_vm(app: Application) : AndroidViewModel(app) {
 
@@ -836,6 +841,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
         val today = java.time.LocalDate.now(zone)
         val plannedUpdates = mutableMapOf<Long, Double>()
+        val usedRows = mutableListOf<UsedRow>()
 
         for ((ingredientId, rows) in recipeItems.groupBy { it.ingredientId }) {
             val master = masterMap[ingredientId] ?: return@withContext Result.failure(
@@ -910,6 +916,10 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 plannedUpdates[batch.id] = (currentQty - deductInBatchUnit).coerceAtLeast(0.0)
+                usedRows += UsedRow(
+                    master.ingredientName, master.category ?: "Other",
+                    deductInBatchUnit, batchUnit, batch.id
+                )
                 remaining -= deductInRequiredUnit
             }
 
@@ -945,6 +955,18 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             return@withContext Result.failure(
                 IllegalStateException("Stock was updated locally, but cloud synchronisation failed: ${e.message}")
             )
+        }
+        usedRows.forEach { u ->
+            try {
+                supabase.postgrest.rpc("log_consumption", buildJsonObject {
+                    put("p_name", u.name)
+                    put("p_category", u.category)
+                    put("p_qty", u.qty)
+                    put("p_unit", u.unit)
+                    put("p_batch", u.batchId)
+                })
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Log.w("FoodLog", "log_consumption failed for ${u.name}", e) }
         }
         Result.success("Recipe ingredients deducted from your pantry.")
     }

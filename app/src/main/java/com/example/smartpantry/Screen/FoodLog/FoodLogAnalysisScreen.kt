@@ -1,15 +1,21 @@
 package com.example.smartpantry.Screen.FoodLog
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -29,12 +35,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.smartpantry.core.ExportAdGateDialog
 import com.example.smartpantry.core.ShareHelper
@@ -45,6 +54,7 @@ import com.example.smartpantry.model.totalText
 import com.example.smartpantry.ui.theme.ChartDark
 import com.example.smartpantry.ui.theme.ChartLight
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
@@ -58,6 +68,9 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
     val runner = rememberExportRunner()
     val savePdf = rememberFileSaver("application/pdf", runner)
 
+    var leaving by remember { mutableStateOf(false) }
+    val goBack = { if (!leaving) { leaving = true; onBack() } }
+
     var showAd by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun gated(action: () -> Unit) {
@@ -67,7 +80,8 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
 
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onBack) { Icon(Icons.Default.ArrowBack, "Back") }
+            IconButton(goBack) { Icon(Icons.Default.ArrowBack, "Back") }
+            BackHandler { goBack() }
             Text("Analysis", style = MaterialTheme.typography.titleLarge)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {                      // period (always valid)
@@ -82,7 +96,7 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
 
         // waste by category (donut)
         val cat = vm.wasteByCategory(); val catTotal = cat.sumOf { it.second }
-        Text("Waste by category", style = MaterialTheme.typography.titleSmall)
+        ChartTitle("Waste by category", "Share of wasted food in each category")
         if (catTotal > 0) {
             Canvas(
                 Modifier.size(160.dp).align(Alignment.CenterHorizontally)
@@ -108,11 +122,13 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
         } else {
             Text("No wasted food records available.")
         }
-        cat.forEachIndexed { i, (name, v) -> Text("● $name  ${"%.0f".format(v / catTotal * 100)}%", color = palette[i % palette.size]) }
+        cat.forEachIndexed { i, (name, v) ->
+            LegendDot(palette[i % palette.size], "$name  ${"%.0f".format(v / catTotal * 100)}%")
+        }
 
         // weekly bars: consumed vs wasted
         val weeks = vm.weekly(); val weekMax = weeks.maxOfOrNull { maxOf(it.second, it.third) }?.takeIf { it > 0 } ?: 1.0
-        Text("Weekly: consumed vs wasted", style = MaterialTheme.typography.titleSmall)
+        ChartTitle("Weekly", "Consumed vs wasted for each week (week starts Monday)")
         Canvas(Modifier.fillMaxWidth().height(140.dp)) {
             val slot = size.width / maxOf(weeks.size, 1); val bar = slot / 3
             weeks.forEachIndexed { i, (_, cons, waste) ->
@@ -120,12 +136,26 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
                 drawRect(consumedColor, Offset(i * slot + bar / 2, size.height - h1), Size(bar, h1))
                 drawRect(wastedColor, Offset(i * slot + bar * 1.5f, size.height - h2), Size(bar, h2))
             }
+
+        }
+        Row(Modifier.fillMaxWidth()) {
+            weeks.forEach {
+                Text(
+                    it.first.format(DateTimeFormatter.ofPattern("d MMM")),
+                    Modifier.weight(1f), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            LegendDot(consumedColor, "Consumed")
+            LegendDot(wastedColor, "Wasted")
         }
 
         // monthly trend: consumed vs wasted (two lines)
         val months = vm.monthly()
         val monthMax = months.maxOfOrNull { maxOf(it.second, it.third) }?.takeIf { it > 0 } ?: 1.0
-        Text("Monthly: consumed vs wasted", style = MaterialTheme.typography.titleSmall)
+        ChartTitle("Monthly trend", "Consumed vs wasted for each month")
         Canvas(Modifier.fillMaxWidth().height(140.dp)) {
             val step = if (months.size > 1) size.width / (months.size - 1) else 0f
 
@@ -145,8 +175,8 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
             months.forEach { Text(it.first.month.name.take(3), style = MaterialTheme.typography.labelSmall) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("● Consumed", color = consumedColor)
-            Text("● Wasted", color = wastedColor)
+            LegendDot(consumedColor, "Consumed")
+            LegendDot(wastedColor, "Wasted")
         }
 
         // ---- Export (free limit, then ad) ----
@@ -191,5 +221,21 @@ fun SummaryCard(title: String, value: String, modifier: Modifier = Modifier) {
             Text(title, style = MaterialTheme.typography.labelMedium)
             Text(value, style = MaterialTheme.typography.titleMedium)
         }
+    }
+}
+@Composable
+private fun ChartTitle(title: String, sub: String) {
+    Column(Modifier.padding(top = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(color))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
