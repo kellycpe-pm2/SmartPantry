@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
 import com.example.smartpantry.model.FoodLog
@@ -143,15 +144,16 @@ fun WasteLogScreen(
        onClick = { vm.changeType(if (vm.typeFilter == "Consumed") "All" else "Consumed") },
        modifier = Modifier.weight(1f)
       )
-      SummaryCard(
-       title = "Wasted (${vm.period.lowercase()})",
-       mainValue = "${wastedRecords.totalText()} · $wastedCostText",
-       subValue = "${wastedRecords.size} entries",
-       isWasted = true,
-       selected = vm.typeFilter == "Wasted",
-       onClick = { vm.changeType(if (vm.typeFilter == "Wasted") "All" else "Wasted") },
-       modifier = Modifier.weight(1f)
-      )
+     SummaryCard(
+         title = "Wasted (${vm.period.lowercase()})",
+         mainValue = wastedRecords.totalText(),
+         subValue = "$wastedCostText · ${wastedRecords.size} entries",
+         isWasted = true,
+         selected = vm.typeFilter == "Wasted",
+         onClick = { vm.changeType(if (vm.typeFilter == "Wasted") "All" else "Wasted") },
+         modifier = Modifier.weight(1f)
+     )
+
      }
     }
 
@@ -213,7 +215,7 @@ fun WasteLogScreen(
     // Entry cards: tap = edit, swipe left = delete (asks first)
     items(list, key = { it.id ?: it.hashCode() }) { r ->
      val swipe = rememberSwipeToDismissBoxState(confirmValueChange = {
-      if (it == SwipeToDismissBoxValue.EndToStart) deleting = r
+      if (it == SwipeToDismissBoxValue.EndToStart && !r.isAuto) deleting = r
       false
      })
      SwipeToDismissBox(
@@ -327,7 +329,14 @@ fun SummaryCard(
    verticalArrangement = Arrangement.spacedBy(6.dp)
   ) {
    Text(title, fontWeight = FontWeight.Bold)
-   Text(mainValue, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+   Text(
+    mainValue,
+    style = MaterialTheme.typography.titleMedium,
+    fontWeight = FontWeight.Bold,
+    maxLines = 1,
+    softWrap = false,
+    overflow = TextOverflow.Ellipsis
+   )
    Text(subValue, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
   }
  }

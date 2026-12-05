@@ -60,6 +60,11 @@ fun FoodLogDetailScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text("History", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text(
+                            "Only manual records can be edited or deleted. Auto records come from your pantry.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
                     items(history) { r ->

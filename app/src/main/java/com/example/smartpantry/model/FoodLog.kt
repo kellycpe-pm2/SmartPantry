@@ -3,6 +3,7 @@ package com.example.smartpantry.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
+import java.util.Locale
 
 @Serializable
 data class FoodLog(
@@ -32,11 +33,49 @@ val CATEGORIES = listOf(
 fun FoodLog.base() = if (unit == "kg" || unit == "L") quantity * 1000 else quantity
 
 /** e.g. "1200 g · 500 mL · 3 pcs · 2 bag" (g/kg and mL/L are added together, count units stay separate) */
+private fun num(v: Double): String =
+    if (v % 1.0 == 0.0) v.toLong().toString()
+    else "%.1f".format(Locale.US, v).trimEnd('0').trimEnd('.')
+
+// 15500 -> 15.5k, 2_300_000 -> 2.3M; small numbers stay plain
+private fun compact(v: Double): String = when {
+    v >= 1_000_000 -> num(v / 1_000_000) + "M"
+    v >= 10_000 -> num(v / 1_000) + "k"
+    else -> num(v)
+}
+
 fun List<FoodLog>.totalText(): String {
-    fun sum(vararg u: String) = filter { it.unit in u }.sumOf { it.base() }
-    val parts = listOf("g" to sum("g", "kg"), "mL" to sum("mL", "L")) +
-            listOf("pcs", "bag", "carton", "bunch").map { it to sum(it) }
-    return parts.filter { it.second > 0 }.joinToString(" · ") { "%.0f %s".format(it.second, it.first) }.ifEmpty { "0" }
+    val parts = mutableListOf<String>()
+
+    // weight: g -> kg (>= 1000 g) -> t (>= 1000 kg)
+    val g = filter { it.unit == "g" || it.unit == "kg" }
+        .sumOf { if (it.unit == "kg") it.quantity * 1000 else it.quantity }
+    if (g > 0) parts += when {
+        g >= 1_000_000 -> "${compact(g / 1_000_000)} t"
+        g >= 1_000 -> "${compact(g / 1_000)} kg"
+        else -> "${num(g)} g"
+    }
+
+    // volume: mL -> L (>= 1000 mL)
+    val ml = filter { it.unit == "mL" || it.unit == "L" }
+        .sumOf { if (it.unit == "L") it.quantity * 1000 else it.quantity }
+    if (ml > 0) parts += if (ml >= 1_000) "${compact(ml / 1_000)} L" else "${num(ml)} mL"
+
+    // pcs, carton, bag, bunch
+    filter { it.unit !in setOf("g", "kg", "mL", "L") }
+        .groupBy { it.unit }
+        .forEach { (u, l) -> parts += "${compact(l.sumOf { it.quantity })} $u" }
+
+    return if (parts.isEmpty()) "0 g" else parts.joinToString(" · ")
+}
+
+fun List<FoodLog>.costText(): String {
+    val t = sumOf { it.wastedCost }
+    return when {
+        t >= 1_000_000 -> "RM ${num(t / 1_000_000)}M"
+        t >= 10_000 -> "RM ${num(t / 1_000)}k"
+        else -> "RM %.2f".format(Locale.US, t)
+    }
 }
 
 /** FN-F-C-2: returns an error message, or null if valid */
@@ -53,6 +92,3 @@ fun validate(type: String, name: String, cat: String, qty: String, unit: String,
         else -> null
     }
 }
-
-/** total RM lost, e.g. "RM 12.50" */
-fun List<FoodLog>.costText() = "RM %.2f".format(sumOf { it.wastedCost })
