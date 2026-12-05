@@ -123,7 +123,8 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
             Text("No wasted food records available.")
         }
         cat.forEachIndexed { i, (name, v) ->
-            LegendDot(palette[i % palette.size], "$name  ${"%.0f".format(v / catTotal * 100)}%")
+            val pct = v / catTotal * 100
+            LegendDot(palette[i % palette.size], "$name  ${if (pct < 1) "<1" else "%.0f".format(pct)}%")
         }
 
         // weekly bars: consumed vs wasted
@@ -170,6 +171,8 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
             }
             drawSeries(consumedColor, months.map { it.second })
             drawSeries(wastedColor, months.map { it.third })
+
+
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             months.forEach { Text(it.first.month.name.take(3), style = MaterialTheme.typography.labelSmall) }
@@ -178,6 +181,7 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
             LegendDot(consumedColor, "Consumed")
             LegendDot(wastedColor, "Wasted")
         }
+
 
         // ---- Export (free limit, then ad) ----
         Text("${ShareHelper.remainingFreeExports(context)} free exports left",
