@@ -6,8 +6,8 @@ const headers = {
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-request-id",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const units = ["g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch"];
-const counts = new Set(["pcs", "bag", "carton", "bunch"]);
+const units = ["g", "kg", "mL", "L", "pcs"];
+const counts = new Set(["pcs"]);
 const cuisines = ["Malaysian", "Malay", "Chinese", "Indian", "Asian", "Western"];
 const dishes = ["Rice dishes", "Noodles", "Light meals", "Desserts"];
 const mealTypes = ["Breakfast", "Lunch", "Dinner", "Snack / Tea time"];

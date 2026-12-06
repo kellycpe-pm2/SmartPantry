@@ -146,7 +146,7 @@ fun EditInventoryScreen(
                     CompactDropdownField(
                         label = "Unit",
                         value = unit,
-                        options = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch"),
+                        options = listOf("g", "kg", "mL", "L"),
                         onSelected = { unit = it }
                     )
                 }

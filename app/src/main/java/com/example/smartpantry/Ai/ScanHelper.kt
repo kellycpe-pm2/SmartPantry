@@ -72,6 +72,10 @@ object GeminiScanHelper {
         "Beverages", "Other"
     )
 
+    private val PIECE_UNIT_TOKENS = setOf(
+        "pc", "pcs", "piece", "pieces", "count", "unit", "units", "item", "items"
+    )
+
     fun isOnline(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return true
@@ -104,6 +108,18 @@ object GeminiScanHelper {
                 val maxMb = maxBytes / (1024L * 1024L)
                 throw ImageTooLargeException("Image is too large (max ${maxMb} MB). Choose a smaller photo and try again.")
             }
+        }
+    }
+
+    private fun sanitizeIngredientScanUnit(raw: String?): String {
+        val cleaned = raw?.trim()?.lowercase().orEmpty()
+        if (cleaned in PIECE_UNIT_TOKENS) return "g"
+        return when (cleaned) {
+            "kg", "kilogram", "kilograms" -> "kg"
+            "ml", "milliliter", "milliliters", "millilitre", "millilitres" -> "mL"
+            "l", "liter", "liters", "litre", "litres" -> "L"
+            "g", "gram", "grams" -> "g"
+            else -> "g"
         }
     }
 
@@ -361,18 +377,18 @@ object GeminiScanHelper {
             ?: return@withContext Result.failure(IllegalStateException("Could not read the uploaded image."))
 
         runCatching {
-            val allowedUnitsText = recipeUnits.joinToString(", ") { "\"$it\"" }
+            val allowedUnitsText = "\"g\", \"kg\", \"mL\", \"L\""
             val categoriesText = INGREDIENT_CATEGORIES.joinToString(", ") { "\"$it\"" }
             val prompt = """
                 Check whether this image shows a food ingredient (raw or packaged food ingredient, not random non-food objects, selfies, landscapes, or full multi-step recipes).
                 If the image is NOT a food ingredient, set "isIngredient" to false and explain briefly in "reason".
                 If it IS a food ingredient, set "isIngredient" to true and follow these rules:
                 1. "name" is REQUIRED: short, clean ingredient name (1-50 characters, no control characters).
-                2. "quantity" must be a positive number (> 0 and <= 1000000).
-                3. "unit" must be one of: $allowedUnitsText.
+                2. "unit" MUST be one of: $allowedUnitsText. Never use "pcs", "piece", "count", "bag", "carton", or "bunch". If the ingredient is shown or given by piece or count, set "unit" to "g" and estimate its realistic weight in grams in "quantity".
+                3. "quantity" must be a positive number (> 0 and <= 1000000).
                 4. "category" must be one of: $categoriesText.
                 5. "minExpiredDays" and "maxExpiredDays" (if estimated) must be non-negative integers with maxExpiredDays >= minExpiredDays, or null.
-                6. "description" must be 1–2 concise sentences covering practical storage advice (where to store such as pantry, fridge, or freezer, how to keep it sealed/fresh, and what to avoid).
+                6. "description" is REQUIRED and MUST contain BOTH: (a) a brief description of what the ingredient is, AND (b) practical storage advice (where to store such as pantry, fridge, or freezer, how to keep it sealed/fresh, and what to avoid) in 1–2 concise sentences.
                 Return ONLY a valid JSON object with these exact keys:
                 {
                   "isIngredient": true,
@@ -383,7 +399,7 @@ object GeminiScanHelper {
                   "category": "Other",
                   "minExpiredDays": null,
                   "maxExpiredDays": null,
-                  "description": ""
+                  "description": "Fresh ingredient description. Store in an airtight container in a cool, dry pantry or fridge as appropriate and keep away from moisture."
                 }
             """.trimIndent()
 
@@ -414,10 +430,13 @@ object GeminiScanHelper {
             }
 
             val rawUnit = json.optString("unit").trim().ifBlank { fallbackUnit }
-            val finalUnit = sanitizeAllowedUnit(rawUnit)
+            val finalUnit = sanitizeIngredientScanUnit(rawUnit)
             val finalCategory = sanitizeIngredientCategory(json.optString("category"))
             val rawDescription = if (json.isNull("description")) "" else json.optString("description")
-            val finalDescription = cleanInput(rawDescription, 500, 0).trim()
+            val cleanedDescription = cleanInput(rawDescription, 500, 0).trim()
+            val finalDescription = cleanedDescription.ifBlank {
+                "$finalName is a food ingredient. Keep it sealed in a cool, dry pantry or in the fridge/freezer as appropriate and avoid excess moisture or heat."
+            }
 
             val rawMinDays = if (!json.isNull("minExpiredDays")) {
                 json.optInt("minExpiredDays", -1).takeIf { it >= 0 }

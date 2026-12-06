@@ -12,13 +12,11 @@ internal fun JsonObject.flag(key: String): Boolean = (get(key) as? JsonPrimitive
 internal fun JsonObject.rows(key: String): List<JsonObject> = (get(key) as? JsonArray)?.mapNotNull { it as? JsonObject } ?: emptyList()
 internal fun JsonObject.words(key: String): List<String> = (get(key) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
 internal fun quantityText(value: Double): String = if (value % 1.0 == 0.0) value.toLong().toString() else java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
-internal val recipeUnits = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")
+internal val recipeUnits = listOf("g", "kg", "mL", "L", "pcs")
 internal fun normalizedUnit(unit: String): String = when(unit.trim().lowercase()) {
     "pc", "piece", "pieces", "pcs" -> "pcs"
     "ml" -> "mL"
     "l" -> "L"
-    "cartons" -> "carton"
-    "bags" -> "bag"
     else -> unit.trim().lowercase()
 }
 @Serializable
@@ -70,7 +68,7 @@ data class RecipeDraft(
             val q = row.quantity.toDoubleOrNull()
             if (q == null || !q.isFinite() || q <= 0 || q > 1000000) return "Enter a positive quantity for ${row.name}."
             if (row.unit !in recipeUnits) return "Choose a unit for ${row.name}."
-            if (row.unit in listOf("pcs", "bag", "carton", "bunch") && q % 1 != 0.0) return "Use a whole number for ${row.name}."
+            if (row.unit in listOf("pcs") && q % 1 != 0.0) return "Use a whole number for ${row.name}."
         }
         if(stepTimers.isNotEmpty() && (stepTimers.size!=steps.size || stepTimers.any{it!=null && it !in 1..86400}))return "Set each enabled step timer to 1 second–24 hours, or turn it off."
         if (steps.size !in 1..30 || steps.any { it.trim().length !in 1..500 }) return "Add 1–30 steps, each with 1–500 characters."

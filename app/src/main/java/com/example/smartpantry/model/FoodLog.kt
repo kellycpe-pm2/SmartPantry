@@ -21,7 +21,7 @@ data class FoodLog(
     @SerialName("food_log_created_at") val createdAt: String? = null    // set by database, read-only
 )
 
-val UNITS = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")
+val UNITS = listOf("g", "kg", "mL", "L", "pcs")
 val CATEGORIES = listOf(
     "Vegetable", "Fruit", "Meat", "Poultry", "Seafood", "Dairy & Eggs",
     "Grains & Noodles", "Legumes & Nuts", "Oils & Fats", "Spices & Herbs",

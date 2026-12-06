@@ -9,6 +9,7 @@ import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.core.feedbackFailure
 import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.model.DraftIngredient
+import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.flag
 import com.example.smartpantry.model.normalizedUnit
@@ -17,14 +18,16 @@ import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.model.rows
 import com.example.smartpantry.model.str
 import com.example.smartpantry.model.words
-import com.example.smartpantry.model.Ingredient
+import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.remote.createIngredient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.util.UUID
@@ -147,11 +150,19 @@ class CommunityViewModel(
         if (!keepVisible) _privateNeeds.value = emptyList()
         privateNeedsJob = viewModelScope.launch {
             try {
+                if (!isDeviceOnline(getApplication<Application>())) {
+                    loadCatalogFromLocalDb()
+                    return@launch
+                }
                 val owner = repo.userId()
                 val result = repo.call("personal_needs", buildJsonObject { put("recipeId", recipeId) })
                 if (repo.userId() == owner) _privateNeeds.value = result.rows("ingredients")
             } catch (t: Throwable) {
-                failure(t)
+                if (!isDeviceOnline(getApplication<Application>())) {
+                    runCatching { loadCatalogFromLocalDb() }
+                } else {
+                    failure(t)
+                }
             }
         }
     }
@@ -198,6 +209,26 @@ class CommunityViewModel(
         }
     }
 
+    private suspend fun loadCatalogFromLocalDb() {
+        val ctx = getApplication<Application>()
+        val dao = AppDatabase.get(ctx).ingredientDao()
+        val uid = userId
+        val rows = withContext(Dispatchers.IO) {
+            val userRows = if (uid.isNotBlank()) dao.getAllForUser(uid) else emptyList()
+            if (userRows.isNotEmpty()) userRows else dao.getAll()
+        }
+        _catalog.value = rows.mapNotNull { item ->
+            val id = item.ingredientId ?: return@mapNotNull null
+            buildJsonObject {
+                put("id", id)
+                put("name", item.ingredientName)
+                put("unit", item.unit.orEmpty().ifBlank { "pcs" })
+                put("image", item.image.orEmpty())
+                put("category", item.category.orEmpty())
+            }
+        }.distinctBy { it.long("id") }
+    }
+
     fun feed(
         mode: String = activeMode,
         search: String = activeSearch,
@@ -223,6 +254,10 @@ class CommunityViewModel(
             _catalogIssue.value = null
             var readingCatalog = false
             try {
+                if (!isDeviceOnline(getApplication<Application>())) {
+                    loadCatalogFromLocalDb()
+                    return@launch
+                }
                 val result = repo.call("feed", buildJsonObject {
                     put("mode", mode)
                     put("search", search.trim())
@@ -243,8 +278,13 @@ class CommunityViewModel(
                 _catalog.value = data.rows("ingredients")
                 _mine.value = data.rows("recipes")
             } catch (t: Throwable) {
-                if (readingCatalog) _catalogIssue.value = presentationFailure(t, "My recipes")
-                else _feedIssue.value = presentationFailure(t, "Community feed")
+                if (!isDeviceOnline(getApplication<Application>())) {
+                    runCatching { loadCatalogFromLocalDb() }
+                } else if (readingCatalog) {
+                    _catalogIssue.value = presentationFailure(t, "My recipes")
+                } else {
+                    _feedIssue.value = presentationFailure(t, "Community feed")
+                }
             } finally {
                 if (kotlin.coroutines.coroutineContext[Job]?.isActive == true) {
                     _loading.value = false
@@ -312,9 +352,21 @@ class CommunityViewModel(
     }
 
     private suspend fun refreshCatalog() {
-        val data = repo.call("catalog")
-        _catalog.value = data.rows("ingredients")
-        _mine.value = data.rows("recipes")
+        if (!isDeviceOnline(getApplication<Application>())) {
+            loadCatalogFromLocalDb()
+            return
+        }
+        try {
+            val data = repo.call("catalog")
+            _catalog.value = data.rows("ingredients")
+            _mine.value = data.rows("recipes")
+        } catch (t: Throwable) {
+            if (!isDeviceOnline(getApplication<Application>())) {
+                loadCatalogFromLocalDb()
+            } else {
+                throw t
+            }
+        }
     }
 
     fun createRecipeIngredient(
@@ -333,7 +385,6 @@ class CommunityViewModel(
 
         refreshCatalog()
         check(repo.userId() == owner) { "Please reopen this page after switching accounts." }
-
 
         val uploadedImage = repo.uploadImage(imagePath)
         check(repo.userId() == owner) { "Please reopen this page after switching accounts." }
@@ -423,6 +474,7 @@ class CommunityViewModel(
 
         editDraft(current.copy(ingredients = updatedIngredients, unresolved = remainingUnresolved))
     }
+
     suspend fun syncDraftToCommunitySuspend(draft: RecipeDraft) {
         val owner = repo.userId()
         check(owner.isNotBlank()) { "Please sign in again." }
@@ -643,4 +695,12 @@ class CommunityViewModel(
     }
 
     private fun JsonObject.long(key: String): Long = this[key]?.jsonPrimitive?.long ?: 0L
+}
+
+private fun isDeviceOnline(context: android.content.Context): Boolean {
+    val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }

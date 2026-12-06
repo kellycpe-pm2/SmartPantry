@@ -3,7 +3,6 @@ package com.example.smartpantry.Screen.CommunityScreen
 import com.example.smartpantry.model.*
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +48,8 @@ internal fun CommunityPostCard(
  onFavourite: () -> Unit,
  onEditRecipe: () -> Unit,
  onRemove: () -> Unit,
- compact: Boolean = false
+ compact: Boolean = false,
+ onLongPress: (() -> Unit)? = null
 ) {
  val c = MaterialTheme.colorScheme
  if (compact) {
@@ -57,7 +57,7 @@ internal fun CommunityPostCard(
    Modifier
     .fillMaxWidth()
     .clip(RoundedCornerShape(16.dp))
-    .clickable(onClick = onOpen),
+    .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
    shape = RoundedCornerShape(16.dp),
    border = BorderStroke(1.dp, c.outlineVariant),
    color = c.surface
@@ -96,7 +96,7 @@ internal fun CommunityPostCard(
   Modifier
    .fillMaxWidth()
    .clip(RoundedCornerShape(18.dp))
-   .clickable(onClick = onOpen),
+   .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
   shape = RoundedCornerShape(18.dp),
   border = BorderStroke(1.dp, c.outlineVariant),
   color = c.surface

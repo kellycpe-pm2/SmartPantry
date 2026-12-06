@@ -1,4 +1,5 @@
 package com.example.smartpantry.viewmodel
+
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -33,6 +34,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
+import kotlin.math.abs
+
+private const val BATCH_DONE_EPSILON = 1e-4
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
@@ -85,7 +90,11 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     if (uid.isNullOrBlank()) flowOf(emptyList())
                     else dao.observeByUser(uid)
                 }
-                .collect { entities -> _inventory.value = entities.map { it.toModel() } }
+                .collect { entities ->
+                    _inventory.value = entities
+                        .map { it.toModel() }
+                        .filter { (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
+                }
         }
 
         viewModelScope.launch {
@@ -106,6 +115,9 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         val b = right?.trim().orEmpty()
         return a.isNotEmpty() && b.isNotEmpty() && a.equals(b, ignoreCase = true)
     }
+
+    private fun normalizeQty(value: Double): Double =
+        if (!value.isFinite() || abs(value) <= BATCH_DONE_EPSILON) 0.0 else value
 
     fun refreshData() {
         if (!isDeviceOnline(getApplication())) {
@@ -146,7 +158,9 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 if (ingredients.isNotEmpty()) {
                     ingredientDao.insertAll(ingredients.map { it.toEntity().copy(syncState = "synced") })
                 }
-                val batches = getIngredientUsers().filter { isSameUser(it.userId, uid) }
+                val batches = getIngredientUsers().filter {
+                    isSameUser(it.userId, uid) && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON
+                }
                 if (batches.isNotEmpty()) {
                     dao.insertAll(batches.map { it.toEntity().copy(syncState = "synced") })
                 }
@@ -171,6 +185,10 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                 val pendingCreates = dao.getPendingCreates(uid)
                 for (row in pendingCreates) {
+                    if ((row.quantity ?: 0.0) <= BATCH_DONE_EPSILON) {
+                        dao.deleteById(row.id)
+                        continue
+                    }
                     try {
                         val created = createIngredientUser(row.toModel().copy(id = null, userId = uid))
                         val remoteId = created.id ?: continue
@@ -186,8 +204,20 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 val pendingUpdates = dao.getPendingUpdates(uid)
                 val failedUpdateIds = mutableSetOf<Long>()
                 for (row in pendingUpdates) {
+                    val cleanQty = normalizeQty(row.quantity ?: 0.0)
+                    if (cleanQty <= BATCH_DONE_EPSILON) {
+                        try {
+                            deleteIngredientUser(row.id)
+                            dao.deleteById(row.id)
+                        } catch (e: Exception) {
+                            dao.updateSyncState(row.id, "pending_delete")
+                            failedUpdateIds.add(row.id)
+                            Log.w("Inventory", "Finished batch delete failed; queued pending_delete: ${row.id}", e)
+                        }
+                        continue
+                    }
                     try {
-                        updateIngredientUser(row.id, row.toModel().copy(userId = uid))
+                        updateIngredientUser(row.id, row.toModel().copy(quantity = cleanQty, userId = uid))
                         dao.updateSyncState(row.id, "synced")
                     } catch (e: Exception) {
                         failedUpdateIds.add(row.id)
@@ -208,7 +238,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 val remote = getIngredientUsers()
-                    .filter { isSameUser(it.userId, uid) }
+                    .filter { isSameUser(it.userId, uid) && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
                     .filterNot { (it.id ?: 0L) in failedDeleteIds || (it.id ?: 0L) in failedUpdateIds }
                 if (remote.isNotEmpty()) {
                     dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
@@ -231,7 +261,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         userId: String? = null
     ): String? {
         ingredientId?.let { if (it == 0L) return "Please select an ingredient." }
-        if (!qty.isFinite() || qty <= 0.0) return "Quantity must be greater than 0."
+        if (!qty.isFinite() || qty <= BATCH_DONE_EPSILON) return "Quantity must be greater than 0."
         if (unit.isBlank()) return "Unit is required."
         if (location.isBlank()) return "Storage location is required."
 
@@ -261,7 +291,9 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val scopedItems = itemsToSave.map { it.copy(userId = uid) }
+                val scopedItems = itemsToSave
+                    .filter { (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
+                    .map { it.copy(userId = uid) }
                 NotificationHelper.triggerImmediateCheck(getApplication())
 
                 for (item in scopedItems) {
@@ -350,7 +382,13 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val uid = currentUserId() ?: return@launch
             try {
-                val scopedItem = item.copy(id = id, userId = uid)
+                val cleanQty = normalizeQty(item.quantity ?: 0.0)
+                if (cleanQty <= BATCH_DONE_EPSILON) {
+                    deleteInventoryItem(id)
+                    return@launch
+                }
+
+                val scopedItem = item.copy(id = id, quantity = cleanQty, userId = uid)
 
                 if (id < 0L) {
                     dao.insert(scopedItem.toEntity().copy(syncState = "pending_create"))
@@ -419,7 +457,37 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
 
-                val (convertedUsed, remaining) = deduction
+                val (convertedUsed, rawRemaining) = deduction
+                val remaining = normalizeQty(rawRemaining)
+                val isFinished = remaining <= BATCH_DONE_EPSILON
+
+                if (isFinished) {
+                    if (itemId < 0L) {
+                        dao.deleteById(itemId)
+                        withContext(Dispatchers.Main) { onResult("Batch finished and removed.", true) }
+                        return@launch
+                    }
+
+                    dao.updateSyncState(itemId, "pending_delete")
+                    dao.insert(baseItem.copy(id = itemId, quantity = 0.0, userId = uid).toEntity().copy(syncState = "pending_delete"))
+
+                    if (isDeviceOnline(getApplication())) {
+                        try {
+                            deleteIngredientUser(itemId)
+                            dao.deleteById(itemId)
+                            withContext(Dispatchers.Main) { onResult("Batch finished and removed.", true) }
+                            NotificationHelper.triggerImmediateCheck(getApplication())
+                            return@launch
+                        } catch (e: Exception) {
+                            Log.d("Inventory", "Offline finished-batch delete queued: id=$itemId", e)
+                        }
+                    }
+
+                    withContext(Dispatchers.Main) { onResult("Batch finished locally. Will sync when online.", true) }
+                    NotificationHelper.triggerImmediateCheck(getApplication())
+                    return@launch
+                }
+
                 val updatedItem = baseItem.copy(id = itemId, quantity = remaining, userId = uid)
 
                 if (itemId < 0L) {
@@ -514,12 +582,12 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val uid = currentUserId()
         if (uid.isNullOrBlank()) { onResult("Please sign in again.", false); return }
-        if (!quantity.isFinite() || quantity <= 0.0) { onResult("Enter an amount greater than 0.", false); return }
+        if (!quantity.isFinite() || quantity <= BATCH_DONE_EPSILON) { onResult("Enter an amount greater than 0.", false); return }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val existingBatches = dao.getAllByUser(uid)
-                    .filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > 0.0 }
+                    .filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
 
                 val matchingBatch = existingBatches.firstOrNull { batch ->
                     isSameCalendarDay(batch.expiredDate, expiredDate) &&
@@ -528,7 +596,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 if (matchingBatch != null) {
-                    val newQty = (matchingBatch.quantity ?: 0.0) + quantity
+                    val newQty = normalizeQty((matchingBatch.quantity ?: 0.0) + quantity)
                     val merged = matchingBatch.copy(quantity = newQty)
 
                     if (matchingBatch.id < 0L) {
@@ -588,10 +656,10 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     private fun isSameCalendarDay(ts1: Long, ts2: Long): Boolean {
         if (ts1 <= 0L && ts2 <= 0L) return true
         if (ts1 <= 0L || ts2 <= 0L) return false
-        val c1 = java.util.Calendar.getInstance().apply { timeInMillis = ts1 }
-        val c2 = java.util.Calendar.getInstance().apply { timeInMillis = ts2 }
-        return c1.get(java.util.Calendar.YEAR) == c2.get(java.util.Calendar.YEAR) &&
-                c1.get(java.util.Calendar.DAY_OF_YEAR) == c2.get(java.util.Calendar.DAY_OF_YEAR)
+        val c1 = Calendar.getInstance().apply { timeInMillis = ts1 }
+        val c2 = Calendar.getInstance().apply { timeInMillis = ts2 }
+        return c1.get(Calendar.YEAR) == c2.get(Calendar.YEAR) &&
+                c1.get(Calendar.DAY_OF_YEAR) == c2.get(Calendar.DAY_OF_YEAR)
     }
 
     fun updateAndMergeInventoryBatch(
@@ -606,12 +674,12 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         if (uid.isNullOrBlank()) { onResult("Please sign in again.", false); return }
         val batchId = batch.id
         if (batchId == null) { onResult("Invalid pantry batch.", false); return }
-        if (!newQuantity.isFinite() || newQuantity <= 0.0) { onResult("Enter an amount greater than 0.", false); return }
+        if (!newQuantity.isFinite() || newQuantity <= BATCH_DONE_EPSILON) { onResult("Enter an amount greater than 0.", false); return }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val otherBatches = dao.getAllByUser(uid)
-                    .filter { it.id != batchId && it.ingredientId == batch.ingredientId && (it.quantity ?: 0.0) > 0.0 }
+                    .filter { it.id != batchId && it.ingredientId == batch.ingredientId && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
 
                 val duplicateTarget = otherBatches.firstOrNull { other ->
                     isSameCalendarDay(other.expiredDate, newExpiredDate) &&
@@ -620,7 +688,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 if (duplicateTarget != null) {
-                    val combinedQty = (duplicateTarget.quantity ?: 0.0) + newQuantity
+                    val combinedQty = normalizeQty((duplicateTarget.quantity ?: 0.0) + newQuantity)
                     val merged = duplicateTarget.copy(quantity = combinedQty)
 
                     if (duplicateTarget.id < 0L) {
@@ -647,7 +715,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) { onResult("Merged.", true) }
                 } else {
                     val updated = batch.copy(
-                        quantity = newQuantity,
+                        quantity = normalizeQty(newQuantity),
                         quantityUnit = newUnit.trim(),
                         locationStorage = newLocation.trim(),
                         expiredDate = newExpiredDate,

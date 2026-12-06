@@ -57,7 +57,7 @@ internal class GroqDraftRepository {
     require(validMealTypes(value.mealTypes)){"AI returned unsupported meal types. Your form is unchanged."}
     check(mealTypes.all{it in value.mealTypes}){"AI did not apply the requested meal types. Update recipe-draft or generate without a meal preference, then set it manually."}
     value.problem(allowUnresolved=true)?.let{throw IllegalStateException("AI returned an incomplete draft: $it")}
-    (resolved.map{it.quantity to it.unit}+unresolved.map{it.quantity to it.unit}).forEach{(text,unit)->val q=text.toDoubleOrNull();require(q!=null&&q.isFinite()&&q>0&&q<=1000000&&unit in recipeUnits && (unit !in listOf("pcs","bag","carton","bunch")||q%1==0.0)){"AI returned an invalid ingredient quantity. Try another dish."}}
+    (resolved.map{it.quantity to it.unit}+unresolved.map{it.quantity to it.unit}).forEach{(text,unit)->val q=text.toDoubleOrNull();require(q!=null&&q.isFinite()&&q>0&&q<=1000000&&unit in recipeUnits && (unit !in listOf("pcs")||q%1==0.0)){"AI returned an invalid ingredient quantity. Try another dish."}}
     if(continuation.isActive)continuation.resume(value)
    }catch(t:Exception){if(continuation.isActive)continuation.resumeWithException(t)}finally{connection.disconnect()}
   },"SmartPantry-RecipeAI").apply{isDaemon=true}

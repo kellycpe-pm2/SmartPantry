@@ -81,12 +81,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
 import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.convertQuantityWithUnitWeight
-import com.example.smartpantry.model.quantityText
+import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.storage.remote.supabase
@@ -101,6 +100,14 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+private const val DONE_QTY_EPSILON = 1e-4
+
+private fun formatQty2(value: Double): String {
+    val clean = if (!value.isFinite() || abs(value) < DONE_QTY_EPSILON) 0.0 else value
+    return String.format(Locale.getDefault(), "%.2f", clean)
+}
 
 private fun spCalendarDayKey(ts: Long): String {
     if (ts <= 0L) return "NO_EXPIRY"
@@ -155,7 +162,7 @@ private fun convertDetailBatchQuantity(
     val value = currentText.trim().toDoubleOrNull() ?: return currentText
     if (!value.isFinite() || value <= 0.0) return currentText
     val converted = convertQuantityValue(value, cleanFrom, cleanTo) ?: value
-    return CommunityAlignedIngredientValidator.formatQuantity(converted, cleanTo)
+    return formatQty2(converted)
 }
 
 private data class SpBatchGroup(
@@ -211,12 +218,11 @@ fun IngredientDetailScreen(
         val todayStart = startOfTodayMillis()
         val expiredItems = inventory.filter { item ->
             item.ingredientId == ingredientId &&
-                    (item.quantity ?: 0.0) > 0.0 &&
+                    (item.quantity ?: 0.0) > DONE_QTY_EPSILON &&
                     item.expiredDate > 0L &&
                     item.expiredDate < todayStart
         }
         if (expiredItems.isNotEmpty() && ingredient != null) {
-            // log first; only remove the batches if logging worked
             val ok = runCatching { FoodLogRepository.syncExpired() }.isSuccess
             if (ok) {
                 expiredItems.mapNotNull { it.id }.forEach { inventoryVm.deleteInventoryItem(it) }
@@ -231,7 +237,7 @@ fun IngredientDetailScreen(
         inventory
             .filter { item ->
                 item.ingredientId == ingredientId &&
-                        (item.quantity ?: 0.0) > 0.0 &&
+                        (item.quantity ?: 0.0) > DONE_QTY_EPSILON &&
                         !(item.expiredDate > 0L && item.expiredDate < todayStart)
             }
             .groupBy { batch ->
@@ -240,13 +246,15 @@ fun IngredientDetailScreen(
             .values
             .map { group ->
                 val primary = group.first()
-                val combinedQty = group.sumOf { it.quantity ?: 0.0 }
+                val rawSum = group.sumOf { it.quantity ?: 0.0 }
+                val combinedQty = if (rawSum <= DONE_QTY_EPSILON) 0.0 else rawSum
                 SpBatchGroup(
                     representative = primary.copy(quantity = combinedQty),
                     memberIds = group.mapNotNull { it.id },
                     totalQuantity = combinedQty
                 )
             }
+            .filter { it.totalQuantity > DONE_QTY_EPSILON }
             .sortedBy { if (it.representative.expiredDate > 0L) it.representative.expiredDate else Long.MAX_VALUE }
     }
 
@@ -273,7 +281,8 @@ fun IngredientDetailScreen(
     var unitMenuExpanded by remember { mutableStateOf(false) }
 
     val now = System.currentTimeMillis()
-    val totalStock = deduplicatedBatches.sumOf { it.quantity ?: 0.0 }
+    val rawTotalStock = deduplicatedBatches.sumOf { it.quantity ?: 0.0 }
+    val totalStock = if (rawTotalStock <= DONE_QTY_EPSILON) 0.0 else rawTotalStock
     val primaryUnit = deduplicatedBatches.firstOrNull()?.quantityUnit ?: ingredient?.unit.orEmpty().ifBlank { "pcs" }
 
     Scaffold(
@@ -402,7 +411,7 @@ fun IngredientDetailScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Total Stock", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                             Text(
-                                "${CommunityAlignedIngredientValidator.formatQuantity(totalStock, primaryUnit)} $primaryUnit",
+                                "${formatQty2(totalStock)} $primaryUnit",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = cs.primary
@@ -496,7 +505,7 @@ fun IngredientDetailScreen(
                 ) { (idx, group) ->
                     val batch = group.representative
                     val batchUnitLabel = batch.quantityUnit.orEmpty().ifBlank { primaryUnit }
-                    val formattedBatchQty = CommunityAlignedIngredientValidator.formatQuantity(batch.quantity ?: 0.0, batchUnitLabel)
+                    val formattedBatchQty = formatQty2(batch.quantity ?: 0.0)
                     val fresh = computeFreshness(
                         expiredDate = batch.expiredDate,
                         palette = palette,
@@ -795,7 +804,7 @@ fun IngredientDetailScreen(
                     ingredient.weight?.takeIf { it > 0.0 }?.let { w ->
                         val refUnit = ingredient.unit.orEmpty().ifBlank { "pcs" }
                         Text(
-                            text = "Unit reference: 1 count/ unit = ${quantityText(w)} $refUnit",
+                            text = "Unit reference: 1 count/unit = ${formatQty2(w)} $refUnit",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.primary,
                             fontWeight = FontWeight.SemiBold
@@ -841,7 +850,7 @@ fun IngredientDetailScreen(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
-                            value = sheetQty.toString(),
+                            value = sheetQty.orEmpty(),
                             onValueChange = {
                                 sheetQty = it.take(12)
                                 sheetErrorText = null
@@ -872,7 +881,7 @@ fun IngredientDetailScreen(
                                         text = { Text(opt) },
                                         onClick = {
                                             sheetQty = convertQuantityWithUnitWeight(
-                                                currentText = sheetQty.toString(),
+                                                currentText = sheetQty.orEmpty(),
                                                 fromUnit = sheetUnit,
                                                 toUnit = opt,
                                                 unitQuantity = ingredient.weight,
@@ -897,14 +906,15 @@ fun IngredientDetailScreen(
                                 .filterNot { it.equals(sheetUnit, ignoreCase = true) }
                                 .mapNotNull { target ->
                                     val converted = convertQuantityWithUnitWeight(
-                                        currentText = sheetQty.toString(),
+                                        currentText = sheetQty.orEmpty(),
                                         fromUnit = sheetUnit,
                                         toUnit = target,
                                         unitQuantity = ingredient.weight,
                                         unitQuantityUnit = ingredient.unit
                                     )
-                                    if (converted != sheetQty?.trim() && converted?.toDoubleOrNull() != null) {
-                                        "$converted $target"
+                                    val numeric = converted?.toDoubleOrNull()
+                                    if (numeric != null && numeric.isFinite() && numeric > 0.0) {
+                                        "${formatQty2(numeric)} $target"
                                     } else {
                                         null
                                     }
@@ -916,7 +926,7 @@ fun IngredientDetailScreen(
 
                     if (equivalents.isNotEmpty() && parsedSheetQty != null) {
                         Text(
-                            text = "${quantityText(parsedSheetQty)} $sheetUnit ≈ ${equivalents.joinToString(" · ")}",
+                            text = "${formatQty2(parsedSheetQty)} $sheetUnit ≈ ${equivalents.joinToString(" · ")}",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.primary,
                             fontWeight = FontWeight.SemiBold
@@ -1031,14 +1041,15 @@ fun IngredientDetailScreen(
                             val resolvedUnit = sheetUnit.ifBlank { "pcs" }
                             val check = CommunityAlignedIngredientValidator.validate(
                                 rawName = ingredient.ingredientName,
-                                rawQuantity = sheetQty.toString(),
+                                rawQuantity = sheetQty.orEmpty(),
                                 resolvedUnit,
-                                rawDescription = "" ,
+                                rawDescription = "",
                                 allowZero = false
                             )
-                            val qty: Double? = (check.quantityText.ifBlank { sheetQty })?.trim()
-                                ?.toDoubleOrNull()
-                            if (!check.isValid || check.quantityError != null || qty == null || !qty.isFinite() || qty <= 0.0) {
+                            val qty: Double? = (check.quantityText.ifBlank { sheetQty.orEmpty() })
+                                .trim()
+                                .toDoubleOrNull()
+                            if (!check.isValid || check.quantityError != null || qty == null || !qty.isFinite() || qty <= DONE_QTY_EPSILON) {
                                 sheetErrorText = check.quantityError ?: "Enter a valid quantity greater than 0."
                                 return@SpPrimaryGradientButton
                             }
@@ -1082,11 +1093,10 @@ fun IngredientDetailScreen(
             }
         }
 
-
         useSheetBatch?.let { targetBatch ->
             val batchQty = targetBatch.quantity ?: 0.0
             val batchUnit = targetBatch.quantityUnit.orEmpty().ifBlank { primaryUnit }
-            val formattedAvailableQty = CommunityAlignedIngredientValidator.formatQuantity(batchQty, batchUnit)
+            val formattedAvailableQty = formatQty2(batchQty)
             val useUnitOptions = remember(batchUnit) {
                 val base = listOf("pcs", "g", "kg", "mL", "L")
                 if (base.any { it.equals(batchUnit, ignoreCase = true) }) base else listOf(batchUnit) + base
@@ -1127,7 +1137,7 @@ fun IngredientDetailScreen(
                                 useErrorText = null
                             },
                             label = { Text("Quantity *") },
-                            placeholder = { Text("0") },
+                            placeholder = { Text("0.00") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             isError = useErrorText != null,
@@ -1198,16 +1208,9 @@ fun IngredientDetailScreen(
                         icon = Icons.Default.Check,
                         onClick = {
                             val resolvedUseUnit = useSelectedUnit.ifBlank { batchUnit }
-                            val check = CommunityAlignedIngredientValidator.validate(
-                                rawName = ingredient.ingredientName,
-                                rawQuantity = useAmountInput,
-                                rawUnit = resolvedUseUnit,
-                                rawDescription = "",
-                                allowZero = false
-                            )
-                            val entered: Double? = (check.quantityText.ifBlank { useAmountInput }).trim().toDoubleOrNull()
-                            if (!check.isValid || check.quantityError != null || entered == null || !entered.isFinite() || entered <= 0.0) {
-                                useErrorText = check.quantityError ?: "Enter a quantity greater than 0."
+                            val entered = useAmountInput.trim().toDoubleOrNull()
+                            if (entered == null || !entered.isFinite() || entered <= 0.0 || entered > 1_000_000.0) {
+                                useErrorText = "Enter a quantity greater than 0."
                                 return@SpPrimaryGradientButton
                             }
 
@@ -1232,10 +1235,33 @@ fun IngredientDetailScreen(
                                 useErrorText = "Amount exceeds available stock ($formattedAvailableQty $batchUnit)."
                                 return@SpPrimaryGradientButton
                             }
-                            val clampedDeduct = amtInBatchUnit.coerceAtMost(batchQty)
+
+                            val maxInInputUnit = if (resolvedUseUnit.equals(batchUnit, ignoreCase = true)) {
+                                batchQty
+                            } else {
+                                UnitConversionHelper.convert(
+                                    amount = batchQty,
+                                    fromUnit = batchUnit,
+                                    toUnit = resolvedUseUnit,
+                                    unitWeight = ingredient.weight,
+                                    unitWeightUnit = ingredient.unit
+                                ) ?: entered
+                            }
+
+                            val remainingAfterUse = maxInInputUnit - entered
+                            val amountToDeductInInputUnit = if (remainingAfterUse <= DONE_QTY_EPSILON) {
+                                maxInInputUnit
+                            } else {
+                                entered
+                            }
+
                             useSheetBatch = null
                             useErrorText = null
-                            inventoryVm.useInventoryAmount(targetBatch, clampedDeduct) { msg, ok ->
+                            inventoryVm.useInventoryAmount(
+                                item = targetBatch,
+                                amountToUse = amountToDeductInInputUnit,
+                                usedUnit = resolvedUseUnit
+                            ) { msg, ok ->
                                 feedbackBanner = msg
                                 feedbackIsError = !ok
                             }
@@ -1248,7 +1274,7 @@ fun IngredientDetailScreen(
 
         deleteDialogGroup?.let { group ->
             val groupUnit = group.representative.quantityUnit.orEmpty()
-            val formattedGroupQty = CommunityAlignedIngredientValidator.formatQuantity(group.totalQuantity, groupUnit)
+            val formattedGroupQty = formatQty2(group.totalQuantity)
             AlertDialog(
                 onDismissRequest = { deleteDialogGroup = null },
                 title = { Text("Delete batch?", fontWeight = FontWeight.Bold) },
@@ -1262,7 +1288,7 @@ fun IngredientDetailScreen(
                         coroutineScope.launch {
                             snackbarHostState.currentSnackbarData?.dismiss()
                             val result = snackbarHostState.showSnackbar(
-                                message = "Deleted batch ($formattedGroupQty $groupUnit)",
+                                message = "Deleted batch (${formatQty2(removedGroup.totalQuantity)} $groupUnit)",
                                 actionLabel = "Undo",
                                 duration = SnackbarDuration.Long
                             )

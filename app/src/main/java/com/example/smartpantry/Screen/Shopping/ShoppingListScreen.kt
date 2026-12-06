@@ -117,6 +117,7 @@ private fun normalizedUnit(unit: String?): String? = when (unit?.trim()?.lowerca
 private fun parseDate(value: String): LocalDate? =
     runCatching { LocalDate.parse(value) }.getOrNull()
 
+@RequiresApi(Build.VERSION_CODES.O)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Unit = {}) {
@@ -459,6 +460,7 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
                                 )
 
                                 ShoppingPage.PANTRY -> selectedItem?.let { item ->
+
                                     PantryEditor(
                                         item = item,
                                         onCancel = ::goBack,

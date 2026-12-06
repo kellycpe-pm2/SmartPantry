@@ -2,10 +2,7 @@ package com.example.smartpantry.Screen.CommunityScreen
 
 import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.core.FeedbackFailure
-
 import com.example.smartpantry.model.*
-
-import com.example.smartpantry.Screen.CommunityScreen.CommunityHub
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -53,13 +50,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import com.example.smartpantry.Screen.CommunityScreen.DietaryCheckHelper
-import com.example.smartpantry.Screen.CommunityScreen.DietaryMode
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
-import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
-import com.example.smartpantry.Screen.CommunityScreen.cleanInput
-import com.example.smartpantry.Screen.CommunityScreen.ingredientProblem
-import com.example.smartpantry.Screen.CommunityScreen.stepProblem
+import com.example.smartpantry.Ai.GeminiScanHelper
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
 import com.example.smartpantry.Screen.RecipeUI.CommunityExportMenu
@@ -310,10 +301,7 @@ fun CommunityScreen(
 
     var deleteConfirmTarget by remember { mutableStateOf<DeleteRecipeConfirmTarget?>(null) }
     var longPressedRecipe by remember { mutableStateOf<RecipeActionTarget?>(null) }
-
-    var undoRecipeMessage by remember { mutableStateOf<String?>(null) }
-    var undoRecipeSnapshot by remember { mutableStateOf<Recipe?>(null) }
-    var undoRecipeIngredients by remember { mutableStateOf<List<RecipeIngredient>>(emptyList()) }
+    var hiddenRecipeIds by remember { mutableStateOf(setOf<Long>()) }
 
     var useRecipeTargetId by remember { mutableStateOf<Long?>(null) }
     var usingWholeRecipe by remember { mutableStateOf(false) }
@@ -474,6 +462,7 @@ fun CommunityScreen(
         }
         screen = "personal_detail"
     }
+
     val refreshAllRecipes: () -> Unit = {
         if (!isDeviceOnline(context)) {
             scope.launch {
@@ -500,6 +489,9 @@ fun CommunityScreen(
         if (targetId != 0L || pubPostId > 0L) {
             vm.clearError()
             recipeVm.clearError()
+            if (targetId != 0L) {
+                hiddenRecipeIds = hiddenRecipeIds + targetId
+            }
             val synced = mine.firstOrNull {
                 (targetId != 0L && (it.long("recipeId") == targetId || it.long("id") == targetId)) ||
                         (pubPostId > 0L && it.long("id") == pubPostId)
@@ -513,9 +505,6 @@ fun CommunityScreen(
                 communityRecipeId = communityId,
                 communityVm = vm
             ) {
-                if (vm.error.value == null && recipeVm.uiState.value.error == null) {
-                    successMessage = "Recipe deleted."
-                }
                 if (isDeviceOnline(context)) {
                     refreshAllRecipes()
                 }
@@ -697,7 +686,8 @@ fun CommunityScreen(
                                 localRecipe = localMatch,
                                 matchInfo = matchByRecipeId[id]
                             )
-                        }
+                        },
+                        hiddenRecipeIds = hiddenRecipeIds
                     )
 
                     "personal_detail" -> {
@@ -908,7 +898,7 @@ fun CommunityScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 104.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -951,49 +941,6 @@ fun CommunityScreen(
                     IconButton(onClick = vm::clearNotice) {
                         Icon(Icons.Default.Close, "Dismiss message", tint = scheme.inverseOnSurface)
                     }
-                }
-            }
-            undoRecipeMessage?.let { msg ->
-                LaunchedEffect(msg) {
-                    delay(5000L)
-                    undoRecipeMessage = null
-                    undoRecipeSnapshot = null
-                    undoRecipeIngredients = emptyList()
-                }
-                Snackbar(
-                    shape = RoundedCornerShape(14.dp),
-                    containerColor = scheme.inverseSurface,
-                    contentColor = scheme.inverseOnSurface,
-                    action = {
-                        TextButton(
-                            onClick = {
-                                val recipeToRestore = undoRecipeSnapshot
-                                val ingsToRestore = undoRecipeIngredients
-                                undoRecipeMessage = null
-                                undoRecipeSnapshot = null
-                                undoRecipeIngredients = emptyList()
-                                if (recipeToRestore != null) {
-                                    recipeVm.restoreDeletedRecipe(recipeToRestore, ingsToRestore) {
-                                        successMessage = "Restored \"${recipeToRestore.recipeName}\"."
-                                        refreshAllRecipes()
-                                    }
-                                }
-                            }
-                        ) {
-                            Text(
-                                text = "Undo",
-                                color = scheme.inversePrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                ) {
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
             SnackbarHost(hostState = snackbarHostState)
@@ -1208,10 +1155,31 @@ fun CommunityScreen(
                                 emptyList()
                             }
                             deletePersonalWithFeedback(confirm.recipeId, confirm.postId) {
-                                if (activeFilter == "personal") {
-                                    undoRecipeSnapshot = snapshot
-                                    undoRecipeIngredients = savedIngredients
-                                    undoRecipeMessage = "Deleted \"${confirm.title}\""
+                                scope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    val action = snackbarHostState.showSnackbar(
+                                        message = "Deleted \"${confirm.title}\"",
+                                        actionLabel = "Undo",
+                                        withDismissAction = true,
+                                        duration = SnackbarDuration.Long
+                                    )
+                                    if (action == SnackbarResult.ActionPerformed) {
+                                        recipeVm.restoreDeletedRecipe(snapshot, savedIngredients) {
+                                            hiddenRecipeIds = hiddenRecipeIds - confirm.recipeId
+                                            refreshAllRecipes()
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(
+                                                    message = "Restored \"${snapshot.recipeName}\"",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        snackbarHostState.showSnackbar(
+                                            message = "Recipe is deleted",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1330,7 +1298,6 @@ fun CommunityScreen(
         )
     }
 }
-
 @Composable
 private fun LocalRecipeDetails(
     recipe: Recipe,
@@ -1867,7 +1834,7 @@ private fun RecipeEditor(
         scanningRecipeImage = true
         recipeScanError = ""
         scope.launch {
-            com.example.smartpantry.Ai.GeminiScanHelper.scanRecipeFromPath(
+            GeminiScanHelper.scanRecipeFromPath(
                 context = context,
                 imagePathOrUri = imageSource,
                 baseDraft = draft
@@ -1893,7 +1860,7 @@ private fun RecipeEditor(
                         val qty = ing.quantity.trim().toDoubleOrNull()
                             ?.takeIf { it.isFinite() && it > 0.0 && it <= 1_000_000.0 }
                             ?: 1.0
-                        val safeUnit = com.example.smartpantry.Ai.GeminiScanHelper.sanitizeAllowedUnit(ing.unit)
+                        val safeUnit = GeminiScanHelper.sanitizeAllowedUnit(ing.unit)
                         ing.copy(
                             name = cleanName,
                             quantity = qty.toString(),
@@ -2958,8 +2925,8 @@ private fun RecipeEditor(
                         val canonicalPickedUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
 
                         val processedValue: Double? = if (rawValue != null && rawValue.isFinite()) {
-                            if (canonicalPickedUnit in listOf("pcs", "bag", "carton", "bunch")) {
-                                String.format(java.util.Locale.US, "%.3f", rawValue).toDouble()
+                            if (canonicalPickedUnit in listOf("pcs")) {
+                                String.format(java.util.Locale.US, "%.2f", rawValue).toDouble()
                             } else {
                                 rawValue
                             }
@@ -2998,7 +2965,7 @@ private fun RecipeEditor(
                         }
 
                         if (fieldError.isEmpty() && processedValue != null) {
-                            val formattedQty = if (canonicalPickedUnit in listOf("pcs", "bag", "carton", "bunch")) {
+                            val formattedQty = if (canonicalPickedUnit in listOf("pcs")) {
                                 BigDecimal.valueOf(processedValue).stripTrailingZeros().toPlainString()
                             } else {
                                 ingredientQuantity.trim()

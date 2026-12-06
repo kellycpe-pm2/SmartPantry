@@ -31,6 +31,24 @@ const ALLOWED_UNITS = [
   "L",
 ] as const;
 
+// Typical weight in grams for 1 standard piece of common ingredients
+const SINGLE_PIECE_GRAMS: Record<string, number> = {
+  apple: 182,
+  banana: 118,
+  orange: 131,
+  lemon: 58,
+  lime: 67,
+  tomato: 123,
+  potato: 173,
+  onion: 110,
+  garlic: 5,
+  carrot: 61,
+  egg: 50,
+  avocado: 150,
+  cucumber: 201,
+  pepper: 119,
+};
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -77,39 +95,93 @@ function sanitizeCategory(raw: unknown): string {
   return "Other";
 }
 
-function sanitizeUnit(raw: unknown): string {
-  const val = String(raw ?? "").trim();
-  if (!val) {
-    throw new Error("AI suggestion is missing a quantity unit.");
-  }
-  const exact = ALLOWED_UNITS.find(
-    (u) => u.toLowerCase() === val.toLowerCase()
-  );
-  if (exact) return exact;
-
-  const lower = val.toLowerCase();
-  if (lower === "ml" || lower === "milliliter" || lower === "milliliters" || lower === "millilitre" || lower === "millilitres") return "mL";
-  if (lower === "l" || lower === "liter" || lower === "liters" || lower === "litre" || lower === "litres") return "L";
-  if (lower === "kg" || lower === "kilogram" || lower === "kilograms") return "kg";
-  if (lower === "g" || lower === "gram" || lower === "grams") return "g";
-  throw new Error(`Unsupported quantity unit from AI: ${val}`);
+function isCountUnit(raw: unknown): boolean {
+  const val = String(raw ?? "").trim().toLowerCase();
+  return [
+    "pc",
+    "pcs",
+    "piece",
+    "pieces",
+    "count",
+    "unit",
+    "units",
+    "item",
+    "items",
+  ].includes(val);
 }
 
-function sanitizeUnitQuantity(raw: unknown, unit: string): number {
+function sanitizeUnit(raw: unknown): string {
+  const val = String(raw ?? "").trim().toLowerCase();
+  if (!val) return "g";
+  if (val === "g" || val === "gram" || val === "grams") return "g";
+  if (val === "kg" || val === "kilogram" || val === "kilograms") return "kg";
+  if (
+    val === "ml" ||
+    val === "milliliter" ||
+    val === "milliliters" ||
+    val === "millilitre" ||
+    val === "millilitres"
+  ) {
+    return "mL";
+  }
+  if (
+    val === "l" ||
+    val === "liter" ||
+    val === "liters" ||
+    val === "litre" ||
+    val === "litres"
+  ) {
+    return "L";
+  }
+  return "g";
+}
+
+function lookupSinglePieceGrams(name: string): number | null {
+  const lower = name.toLowerCase();
+  for (const [key, grams] of Object.entries(SINGLE_PIECE_GRAMS)) {
+    if (lower.includes(key)) {
+      return grams;
+    }
+  }
+  return null;
+}
+
+function sanitizeUnitQuantity(
+  raw: unknown,
+  rawUnit: unknown,
+  unit: string,
+  ingredientName: string
+): number {
   const num = Number(raw);
+  const hadCountUnit = isCountUnit(rawUnit);
+  const pieceGrams = lookupSinglePieceGrams(ingredientName);
+
+  if (
+    unit === "g" &&
+    (hadCountUnit || (pieceGrams !== null && Number.isFinite(num) && num > 0 && num < 30))
+  ) {
+    const count = Number.isFinite(num) && num > 0 ? num : 1;
+    const perPiece = pieceGrams ?? 100;
+    return Math.round(count * perPiece * 100) / 100;
+  }
+
   if (Number.isFinite(num) && num > 0) {
     return Math.round(num * 100) / 100;
   }
+
+  if (unit === "g" && pieceGrams !== null) {
+    return pieceGrams;
+  }
+
   switch (unit) {
     case "kg":
     case "L":
       return 1;
-    case "g":
-      return 500;
     case "mL":
       return 500;
+    case "g":
     default:
-      return 100;
+      return 500;
   }
 }
 
@@ -181,25 +253,25 @@ Return ONLY a valid JSON object with these exact fields:
   "normalizedName": "string",
   "category": "string",
   "unit": "string",
-  "unitQuantity": 100,
+  "unitQuantity": 182,
   "minExpiryDays": 0,
   "maxExpiryDays": 0,
   "description": "string"
 }
 
 Rules:
-- Normalize the ingredient name.
+- Normalize the ingredient name (for example, "1 piece apple" -> "Apple", "1 banana" -> "Banana").
 - "category" MUST be one of these exact values:
   ${ALLOWED_CATEGORIES.join(", ")}
-- "unit" is REQUIRED and MUST be one of these exact values:
+- "unit" MUST be one of these exact values:
   ${ALLOWED_UNITS.join(", ")}
-- "unitQuantity" must be a positive number representing a realistic typical package or batch amount for the chosen "unit" (for example, 300 to 500 for "g", 1 for "kg", 250 to 1000 for "mL", 1 for "L") rather than always 1.
+- NEVER use piece, pcs, count, or any other unit. Whenever the user enters a piece or count of an ingredient (such as "1 piece apple", "1 banana", "1 egg", "1 onion"), set "unit": "g" and set "unitQuantity" to the realistic weight in grams for that piece count (for example, ~182g for 1 medium apple, ~118g for 1 medium banana, ~50g for 1 large egg, ~110g for 1 medium onion).
+- If the ingredient is not given by piece count, "unitQuantity" must be a positive number representing a realistic typical package or batch amount for the chosen "unit" (for example, 300 to 500 for "g", 1 for "kg", 250 to 1000 for "mL", 1 for "L").
 - Expiry days must be reasonable whole numbers.
 - minExpiryDays must not exceed maxExpiryDays.
-- "description" must contain clear, practical storage advice for the ingredient.
+- "description" is REQUIRED and MUST contain BOTH: (1) a brief description of what the ingredient is, AND (2) practical storage advice (where to store it such as pantry, fridge, or freezer, how to seal or keep it fresh, and what to avoid) in 1–2 clear sentences.
 - Do not include Markdown.
 - Do not include text outside the JSON object.
-- "description" must be 1–2 concise sentences covering practical storage advice (where to store such as pantry, fridge, or freezer, how to keep it sealed/fresh, and what to avoid).
 `;
 
   const content = await callGroq(
@@ -246,16 +318,26 @@ Rules:
 
   const cleanUnit = sanitizeUnit(suggestion.unit);
   const cleanCategory = sanitizeCategory(suggestion.category);
-  const cleanUnitQuantity = sanitizeUnitQuantity(suggestion.unitQuantity, cleanUnit);
+  const cleanName = String(suggestion.normalizedName ?? ingredientName).trim();
+  const cleanUnitQuantity = sanitizeUnitQuantity(
+    suggestion.unitQuantity,
+    suggestion.unit,
+    cleanUnit,
+    cleanName
+  );
+  const rawDesc = String(suggestion.description ?? suggestion.storageAdvice ?? "").trim();
+  const cleanDescription =
+    rawDesc ||
+    `${cleanName} is a pantry/fresh ingredient. Store it in a cool, dry pantry or in the fridge/freezer as appropriate, keep it sealed or protected from excess moisture, and avoid direct heat or sunlight.`;
 
   return {
-    normalizedName: String(suggestion.normalizedName ?? "").trim(),
+    normalizedName: cleanName,
     category: cleanCategory,
     unit: cleanUnit,
     unitQuantity: cleanUnitQuantity,
     minExpiryDays: Number(suggestion.minExpiryDays) || 0,
     maxExpiryDays: Number(suggestion.maxExpiryDays) || 0,
-    description: String(suggestion.description ?? suggestion.storageAdvice ?? "").trim(),
+    description: cleanDescription,
   };
 }
 
@@ -277,7 +359,7 @@ Help users with:
 
 Current ingredient: ${ingredientName}
 
-Give friendly, clear and practical answers.
+Give friendly, clear and practical answers. When users ask about weights or quantities by piece (such as 1 piece of any ingredient), always answer with realistic gram ("g") weights.
 
 Do not claim that food is safe to eat just because it looks normal.
 Remind users to follow food safety practices when appropriate.

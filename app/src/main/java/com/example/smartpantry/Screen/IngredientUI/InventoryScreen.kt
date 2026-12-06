@@ -5,7 +5,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -37,22 +42,41 @@ import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
-import com.example.smartpantry.model.quantityText
+import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
+import com.example.smartpantry.Screen.Home.ContextAddButton
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
-import com.example.smartpantry.Screen.Home.ContextAddButton
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import com.example.smartpantry.viewmodel.IngredientViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+private const val INVENTORY_DONE_EPSILON = 1e-4
+
+private fun formatQty2(value: Double): String {
+    val clean = if (!value.isFinite() || abs(value) < INVENTORY_DONE_EPSILON) 0.0 else value
+    return String.format(Locale.getDefault(), "%.2f", clean)
+}
+
+private fun startOfTodayMillis(): Long {
+    return Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
 
 @Immutable
 data class SpSemanticPalette(
@@ -74,7 +98,11 @@ data class SpSemanticPalette(
     val freezerBg: Color,
     val freezerFg: Color,
     val pantryBg: Color,
-    val pantryFg: Color
+    val pantryFg: Color,
+    val toastCardBg: Color,
+    val toastCardFg: Color,
+    val toastActionFg: Color,
+    val toastCardBorder: Color
 )
 
 @Composable
@@ -102,7 +130,11 @@ fun spSemanticPalette(): SpSemanticPalette {
                 freezerBg = Color(0xFF0C2D42),
                 freezerFg = Color(0xFF7DD3FC),
                 pantryBg = Color(0xFF3B290F),
-                pantryFg = Color(0xFFFCD34D)
+                pantryFg = Color(0xFFFCD34D),
+                toastCardBg = Color(0xFF1A3A38),
+                toastCardFg = Color(0xFFE6F4F1),
+                toastActionFg = Color(0xFF7AD7D0),
+                toastCardBorder = Color(0xFF2D5955)
             )
         } else {
             SpSemanticPalette(
@@ -124,7 +156,11 @@ fun spSemanticPalette(): SpSemanticPalette {
                 freezerBg = Color(0xFFE0F2FE),
                 freezerFg = Color(0xFF075985),
                 pantryBg = Color(0xFFFEF3C7),
-                pantryFg = Color(0xFF92400E)
+                pantryFg = Color(0xFF92400E),
+                toastCardBg = Color(0xFFC7DFDC),
+                toastCardFg = Color(0xFF1C2B2A),
+                toastActionFg = Color(0xFF237A75),
+                toastCardBorder = Color(0xFFA9C9C5)
             )
         }
     }
@@ -367,8 +403,105 @@ fun SpPrimaryGradientButton(
     }
 }
 
+@Composable
+private fun SpBottomToastBanner(
+    message: String,
+    palette: SpSemanticPalette,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.toastCardBg,
+        border = BorderStroke(1.dp, palette.toastCardBorder),
+        shadowElevation = 8.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 18.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = message,
+                color = palette.toastCardFg,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss",
+                    tint = palette.toastCardFg,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpRecipeStyleSnackbar(
+    data: SnackbarData,
+    palette: SpSemanticPalette
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.toastCardBg,
+        border = BorderStroke(1.dp, palette.toastCardBorder),
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = data.visuals.message,
+                color = palette.toastCardFg,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            data.visuals.actionLabel?.let { actionLabel ->
+                TextButton(
+                    onClick = { data.performAction() },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = palette.toastActionFg,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            IconButton(
+                onClick = { data.dismiss() },
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss",
+                    tint = palette.toastCardFg,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
 private data class SpGroupedPantryItem(
-    val ingredientId: Long?,
+    val ingredientId: Long,
     val ingredient: Ingredient?,
     val batches: List<IngredientUser>,
     val totalQuantity: Double,
@@ -409,21 +542,19 @@ fun InventoryScreen(
     val currentLocale = LocalLocale.current.platformLocale
     val context = LocalContext.current
 
-   val snackbarHostState = remember { SnackbarHostState() }
-
-    var undoMessage by remember { mutableStateOf<String?>(null) }
-    var undoBatches by remember { mutableStateOf<List<IngredientUser>>(emptyList()) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     var pendingCreateIngredient by remember { mutableStateOf(false) }
     var knownIngredientIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var createdSuccessMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(allIngredients) {
-        val currentIds = allIngredients.mapNotNull { it.ingredientId }.toSet()
+        val currentIds = allIngredients.mapNotNull { it.ingredientId }.filter { it != 0L }.toSet()
         if (pendingCreateIngredient && knownIngredientIds.isNotEmpty()) {
             val added = allIngredients.firstOrNull { ing ->
                 val id = ing.ingredientId
-                id != null && id !in knownIngredientIds
+                id != null && id != 0L && id !in knownIngredientIds
             }
             if (added != null) {
                 createdSuccessMessage = "Created \"${added.ingredientName}\" successfully."
@@ -433,8 +564,34 @@ fun InventoryScreen(
         knownIngredientIds = currentIds
     }
 
+    LaunchedEffect(createdSuccessMessage) {
+        if (createdSuccessMessage != null) {
+            delay(3000L)
+            createdSuccessMessage = null
+        }
+    }
+
+    LaunchedEffect(inventory, allIngredients) {
+        val todayStart = startOfTodayMillis()
+        val expiredBatches = inventory.filter { batch ->
+            val ingId = batch.ingredientId ?: 0L
+            ingId != 0L &&
+                    (batch.quantity ?: 0.0) > INVENTORY_DONE_EPSILON &&
+                    batch.expiredDate > 0L &&
+                    batch.expiredDate < todayStart
+        }
+        if (expiredBatches.isNotEmpty()) {
+            runCatching { FoodLogRepository.syncExpired() }
+            expiredBatches.mapNotNull { it.id }.forEach { batchId ->
+                vm.deleteInventoryItem(batchId)
+            }
+        }
+    }
+
     val ingredientMap = remember(allIngredients) {
-        allIngredients.associateBy { it.ingredientId ?: 0L }
+        allIngredients
+            .filter { (it.ingredientId ?: 0L) != 0L }
+            .associateBy { it.ingredientId!! }
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -452,16 +609,16 @@ fun InventoryScreen(
     val pantryFilters = listOf("All", "Fridge", "Freezer", "Pantry", "Expiring Soon")
 
     var isRefreshing by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
 
     val onRefresh: () -> Unit = {
-        coroutineScope.launch  {
+        coroutineScope.launch {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val network = cm?.activeNetwork
             val caps = cm?.getNetworkCapabilities(network)
             val isOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
             if (!isOnline) {
+                snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
                     message = "You are offline. Showing local pantry items.",
                     duration = SnackbarDuration.Short
@@ -483,9 +640,13 @@ fun InventoryScreen(
 
     val activeBatches = remember(inventory, ingredientMap, searchQuery) {
         inventory
-            .filter { (it.quantity ?: 0.0) > 0.0 && (it.ingredientId ?: 0L) > 0L }
             .filter { batch ->
-                val name = ingredientMap[batch.ingredientId ?: 0L]?.ingredientName.orEmpty()
+                val ingId = batch.ingredientId
+                (batch.quantity ?: 0.0) > INVENTORY_DONE_EPSILON && ingId != null && ingId != 0L
+            }
+            .filter { batch ->
+                val ingId = batch.ingredientId ?: 0L
+                val name = ingredientMap[ingId]?.ingredientName.orEmpty()
                 searchQuery.isBlank() ||
                         name.contains(searchQuery, ignoreCase = true) ||
                         (batch.locationStorage ?: "").contains(searchQuery, ignoreCase = true)
@@ -495,21 +656,23 @@ fun InventoryScreen(
 
     val groupedPantry = remember(activeBatches, ingredientMap, selectedFilter) {
         activeBatches
-            .groupBy { it.ingredientId }
+            .groupBy { it.ingredientId!! }
             .map { (ingId, batches) ->
                 val sortedBatches = batches.sortedBy {
                     if (it.expiredDate > 0L) it.expiredDate else Long.MAX_VALUE
                 }
+                val rawSum = sortedBatches.sumOf { it.quantity ?: 0.0 }
                 SpGroupedPantryItem(
                     ingredientId = ingId,
-                    ingredient = ingredientMap[ingId ?: 0L],
+                    ingredient = ingredientMap[ingId],
                     batches = sortedBatches,
-                    totalQuantity = sortedBatches.sumOf { it.quantity ?: 0.0 },
+                    totalQuantity = if (rawSum <= INVENTORY_DONE_EPSILON) 0.0 else rawSum,
                     primaryUnit = sortedBatches.firstOrNull()?.quantityUnit.orEmpty(),
                     locations = sortedBatches.mapNotNull { it.locationStorage?.takeIf(String::isNotBlank) }.distinct(),
                     earliestExpiry = sortedBatches.map { it.expiredDate }.filter { it > 0L }.minOrNull() ?: 0L
                 )
             }
+            .filter { it.totalQuantity > INVENTORY_DONE_EPSILON }
             .filter { group ->
                 when (selectedFilter) {
                     "All" -> true
@@ -538,46 +701,35 @@ fun InventoryScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            containerColor = cs.background,
-            topBar = {
-                SmartPantrySectionHeader(
-                    title = "My pantry",
-                    showBack = onBack != null,
-                    onBack = onBack,
-                    action = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SpPillBadge(
-                                text = "${activeBatches.size} batches",
-                                bg = cs.surfaceVariant,
-                                fg = cs.primary
-                            )
-                            IconButton(onClick = onRefresh) {
-                                Icon(Icons.Default.Refresh, "Sync pantry", tint = cs.primary)
-                            }
+    Scaffold(
+        containerColor = cs.background,
+        topBar = {
+            SmartPantrySectionHeader(
+                title = "My pantry",
+                showBack = onBack != null,
+                onBack = onBack,
+                action = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SpPillBadge(
+                            text = "${activeBatches.size} batches",
+                            bg = cs.surfaceVariant,
+                            fg = cs.primary
+                        )
+                        IconButton(onClick = onRefresh) {
+                            Icon(Icons.Default.Refresh, "Sync pantry", tint = cs.primary)
                         }
                     }
-                )
-            },
-            floatingActionButton = {
-                ContextAddButton(
-                    Modifier.padding(bottom = if (undoMessage != null) 148.dp else 92.dp),
-                    onIngredient = {
-                        knownIngredientIds = allIngredients.mapNotNull { it.ingredientId }.toSet()
-                        pendingCreateIngredient = true
-                        onCreateIngredientClick()
-                    },
-                    onPantry = onAddInventoryClick
-                )
-            }
-        ) { innerPadding ->
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .background(cs.background)
-                    .padding(innerPadding)
-            ) {
+                }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(cs.background)
+                .padding(innerPadding)
+        ) {
+            Column(Modifier.fillMaxSize()) {
                 if (isLoading) {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth(),
@@ -586,55 +738,13 @@ fun InventoryScreen(
                     )
                 }
 
-                createdSuccessMessage?.let { msg ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.successBg,
-                        border = BorderStroke(1.dp, palette.successFg.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = palette.successFg,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = msg,
-                                color = palette.successFg,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { createdSuccessMessage = null },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = palette.successFg,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
                 PullToRefreshBox(
                     isRefreshing = isRefreshing || isLoading,
                     onRefresh = onRefresh,
                     modifier = Modifier.fillMaxSize()
                 ) {
                     LazyColumn(
-                        contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 156.dp),
+                        contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 200.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
@@ -804,7 +914,8 @@ fun InventoryScreen(
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                     ) {
                                                         rowItems.forEach { batch ->
-                                                            val ing = ingredientMap[batch.ingredientId ?: 0L]
+                                                            val ingId = batch.ingredientId ?: 0L
+                                                            val ing = ingredientMap[ingId]
                                                             val imgUrl = ing?.localImagePath?.takeIf { File(it).exists() } ?: ing?.image.orEmpty()
                                                             val fresh = computeFreshness(
                                                                 expiredDate = batch.expiredDate,
@@ -823,7 +934,7 @@ fun InventoryScreen(
                                                                 modifier = Modifier
                                                                     .weight(1f)
                                                                     .clip(RoundedCornerShape(16.dp))
-                                                                    .clickable { batch.ingredientId?.let(onIngredientClick) }
+                                                                    .clickable { if (ingId != 0L) onIngredientClick(ingId) }
                                                             ) {
                                                                 Column(
                                                                     modifier = Modifier.padding(10.dp),
@@ -842,7 +953,7 @@ fun InventoryScreen(
                                                                         )
                                                                         Column(Modifier.weight(1f)) {
                                                                             Text(
-                                                                                text = ing?.ingredientName ?: "Item",
+                                                                                text = ing?.ingredientName ?: "Offline Ingredient ($ingId)",
                                                                                 style = MaterialTheme.typography.labelLarge,
                                                                                 fontWeight = FontWeight.ExtraBold,
                                                                                 color = cs.onSurface,
@@ -850,7 +961,7 @@ fun InventoryScreen(
                                                                                 overflow = TextOverflow.Ellipsis
                                                                             )
                                                                             Text(
-                                                                                text = "${quantityText(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()}",
+                                                                                text = "${formatQty2(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()}",
                                                                                 style = MaterialTheme.typography.labelSmall,
                                                                                 color = cs.onSurfaceVariant
                                                                             )
@@ -897,7 +1008,7 @@ fun InventoryScreen(
                                     )
                                 }
                             } else {
-                                items(groupedPantry, key = { it.ingredientId ?: it.hashCode().toLong() }) { group ->
+                                items(groupedPantry, key = { it.ingredientId }) { group ->
                                     val dismissState = rememberSwipeToDismissBoxState(
                                         confirmValueChange = { value ->
                                             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -952,7 +1063,7 @@ fun InventoryScreen(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(18.dp))
                                                 .combinedClickable(
-                                                    onClick = { group.ingredientId?.let(onIngredientClick) },
+                                                    onClick = { onIngredientClick(group.ingredientId) },
                                                     onLongClick = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         longPressedPantryGroup = group
@@ -994,7 +1105,7 @@ fun InventoryScreen(
                                                     }
 
                                                     Text(
-                                                        text = "${quantityText(group.totalQuantity)} ${group.primaryUnit} · ${group.batches.size} ${if (group.batches.size == 1) "batch" else "batches"} · ${group.locations.firstOrNull() ?: "Pantry"}",
+                                                        text = "${formatQty2(group.totalQuantity)} ${group.primaryUnit} · ${group.batches.size} ${if (group.batches.size == 1) "batch" else "batches"} · ${group.locations.firstOrNull() ?: "Pantry"}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = cs.onSurfaceVariant,
                                                         maxLines = 1,
@@ -1024,9 +1135,10 @@ fun InventoryScreen(
                                     val dismissState = rememberSwipeToDismissBoxState(
                                         confirmValueChange = { value ->
                                             if (value == SwipeToDismissBoxValue.EndToStart) {
-                                                val targetIng = ingredientMap[batch.ingredientId ?: 0L] ?: Ingredient(
-                                                    ingredientId = batch.ingredientId,
-                                                    ingredientName = "Ingredient #${batch.ingredientId}"
+                                                val ingId = batch.ingredientId ?: 0L
+                                                val targetIng = ingredientMap[ingId] ?: Ingredient(
+                                                    ingredientId = ingId,
+                                                    ingredientName = "Ingredient #$ingId"
                                                 )
                                                 deleteConfirmBatch = targetIng to listOf(batch)
                                             }
@@ -1054,7 +1166,8 @@ fun InventoryScreen(
                                             }
                                         }
                                     ) {
-                                        val ing = ingredientMap[batch.ingredientId ?: 0L]
+                                        val ingId = batch.ingredientId ?: 0L
+                                        val ing = ingredientMap[ingId]
                                         val imgUrl = ing?.localImagePath?.takeIf { File(it).exists() } ?: ing?.image.orEmpty()
                                         val fresh = computeFreshness(
                                             expiredDate = batch.expiredDate,
@@ -1075,7 +1188,7 @@ fun InventoryScreen(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(18.dp))
                                                 .combinedClickable(
-                                                    onClick = { batch.ingredientId?.let(onIngredientClick) },
+                                                    onClick = { if (ingId != 0L) onIngredientClick(ingId) },
                                                     onLongClick = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         longPressedPantryBatch = batch
@@ -1104,7 +1217,7 @@ fun InventoryScreen(
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text(
-                                                            text = ing?.ingredientName ?: "Ingredient #${batch.ingredientId}",
+                                                            text = ing?.ingredientName ?: "Ingredient #$ingId",
                                                             fontWeight = FontWeight.ExtraBold,
                                                             style = MaterialTheme.typography.titleSmall,
                                                             color = cs.onSurface,
@@ -1117,7 +1230,7 @@ fun InventoryScreen(
                                                     }
 
                                                     Text(
-                                                        text = "${quantityText(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()} · ${batch.locationStorage?.takeIf(String::isNotBlank) ?: "Pantry"}",
+                                                        text = "${formatQty2(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()} · ${batch.locationStorage?.takeIf(String::isNotBlank) ?: "Pantry"}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = cs.onSurfaceVariant,
                                                         maxLines = 1,
@@ -1136,59 +1249,50 @@ fun InventoryScreen(
                     }
                 }
             }
-        }
 
-        undoMessage?.let { msg ->
-            LaunchedEffect(msg) {
-                delay(5000L)
-                undoMessage = null
-                undoBatches = emptyList()
-            }
+            val hasActiveSnackbar = snackbarHostState.currentSnackbarData != null
 
-            SnackbarHost(hostState = snackbarHostState)
-
-            Snackbar(
+            AnimatedVisibility(
+                visible = !hasActiveSnackbar && !createdSuccessMessage.isNullOrBlank(),
+                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 16.dp, vertical = 84.dp)
-                    .navigationBarsPadding(),
-                shape = RoundedCornerShape(14.dp),
-                containerColor = cs.inverseSurface,
-                contentColor = cs.inverseOnSurface,
-                action = {
-                    TextButton(
-                        onClick = {
-                            val batchesToRestore = undoBatches
-                            undoMessage = null
-                            undoBatches = emptyList()
-                            batchesToRestore.forEach { batch ->
-                                val targetIngId = batch.ingredientId ?: return@forEach
-                                vm.addOrMergeInventoryBatch(
-                                    ingredientId = targetIngId,
-                                    quantity = batch.quantity ?: 1.0,
-                                    unit = batch.quantityUnit.orEmpty().ifBlank { "pcs" },
-                                    location = batch.locationStorage.orEmpty().ifBlank { "Pantry" },
-                                    expiredDate = batch.expiredDate,
-                                    onResult = { _, _ -> }
-                                )
-                            }
-                        }
-                    ) {
-                        Text(
-                            text = "Undo",
-                            color = cs.inversePrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
+                    .zIndex(24f)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                    .navigationBarsPadding()
             ) {
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                SpBottomToastBanner(
+                    message = createdSuccessMessage.orEmpty(),
+                    palette = palette,
+                    onDismiss = { createdSuccessMessage = null }
                 )
             }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(25f)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                    .navigationBarsPadding()
+            ) { data ->
+                SpRecipeStyleSnackbar(data = data, palette = palette)
+            }
+
+            ContextAddButton(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .zIndex(20f)
+                    .padding(end = 20.dp, bottom = if (hasActiveSnackbar) 220.dp else 148.dp)
+                    .navigationBarsPadding(),
+                onIngredient = {
+                    knownIngredientIds = allIngredients.mapNotNull { it.ingredientId }.filter { it != 0L }.toSet()
+                    pendingCreateIngredient = true
+                    onCreateIngredientClick()
+                },
+                onPantry = onAddInventoryClick
+            )
         }
     }
 
@@ -1212,14 +1316,14 @@ fun InventoryScreen(
                     color = cs.onSurface
                 )
                 Text(
-                    "${quantityText(group.totalQuantity)} ${group.primaryUnit} · ${group.batches.size} batch(es)",
+                    "${formatQty2(group.totalQuantity)} ${group.primaryUnit} · ${group.batches.size} batch(es)",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )
                 OutlinedButton(
                     onClick = {
                         longPressedPantryGroup = null
-                        group.ingredientId?.let(onIngredientClick)
+                        onIngredientClick(group.ingredientId)
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
@@ -1265,7 +1369,8 @@ fun InventoryScreen(
     }
 
     longPressedPantryBatch?.let { batch ->
-        val ing = ingredientMap[batch.ingredientId ?: 0L]
+        val ingId = batch.ingredientId ?: 0L
+        val ing = ingredientMap[ingId]
         val batchLocation = batch.locationStorage?.takeIf(String::isNotBlank) ?: "Pantry"
         ModalBottomSheet(
             onDismissRequest = { longPressedPantryBatch = null },
@@ -1280,20 +1385,20 @@ fun InventoryScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    ing?.ingredientName ?: "Ingredient #${batch.ingredientId}",
+                    ing?.ingredientName ?: "Ingredient #$ingId",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = cs.onSurface
                 )
                 Text(
-                    "${quantityText(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()} · $batchLocation",
+                    "${formatQty2(batch.quantity ?: 0.0)} ${batch.quantityUnit.orEmpty()} · $batchLocation",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )
                 OutlinedButton(
                     onClick = {
                         longPressedPantryBatch = null
-                        batch.ingredientId?.let(onIngredientClick)
+                        if (ingId != 0L) onIngredientClick(ingId)
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
@@ -1321,8 +1426,8 @@ fun InventoryScreen(
                     icon = Icons.Default.Share,
                     onClick = {
                         val targetIng = ing ?: Ingredient(
-                            ingredientId = batch.ingredientId,
-                            ingredientName = "Ingredient #${batch.ingredientId}"
+                            ingredientId = ingId,
+                            ingredientName = "Ingredient #$ingId"
                         )
                         longPressedPantryBatch = null
                         exportTarget = targetIng to listOf(batch)
@@ -1331,8 +1436,8 @@ fun InventoryScreen(
                 OutlinedButton(
                     onClick = {
                         val targetIng = ing ?: Ingredient(
-                            ingredientId = batch.ingredientId,
-                            ingredientName = "Ingredient #${batch.ingredientId}"
+                            ingredientId = ingId,
+                            ingredientName = "Ingredient #$ingId"
                         )
                         longPressedPantryBatch = null
                         deleteConfirmBatch = targetIng to listOf(batch)
@@ -1356,14 +1461,14 @@ fun InventoryScreen(
     }
 
     deleteConfirmBatch?.let { (ing, itemBatches) ->
-        val ingName = ing.ingredientName?.takeIf(String::isNotBlank) ?: "this item"
+        val ingName = ing.ingredientName.takeIf(String::isNotBlank) ?: "this item"
         val isSingle = itemBatches.size == 1
         val qtySummary = itemBatches
             .groupBy { it.quantityUnit.orEmpty().trim() }
             .entries
             .joinToString(" + ") { (unit, list) ->
                 val sum = list.sumOf { it.quantity ?: 0.0 }
-                "${quantityText(sum)}${if (unit.isNotBlank()) " $unit" else ""}"
+                "${formatQty2(sum)}${if (unit.isNotBlank()) " $unit" else ""}"
             }
 
         AlertDialog(
@@ -1388,11 +1493,32 @@ fun InventoryScreen(
                     val removedBatches = itemBatches.toList()
                     deleteConfirmBatch = null
                     removedBatches.mapNotNull { it.id }.forEach { vm.deleteInventoryItem(it) }
-                    undoBatches = removedBatches
-                    undoMessage = if (isSingle) {
+
+                    val msg = if (isSingle) {
                         "Removed \"$ingName\""
                     } else {
                         "Removed ${removedBatches.size} batches of \"$ingName\""
+                    }
+                    coroutineScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val action = snackbarHostState.showSnackbar(
+                            message = msg,
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Long
+                        )
+                        if (action == SnackbarResult.ActionPerformed) {
+                            removedBatches.forEach { batch ->
+                                val targetIngId = batch.ingredientId ?: return@forEach
+                                vm.addOrMergeInventoryBatch(
+                                    ingredientId = targetIngId,
+                                    quantity = batch.quantity ?: 1.0,
+                                    unit = batch.quantityUnit.orEmpty().ifBlank { "pcs" },
+                                    location = batch.locationStorage.orEmpty().ifBlank { "Pantry" },
+                                    expiredDate = batch.expiredDate,
+                                    onResult = { _, _ -> }
+                                )
+                            }
+                        }
                     }
                 }) {
                     Text(

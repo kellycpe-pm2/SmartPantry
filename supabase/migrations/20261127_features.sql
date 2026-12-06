@@ -33,7 +33,7 @@ BEGIN
    AND EXISTS(SELECT 1 FROM public."Recipe_Ingredient" x WHERE x."recipeId"=r."recipeId")
    AND NOT EXISTS(SELECT 1 FROM public."Recipe_Ingredient" x WHERE x."recipeId"=r."recipeId" AND
       (x.quantity IS NULL OR x.quantity<=0 OR x.quantity::text IN ('NaN','Infinity','-Infinity') OR
-       public.community_unit(x.unit) NOT IN ('g','kg','mL','L','pcs','bag','carton','bunch')))
+       public.community_unit(x.unit) NOT IN ('g','kg','mL','L','pcs')))
  ), demand AS (
    SELECT c."recipeId",x."ingredientId" ingredient_id,
     CASE public.community_unit(x.unit) WHEN 'kg' THEN 'g' WHEN 'L' THEN 'mL' ELSE public.community_unit(x.unit) END unit_name,

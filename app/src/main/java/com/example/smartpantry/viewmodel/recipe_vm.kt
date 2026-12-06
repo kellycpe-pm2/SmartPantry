@@ -5,19 +5,19 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.ingredientProblem
 import com.example.smartpantry.Screen.CommunityScreen.stepProblem
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.model.DraftIngredient
-import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.Recipe
+import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.RecipeIngredient
-import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.deleteLocalImage
 import com.example.smartpantry.storage.local.saveImageToInternalStorage
 import com.example.smartpantry.storage.local.toEntity
 import com.example.smartpantry.storage.local.toModel
+import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.remote.createRecipe
 import com.example.smartpantry.storage.remote.createRecipeIngredient
 import com.example.smartpantry.storage.remote.deleteRecipe as deleteRecipeRemote
@@ -176,7 +176,9 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) {
                         dao.deleteOtherUsers(uid)
                         ingredientUserDao.deleteOtherUsers(uid)
-                        masterIngredientDao.deleteOtherUsersPrivate(uid)
+                        if (isDeviceOnline()) {
+                            masterIngredientDao.deleteOtherUsersPrivate(uid)
+                        }
                     }
                     refreshRecipes()
                 }
@@ -300,7 +302,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     fun deleteRecipeEverywhere(
         recipeId: Long,
-        communityRecipeId: Long = recipeId,
+        communityRecipeId: Long = 0L,
         communityVm: CommunityViewModel? = null,
         onComplete: () -> Unit = {}
     ) {
@@ -328,7 +330,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                         if (isDeviceOnline()) {
                             try {
                                 deleteIngredientsRemote(existing.id)
-                                deleteRecipeRemote(existing.id, uid)
+                                deleteRecipeRemote(existing.id, uid ?: existing.userId)
                                 existing.localRecipeImage?.let { deleteLocalImage(it) }
                                 ingredientDao.deleteByRecipe(recipeId)
                                 dao.deleteById(recipeId)
@@ -343,15 +345,6 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     } else if (recipeId != 0L) {
                         ingredientDao.deleteByRecipe(recipeId)
                         dao.deleteById(recipeId)
-                    }
-                }
-                if (communityVm != null && communityRecipeId > 0L && isDeviceOnline()) {
-                    try {
-                        communityVm.deleteCommunityRecipeOnly(communityRecipeId)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("RecipeSync", "Community delete deferred: ${e.message}")
                     }
                 }
                 onComplete()
@@ -689,7 +682,9 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 IllegalStateException("Please sign in before using inventory.")
             )
         }
-        val master = masterIngredientDao.getAllForUser(uid).firstOrNull { it.ingredientId == ingredientId }
+        val userMasters = masterIngredientDao.getAllForUser(uid)
+        val master = userMasters.firstOrNull { it.ingredientId == ingredientId }
+            ?: masterIngredientDao.getAll().firstOrNull { it.ingredientId == ingredientId }
             ?: return@withContext Result.failure(
                 IllegalStateException("Ingredient information could not be found.")
             )
@@ -797,11 +792,18 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     Log.d("RecipeSync", "Offline: recipe ingredients only from cache", e)
                 }
             }
-            val masterIngredients = if (uid.isNotBlank()) {
-                masterIngredientDao.getAllForUser(uid).associateBy { it.ingredientId }
+            val userMasters = if (uid.isNotBlank()) {
+                masterIngredientDao.getAllForUser(uid)
             } else {
-                masterIngredientDao.getAll().associateBy { it.ingredientId }
+                emptyList()
             }
+            val fallbackMasters = if (userMasters.isEmpty()) {
+                masterIngredientDao.getAll()
+            } else {
+                emptyList()
+            }
+            val masterIngredients = (fallbackMasters + userMasters).associateBy { it.ingredientId }
+
             val pantryItems = if (uid.isNotBlank()) {
                 ingredientUserDao.getAllByUser(uid)
             } else {
@@ -867,7 +869,8 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         if (recipeItems.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("This recipe has no ingredients."))
         }
-        val masterMap = masterIngredientDao.getAllForUser(uid).associateBy { it.ingredientId }
+        val userMasters = masterIngredientDao.getAllForUser(uid)
+        val masterMap = (masterIngredientDao.getAll() + userMasters).associateBy { it.ingredientId }
         val allBatches = ingredientUserDao.getAllByUser(uid)
         val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
         val today = java.time.LocalDate.now(zone)
@@ -1276,16 +1279,12 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val uid = currentUserId()
-                if (uid == null) {
-                    Log.w("RecipeSync", "deleteRecipe($recipeId): currentUserId is null")
-                    return@launch
-                }
                 val existing = dao.getById(recipeId)
                 if (existing == null) {
                     Log.w("RecipeSync", "deleteRecipe($recipeId): recipe not found in Room")
                     return@launch
                 }
-                if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
+                if (uid != null && !existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
                     Log.w("RecipeSync", "deleteRecipe($recipeId): owner mismatch")
                     return@launch
                 }
@@ -1301,7 +1300,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 if (isDeviceOnline()) {
                     try {
                         deleteIngredientsRemote(existing.id)
-                        deleteRecipeRemote(existing.id, uid)
+                        deleteRecipeRemote(existing.id, uid ?: existing.userId)
                         existing.localRecipeImage?.let { deleteLocalImage(it) }
                         ingredientDao.deleteByRecipe(recipeId)
                         dao.deleteById(recipeId)
@@ -1495,13 +1494,24 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
+                val remainingPendingCreateIds = dao.getPendingCreates(uid).map { it.id }.toSet()
+                val remainingPendingUpdateIds = dao.getPendingUpdates(uid).map { it.id }.toSet()
+                val remainingPendingDeleteIds = dao.getPendingDeletes(uid).map { it.id }.toSet()
+                val dirtyRecipeIds = remainingPendingCreateIds +
+                        remainingPendingUpdateIds +
+                        remainingPendingDeleteIds +
+                        failedUpdateIds +
+                        failedDeleteIds
+
                 val remote = getRecipes()
                     .filter { isSameUser(it.userId, uid) }
-                    .filterNot { (it.recipeId ?: 0L) in failedDeleteIds || (it.recipeId ?: 0L) in failedUpdateIds }
+                    .filterNot { (it.recipeId ?: 0L) in dirtyRecipeIds }
+
                 if (remote.isNotEmpty()) {
                     dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
                     remote.forEach { r ->
                         val rId = r.recipeId ?: return@forEach
+                        if (rId in dirtyRecipeIds) return@forEach
                         try {
                             val remoteIngs = getRecipeIngredientsFromRemote(rId)
                             ingredientDao.deleteByRecipe(rId)
@@ -1517,15 +1527,16 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                val remoteIds = remote.mapNotNull { it.recipeId }
-                if (remoteIds.isEmpty()) {
+                val keepIds = (remote.mapNotNull { it.recipeId } + dirtyRecipeIds).distinct()
+                if (keepIds.isEmpty()) {
                     dao.deleteAllSyncedForUser(uid)
                 } else {
-                    dao.deleteSyncedNotIn(uid, remoteIds)
+                    dao.deleteSyncedNotIn(uid, keepIds)
                 }
 
                 remote.forEach { r ->
                     val rId = r.recipeId ?: return@forEach
+                    if (rId in dirtyRecipeIds) return@forEach
                     try {
                         val remoteIngIds = getRecipeIngredientsFromRemote(rId).mapNotNull { it.id }
                         if (remoteIngIds.isEmpty()) {
@@ -1561,11 +1572,17 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 val uid = currentUserId().orEmpty()
                 val userPantry = if (uid.isNotBlank()) ingredientUserDao.getAllByUser(uid) else ingredientUserDao.getAll()
                 val pantryGrouped = userPantry.groupBy { it.ingredientId }
-                val masterIngredients = if (uid.isNotBlank()) {
-                    masterIngredientDao.getAllForUser(uid).associateBy { it.ingredientId }
+                val userMasters = if (uid.isNotBlank()) {
+                    masterIngredientDao.getAllForUser(uid)
                 } else {
-                    masterIngredientDao.getAll().associateBy { it.ingredientId }
+                    emptyList()
                 }
+                val fallbackMasters = if (userMasters.isEmpty()) {
+                    masterIngredientDao.getAll()
+                } else {
+                    emptyList()
+                }
+                val masterIngredients = (fallbackMasters + userMasters).associateBy { it.ingredientId }
                 val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
                 val startOfTodayMs = java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
                 val oneDayMs = 24 * 60 * 60 * 1000L
