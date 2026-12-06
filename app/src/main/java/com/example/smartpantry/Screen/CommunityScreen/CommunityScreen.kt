@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.smartpantry.Ai.GeminiScanHelper
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
+import com.example.smartpantry.Screen.IngredientUI.SpSemanticPalette
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
 import com.example.smartpantry.Screen.RecipeUI.CommunityExportMenu
 import com.example.smartpantry.Screen.RecipeUi.CloudVideoUploader
@@ -291,6 +292,7 @@ fun CommunityScreen(
         }
     }
 
+
     var selectedLocalRecipeId by rememberSaveable { mutableLongStateOf(0L) }
     var offlineDetailRecipe by remember { mutableStateOf<Recipe?>(null) }
     var offlineDetailIngredients by remember { mutableStateOf<List<RecipeIngredient>>(emptyList()) }
@@ -329,6 +331,13 @@ fun CommunityScreen(
     }
     val syncedMap = remember(mine) {
         mine.associateBy { it.long("id") }
+    }
+
+    LaunchedEffect(successMessage) {
+        if (successMessage != null) {
+            delay(3000L)
+            successMessage = null
+        }
     }
 
     LaunchedEffect(root) { onRootChanged(root) }
@@ -894,56 +903,37 @@ fun CommunityScreen(
                 }
             }
         }
-
+        val currentSnackbar = snackbarHostState.currentSnackbarData
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(start = 16.dp, end = 16.dp, bottom = 104.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (successMessage != null) Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = scheme.primaryContainer,
-                shadowElevation = 5.dp
-            ) {
-                Row(
-                    Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        successMessage.orEmpty(),
-                        Modifier.weight(1f),
-                        color = scheme.onPrimaryContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    IconButton(onClick = { successMessage = null }) {
-                        Icon(Icons.Default.Close, "Dismiss success message", tint = scheme.onPrimaryContainer)
-                    }
-                }
+            if (currentSnackbar == null && !successMessage.isNullOrBlank()) {
+                SpRecipeStyleSnackbar(
+                    message = successMessage.orEmpty(),
+                    palette = palette,
+                    onDismiss = { successMessage = null }
+                )
             }
-            if (notice != null) Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = scheme.inverseSurface,
-                shadowElevation = 5.dp
-            ) {
-                Row(
-                    Modifier.padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        notice.orEmpty(),
-                        Modifier.weight(1f),
-                        color = scheme.inverseOnSurface,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    IconButton(onClick = vm::clearNotice) {
-                        Icon(Icons.Default.Close, "Dismiss message", tint = scheme.inverseOnSurface)
-                    }
-                }
+            if (currentSnackbar == null && !notice.isNullOrBlank()) {
+                SpRecipeStyleSnackbar(
+                    message = notice.orEmpty(),
+                    palette = palette,
+                    onDismiss = vm::clearNotice
+                )
             }
-            SnackbarHost(hostState = snackbarHostState)
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.fillMaxWidth()
+            ) { data ->
+                SpRecipeStyleSnackbar(
+                    data = data,
+                    palette = palette
+                )
+            }
         }
 
         if (isBusy || usingWholeRecipe) Box(
@@ -3354,6 +3344,79 @@ internal fun ReadableText(value: String) {
         } else Text(text, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (text.length > 220 || text.count { it == '\n' } >= 3) TextButton(onClick = { expanded = !expanded }) {
             Text(if (expanded) "Show less" else "Read more")
+        }
+    }
+}
+@Composable
+internal fun SpRecipeStyleSnackbar(
+    data: SnackbarData,
+    palette: SpSemanticPalette,
+    modifier: Modifier = Modifier
+) {
+    SpRecipeStyleSnackbar(
+        message = data.visuals.message,
+        actionLabel = data.visuals.actionLabel,
+        onAction = { data.performAction() },
+        onDismiss = { data.dismiss() },
+        palette = palette,
+        modifier = modifier
+    )
+}
+
+@Composable
+internal fun SpRecipeStyleSnackbar(
+    message: String,
+    palette: SpSemanticPalette,
+    onDismiss: () -> Unit,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = palette.toastCardBg,
+        border = BorderStroke(1.dp, palette.toastCardBorder),
+        shadowElevation = 8.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = message,
+                color = palette.toastCardFg,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            actionLabel?.let { label ->
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = palette.toastActionFg,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss",
+                    tint = palette.toastCardFg,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

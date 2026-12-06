@@ -447,7 +447,7 @@ private fun SpBottomToastBanner(
 }
 
 @Composable
-private fun SpRecipeStyleSnackbar(
+ fun SpRecipeStyleSnackbar(
     data: SnackbarData,
     palette: SpSemanticPalette
 ) {
