@@ -1,5 +1,8 @@
 package com.example.smartpantry.Screen.IngredientUI
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
@@ -406,8 +409,7 @@ fun InventoryScreen(
     val currentLocale = LocalLocale.current.platformLocale
     val context = LocalContext.current
 
-    // ✅ Added SnackbarHostState for offline messages
-    val snackbarHostState = remember { SnackbarHostState() }
+   val snackbarHostState = remember { SnackbarHostState() }
 
     var undoMessage by remember { mutableStateOf<String?>(null) }
     var undoBatches by remember { mutableStateOf<List<IngredientUser>>(emptyList()) }
@@ -452,13 +454,12 @@ fun InventoryScreen(
     var isRefreshing by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    // ✅ Updated onRefresh to check connectivity and show a Snackbar if offline
     val onRefresh: () -> Unit = {
-        coroutineScope.launch {
-            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        coroutineScope.launch  {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val network = cm?.activeNetwork
             val caps = cm?.getNetworkCapabilities(network)
-            val isOnline = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            val isOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
             if (!isOnline) {
                 snackbarHostState.showSnackbar(
@@ -540,7 +541,6 @@ fun InventoryScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = cs.background,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) }, // ✅ Added SnackbarHost
             topBar = {
                 SmartPantrySectionHeader(
                     title = "My pantry",
@@ -1144,6 +1144,8 @@ fun InventoryScreen(
                 undoMessage = null
                 undoBatches = emptyList()
             }
+
+            SnackbarHost(hostState = snackbarHostState)
 
             Snackbar(
                 modifier = Modifier

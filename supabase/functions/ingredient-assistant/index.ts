@@ -79,6 +79,9 @@ function sanitizeCategory(raw: unknown): string {
 
 function sanitizeUnit(raw: unknown): string {
   const val = String(raw ?? "").trim();
+  if (!val) {
+    throw new Error("AI suggestion is missing a quantity unit.");
+  }
   const exact = ALLOWED_UNITS.find(
     (u) => u.toLowerCase() === val.toLowerCase()
   );
@@ -89,7 +92,7 @@ function sanitizeUnit(raw: unknown): string {
   if (lower === "l" || lower === "liter" || lower === "liters" || lower === "litre" || lower === "litres") return "L";
   if (lower === "kg" || lower === "kilogram" || lower === "kilograms") return "kg";
   if (lower === "g" || lower === "gram" || lower === "grams") return "g";
-  return "g";
+  throw new Error(`Unsupported quantity unit from AI: ${val}`);
 }
 
 function sanitizeUnitQuantity(raw: unknown, unit: string): number {
@@ -102,11 +105,11 @@ function sanitizeUnitQuantity(raw: unknown, unit: string): number {
     case "L":
       return 1;
     case "g":
-      return 100;
+      return 500;
     case "mL":
-      return 250;
+      return 500;
     default:
-      return 1;
+      return 100;
   }
 }
 
@@ -178,7 +181,7 @@ Return ONLY a valid JSON object with these exact fields:
   "normalizedName": "string",
   "category": "string",
   "unit": "string",
-  "unitQuantity": 1,
+  "unitQuantity": 100,
   "minExpiryDays": 0,
   "maxExpiryDays": 0,
   "description": "string"
@@ -188,9 +191,9 @@ Rules:
 - Normalize the ingredient name.
 - "category" MUST be one of these exact values:
   ${ALLOWED_CATEGORIES.join(", ")}
-- "unit" MUST be one of these exact values:
+- "unit" is REQUIRED and MUST be one of these exact values:
   ${ALLOWED_UNITS.join(", ")}
-- "unitQuantity" must be a positive number representing the typical default quantity/weight/volume for 1 unit of "unit" (for example, 100 or 130 for "g", 1 for "kg", 250 for "mL").
+- "unitQuantity" must be a positive number representing a realistic typical package or batch amount for the chosen "unit" (for example, 300 to 500 for "g", 1 for "kg", 250 to 1000 for "mL", 1 for "L") rather than always 1.
 - Expiry days must be reasonable whole numbers.
 - minExpiryDays must not exceed maxExpiryDays.
 - "description" must contain clear, practical storage advice for the ingredient.
@@ -234,7 +237,7 @@ Rules:
   ];
 
   for (const field of requiredFields) {
-    if (suggestion[field] === undefined) {
+    if (suggestion[field] === undefined || suggestion[field] === null) {
       throw new Error(
         `AI suggestion is missing field: ${field}`
       );

@@ -1,6 +1,8 @@
 package com.example.smartpantry.Screen.IngredientUI
 
 import android.app.DatePickerDialog
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,6 +84,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.convertQuantityWithUnitWeight
 import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.model.IngredientUser
@@ -161,6 +164,7 @@ private data class SpBatchGroup(
     val totalQuantity: Double
 )
 
+@RequiresApi(Build.VERSION_CODES.HONEYCOMB)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IngredientDetailScreen(
@@ -740,7 +744,7 @@ fun IngredientDetailScreen(
         if (isSheetOpen) {
             val isEditing = editingBatch != null
             val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
-            val unitOptions = listOf("pcs", "g", "kg", "mL", "L", "pack", "bunch")
+            val unitOptions = listOf("pcs", "g", "kg", "mL", "L")
             val locationOptions = listOf("Fridge", "Freezer", "Pantry")
 
             fun zoneMaxDaysForDetail(loc: String): Int = when (loc.trim().lowercase()) {
@@ -791,7 +795,7 @@ fun IngredientDetailScreen(
                     ingredient.weight?.takeIf { it > 0.0 }?.let { w ->
                         val refUnit = ingredient.unit.orEmpty().ifBlank { "pcs" }
                         Text(
-                            text = "Unit reference: 1 count/pack unit = ${quantityText(w)} $refUnit",
+                            text = "Unit reference: 1 count/ unit = ${quantityText(w)} $refUnit",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.primary,
                             fontWeight = FontWeight.SemiBold
@@ -1084,7 +1088,7 @@ fun IngredientDetailScreen(
             val batchUnit = targetBatch.quantityUnit.orEmpty().ifBlank { primaryUnit }
             val formattedAvailableQty = CommunityAlignedIngredientValidator.formatQuantity(batchQty, batchUnit)
             val useUnitOptions = remember(batchUnit) {
-                val base = listOf("pcs", "g", "kg", "mL", "L", "pack", "bunch")
+                val base = listOf("pcs", "g", "kg", "mL", "L")
                 if (base.any { it.equals(batchUnit, ignoreCase = true) }) base else listOf(batchUnit) + base
             }
 
@@ -1210,10 +1214,16 @@ fun IngredientDetailScreen(
                             val amtInBatchUnit = if (resolvedUseUnit.equals(batchUnit, ignoreCase = true)) {
                                 entered
                             } else {
-                                convertQuantityValue(entered, resolvedUseUnit, batchUnit)
+                                UnitConversionHelper.convert(
+                                    amount = entered,
+                                    fromUnit = resolvedUseUnit,
+                                    toUnit = batchUnit,
+                                    unitWeight = ingredient.weight,
+                                    unitWeightUnit = ingredient.unit
+                                )
                             }
 
-                            if (amtInBatchUnit == null) {
+                            if (amtInBatchUnit == null || !amtInBatchUnit.isFinite() || amtInBatchUnit <= 0.0) {
                                 useErrorText = "Cannot convert $resolvedUseUnit to $batchUnit."
                                 return@SpPrimaryGradientButton
                             }
@@ -1222,10 +1232,10 @@ fun IngredientDetailScreen(
                                 useErrorText = "Amount exceeds available stock ($formattedAvailableQty $batchUnit)."
                                 return@SpPrimaryGradientButton
                             }
-
+                            val clampedDeduct = amtInBatchUnit.coerceAtMost(batchQty)
                             useSheetBatch = null
                             useErrorText = null
-                            inventoryVm.useInventoryAmount(targetBatch, amtInBatchUnit) { msg, ok ->
+                            inventoryVm.useInventoryAmount(targetBatch, clampedDeduct) { msg, ok ->
                                 feedbackBanner = msg
                                 feedbackIsError = !ok
                             }

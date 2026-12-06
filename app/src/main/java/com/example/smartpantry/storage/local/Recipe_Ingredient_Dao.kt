@@ -11,13 +11,13 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface Recipe_IngredientDao {
 
-    @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId")
+    @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState != 'pending_delete'")
     fun getIngredientsForRecipe(recipeId: Long): Flow<List<RecipeIngredientEntity>>
 
-    @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId")
+    @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState != 'pending_delete'")
     suspend fun getIngredientsForRecipeOnce(recipeId: Long): List<RecipeIngredientEntity>
 
-    @Query("SELECT * FROM recipe_ingredient")
+    @Query("SELECT * FROM recipe_ingredient WHERE syncState != 'pending_delete'")
     suspend fun getAll(): List<RecipeIngredientEntity>
 
     @Query("SELECT * FROM recipe_ingredient WHERE id = :id")
@@ -29,7 +29,7 @@ interface Recipe_IngredientDao {
     @Query("SELECT * FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState = 'pending_delete'")
     suspend fun getPendingDeletes(recipeId: Long): List<RecipeIngredientEntity>
 
-    @Query("SELECT MIN(id) FROM recipe_ingredient")
+    @Query("SELECT MIN(id) FROM recipe_ingredient WHERE id < 0")
     suspend fun getMinLocalId(): Long?
 
     @Query("UPDATE recipe_ingredient SET syncState = :state WHERE id = :id")
@@ -37,6 +37,9 @@ interface Recipe_IngredientDao {
 
     @Query("DELETE FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState = 'synced' AND id NOT IN (:remoteIds)")
     suspend fun deleteSyncedNotIn(recipeId: Long, remoteIds: List<Long>)
+
+    @Query("DELETE FROM recipe_ingredient WHERE recipeId = :recipeId AND syncState = 'synced'")
+    suspend fun deleteAllSyncedForRecipe(recipeId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: RecipeIngredientEntity): Long

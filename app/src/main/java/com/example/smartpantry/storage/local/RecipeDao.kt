@@ -11,10 +11,10 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface RecipeDao {
 
-    @Query("SELECT * FROM recipe WHERE userId = :userId ORDER BY createAt DESC")
+    @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState != 'pending_delete' ORDER BY createAt DESC")
     fun observeByUser(userId: String): Flow<List<RecipeEntity>>
 
-    @Query("SELECT * FROM recipe ORDER BY createAt DESC")
+    @Query("SELECT * FROM recipe WHERE syncState != 'pending_delete' ORDER BY createAt DESC")
     fun observeAll(): Flow<List<RecipeEntity>>
 
     @Query("SELECT * FROM recipe WHERE id = :id")
@@ -29,7 +29,7 @@ interface RecipeDao {
     @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState = 'pending_delete'")
     suspend fun getPendingDeletes(userId: String): List<RecipeEntity>
 
-    @Query("SELECT MIN(id) FROM recipe")
+    @Query("SELECT MIN(id) FROM recipe WHERE id < 0")
     suspend fun getMinLocalId(): Long?
 
     @Query("UPDATE recipe SET syncState = :state WHERE id = :id")
@@ -37,6 +37,9 @@ interface RecipeDao {
 
     @Query("DELETE FROM recipe WHERE syncState = 'synced' AND userId = :userId AND id NOT IN (:remoteIds)")
     suspend fun deleteSyncedNotIn(userId: String, remoteIds: List<Long>)
+
+    @Query("DELETE FROM recipe WHERE syncState = 'synced' AND userId = :userId")
+    suspend fun deleteAllSyncedForUser(userId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: RecipeEntity): Long

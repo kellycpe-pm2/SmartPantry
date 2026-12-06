@@ -16,7 +16,6 @@ interface IngredientDao {
     @Delete
     suspend fun delete(entity: IngredientEntity)
 
-
     @Query("DELETE FROM ingredient WHERE (isPublish IS NULL OR isPublish = 0) AND userId != :activeUserId")
     suspend fun deleteOtherUsersPrivate(activeUserId: String)
 
@@ -26,16 +25,21 @@ interface IngredientDao {
     @Query("SELECT * FROM ingredient WHERE ingredientId = :id")
     suspend fun getById(id: Long?): IngredientEntity?
 
-    @Query("SELECT * FROM ingredient WHERE ingredientName LIKE '%' || :query || '%'")
+    @Query("SELECT * FROM ingredient WHERE ingredientName LIKE '%' || :query || '%' AND syncState != 'pending_delete'")
     suspend fun searchByName(query: String): List<IngredientEntity>
 
-    @Query("SELECT * FROM ingredient WHERE category = :category")
+    @Query("SELECT * FROM ingredient WHERE category = :category AND syncState != 'pending_delete'")
     suspend fun getByCategory(category: String): List<IngredientEntity>
 
-    @Query("SELECT * FROM ingredient ORDER BY ingredientId DESC")
+    @Query("SELECT * FROM ingredient WHERE syncState != 'pending_delete' ORDER BY ingredientId DESC")
     suspend fun getAll(): List<IngredientEntity>
 
-    @Query("SELECT * FROM ingredient WHERE isPublish = 1 OR userId = :userId ORDER BY ingredientId DESC")
+    @Query("""
+        SELECT * FROM ingredient
+        WHERE (isPublish = 1 OR userId = :userId)
+          AND syncState != 'pending_delete'
+        ORDER BY ingredientId DESC
+    """)
     suspend fun getAllForUser(userId: String): List<IngredientEntity>
 
     @Query("""
@@ -80,7 +84,6 @@ interface IngredientDao {
         insert(remote)
     }
 
-
     @Query("""
         DELETE FROM ingredient
         WHERE userId = :uid
@@ -90,6 +93,14 @@ interface IngredientDao {
     """)
     suspend fun deleteSyncedNotIn(uid: String, keepIds: Set<Long>)
 
+    @Query("""
+        DELETE FROM ingredient
+        WHERE userId = :uid
+          AND syncState = 'synced'
+          AND ingredientId > 0
+    """)
+    suspend fun deleteAllSyncedForUser(uid: String)
+
     @Transaction
     suspend fun replaceAll(entities: List<IngredientEntity>) {
         clear()
@@ -98,5 +109,4 @@ interface IngredientDao {
 
     @Query("DELETE FROM ingredient_user WHERE ingredientId = :ingredientId")
     suspend fun deleteByIngredientId(ingredientId: Long)
-
 }

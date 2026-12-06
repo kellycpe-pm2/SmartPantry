@@ -1,9 +1,9 @@
 package com.example.smartpantry.Screen.CommunityScreen
 
-import com.example.smartpantry.Screen.CommunityScreen.*
 import com.example.smartpantry.model.*
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
 import kotlinx.serialization.json.*
 
 @Composable
@@ -50,8 +49,7 @@ internal fun CommunityPostCard(
  onFavourite: () -> Unit,
  onEditRecipe: () -> Unit,
  onRemove: () -> Unit,
- compact: Boolean = false,
- onLongPress: (() -> Unit)? = null
+ compact: Boolean = false
 ) {
  val c = MaterialTheme.colorScheme
  if (compact) {
@@ -59,7 +57,7 @@ internal fun CommunityPostCard(
    Modifier
     .fillMaxWidth()
     .clip(RoundedCornerShape(16.dp))
-    .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
+    .clickable(onClick = onOpen),
    shape = RoundedCornerShape(16.dp),
    border = BorderStroke(1.dp, c.outlineVariant),
    color = c.surface
@@ -98,7 +96,7 @@ internal fun CommunityPostCard(
   Modifier
    .fillMaxWidth()
    .clip(RoundedCornerShape(18.dp))
-   .recipeCardLongPress(onOpen = onOpen, onLongPress = onLongPress),
+   .clickable(onClick = onOpen),
   shape = RoundedCornerShape(18.dp),
   border = BorderStroke(1.dp, c.outlineVariant),
   color = c.surface

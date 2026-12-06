@@ -1,9 +1,9 @@
 package com.example.smartpantry.viewmodel
-
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.hardware.NotificationHelper
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
@@ -43,8 +43,8 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     private val activeUserId: Flow<String?> = supabase.auth.sessionStatus
         .map { status ->
             when (status) {
-                is SessionStatus.Authenticated -> status.session.user?.id
-                else -> supabase.auth.currentUserOrNull()?.id
+                is SessionStatus.Authenticated -> status.session.user?.id?.trim()?.takeIf { it.isNotBlank() }
+                else -> supabase.auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
             }
         }
         .distinctUntilChanged()
@@ -98,18 +98,23 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // READ (Sync from Supabase)
-    // ==========================================
-    fun refreshData() {
+    private fun currentUserId(): String? =
+        supabase.auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
 
+    private fun isSameUser(left: String?, right: String?): Boolean {
+        val a = left?.trim().orEmpty()
+        val b = right?.trim().orEmpty()
+        return a.isNotEmpty() && b.isNotEmpty() && a.equals(b, ignoreCase = true)
+    }
+
+    fun refreshData() {
         if (!isDeviceOnline(getApplication())) {
             Log.d("Inventory", "Offline, skipping refreshData.")
             return
         }
 
         viewModelScope.launch {
-            val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+            val uid = currentUserId() ?: return@launch
             _isLoading.value = true
             try {
                 withContext(Dispatchers.IO) {
@@ -118,7 +123,9 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val remoteIngredients = getIngredients()
                 if (remoteIngredients.isNotEmpty()) {
-                    ingredientDao.insertAll(remoteIngredients.map { it.toEntity() })
+                    withContext(Dispatchers.IO) {
+                        ingredientDao.insertAll(remoteIngredients.map { it.toEntity().copy(syncState = "synced") })
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("Inventory", "Failed to sync ingredients", e)
@@ -129,15 +136,20 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshAfterShoppingTransfer() {
+        if (!isDeviceOnline(getApplication())) return
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+            val uid = currentUserId() ?: return@launch
             try {
                 dao.deleteOtherUsers(uid)
                 ingredientDao.deleteOtherUsersPrivate(uid)
                 val ingredients = getIngredients()
-                if (ingredients.isNotEmpty()) ingredientDao.insertAll(ingredients.map { it.toEntity() })
-                val batches = getIngredientUsers().filter { it.userId == uid }
-                if (batches.isNotEmpty()) dao.insertAll(batches.map { it.toEntity() })
+                if (ingredients.isNotEmpty()) {
+                    ingredientDao.insertAll(ingredients.map { it.toEntity().copy(syncState = "synced") })
+                }
+                val batches = getIngredientUsers().filter { isSameUser(it.userId, uid) }
+                if (batches.isNotEmpty()) {
+                    dao.insertAll(batches.map { it.toEntity().copy(syncState = "synced") })
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (problem: Exception) {
@@ -147,22 +159,20 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshInventory(force: Boolean = false) {
-
         if (!isDeviceOnline(getApplication())) {
-            Log.d("Inventory", "Offline, skipping refreshData.")
+            Log.d("Inventory", "Offline, skipping refreshInventory.")
             return
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+            val uid = currentUserId() ?: return@launch
             try {
                 dao.deleteOtherUsers(uid)
 
-                // 1. 重试 pending_create
                 val pendingCreates = dao.getPendingCreates(uid)
                 for (row in pendingCreates) {
                     try {
-                        val created = createIngredientUser(row.toModel().copy(id = null))
+                        val created = createIngredientUser(row.toModel().copy(id = null, userId = uid))
                         val remoteId = created.id ?: continue
                         dao.replaceLocalWithRemote(
                             row.id,
@@ -173,36 +183,45 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                // 2. 重试 pending_delete
+                val pendingUpdates = dao.getPendingUpdates(uid)
+                val failedUpdateIds = mutableSetOf<Long>()
+                for (row in pendingUpdates) {
+                    try {
+                        updateIngredientUser(row.id, row.toModel().copy(userId = uid))
+                        dao.updateSyncState(row.id, "synced")
+                    } catch (e: Exception) {
+                        failedUpdateIds.add(row.id)
+                        Log.w("Inventory", "Pending update failed for ${row.id}", e)
+                    }
+                }
+
                 val pendingDeletes = dao.getPendingDeletes(uid)
+                val failedDeleteIds = mutableSetOf<Long>()
                 for (row in pendingDeletes) {
                     try {
                         deleteIngredientUser(row.id)
                         dao.deleteById(row.id)
                     } catch (e: Exception) {
+                        failedDeleteIds.add(row.id)
                         Log.w("Inventory", "Pending delete failed for ${row.id}", e)
                     }
                 }
 
-                // 3. 拉取远程
-                val remote = getIngredientUsers().filter { it.userId == uid }
+                val remote = getIngredientUsers()
+                    .filter { isSameUser(it.userId, uid) }
+                    .filterNot { (it.id ?: 0L) in failedDeleteIds || (it.id ?: 0L) in failedUpdateIds }
                 if (remote.isNotEmpty()) {
                     dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
                 }
 
-                // 4. 清理远程已删除的行
                 val remoteIds = remote.mapNotNull { it.id }.toSet()
                 dao.deleteSyncedNotIn(uid, remoteIds)
-
             } catch (e: Exception) {
                 Log.e("Inventory", "Refresh failed", e)
             }
         }
     }
 
-    // ==========================================
-    // CREATE (Staging + Save All) - OFFLINE FIRST
-    // ==========================================
     fun stageItem(
         ingredientId: Long?,
         qty: Double,
@@ -211,12 +230,12 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         expiredDate: Long,
         userId: String? = null
     ): String? {
-        ingredientId?.let { if (it <= 0L) return "Please select an ingredient." }
+        ingredientId?.let { if (it == 0L) return "Please select an ingredient." }
         if (!qty.isFinite() || qty <= 0.0) return "Quantity must be greater than 0."
         if (unit.isBlank()) return "Unit is required."
         if (location.isBlank()) return "Storage location is required."
 
-        val activeUid = supabase.auth.currentUserOrNull()?.id ?: userId
+        val activeUid = currentUserId() ?: userId
         val newItem = IngredientUser(
             ingredientId = ingredientId,
             quantity = qty,
@@ -235,7 +254,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveAllToInventory() {
         val itemsToSave = _stagedItems.value
-        val uid = supabase.auth.currentUserOrNull()?.id ?: return
+        val uid = currentUserId() ?: return
         if (itemsToSave.isEmpty()) return
 
         _stagedItems.value = emptyList()
@@ -251,14 +270,16 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                     dao.insert(draft.toEntity().copy(syncState = "pending_create"))
 
-                    try {
-                        val created = createIngredientUser(draft)
-                        val remoteId = created.id
-                        if (remoteId != null) {
-                            dao.replaceLocalWithRemote(tempId, created.toEntity().copy(syncState = "synced"))
+                    if (isDeviceOnline(getApplication())) {
+                        try {
+                            val created = createIngredientUser(draft.copy(id = null))
+                            val remoteId = created.id
+                            if (remoteId != null) {
+                                dao.replaceLocalWithRemote(tempId, created.toEntity().copy(syncState = "synced"))
+                            }
+                        } catch (e: Exception) {
+                            Log.e("Inventory", "Offline batch queued for sync: $tempId", e)
                         }
-                    } catch (e: Exception) {
-                        Log.e("Inventory", "Offline batch queued for sync: $tempId", e)
                     }
                 }
             } catch (e: Exception) {
@@ -282,46 +303,52 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id
+            val uid = currentUserId()
             if (uid.isNullOrBlank()) {
                 withContext(Dispatchers.Main) { onError("Please sign in again.") }
                 return@launch
             }
 
-            try {
-                val newIngredient = Ingredient(
-                    ingredientId = null,
-                    ingredientName = cleanName,
-                    category = category,
-                    weight = weight.takeIf { it.isFinite() && it > 0.0 },
-                    unit = unit,
-                    createAt = System.currentTimeMillis(),
-                    updateAt = System.currentTimeMillis(),
-                    isPublish = false,
-                    userId = uid
-                )
+            val now = System.currentTimeMillis()
+            val tempId = ingredientDao.getMinLocalId()?.let { if (it >= 0L) -1L else it - 1L } ?: -1L
+            val localIngredient = Ingredient(
+                ingredientId = tempId,
+                ingredientName = cleanName,
+                category = category.ifBlank { "Other" },
+                weight = weight.takeIf { it.isFinite() && it > 0.0 },
+                unit = unit.ifBlank { "g" },
+                createAt = now,
+                updateAt = now,
+                isPublish = false,
+                userId = uid
+            )
 
-                val created = createIngredient(newIngredient)
-                val remoteId = created.ingredientId ?: throw IllegalStateException("No remote id")
+            ingredientDao.insert(localIngredient.toEntity().copy(syncState = "pending_create"))
 
-                ingredientDao.insert(created.toEntity())
-
-                withContext(Dispatchers.Main) { callback(created) }
-            } catch (e: Exception) {
-                Log.e("Inventory", "Failed to create ingredient", e)
-                withContext(Dispatchers.Main) {
-                    onError("No internet connection. Reconnect to save this ingredient.")
+            if (isDeviceOnline(getApplication())) {
+                try {
+                    val created = createIngredient(localIngredient.copy(ingredientId = null))
+                    val remoteId = created.ingredientId
+                    if (remoteId != null) {
+                        ingredientDao.replaceLocalWithRemote(
+                            oldLocalId = tempId,
+                            remote = created.toEntity().copy(syncState = "synced")
+                        )
+                        withContext(Dispatchers.Main) { callback(created) }
+                        return@launch
+                    }
+                } catch (e: Exception) {
+                    Log.w("Inventory", "Remote ingredient create queued offline: $tempId", e)
                 }
             }
+
+            withContext(Dispatchers.Main) { callback(localIngredient) }
         }
     }
 
-    // ==========================================
-    // UPDATE - OFFLINE FIRST
-    // ==========================================
     fun updateInventoryItem(id: Long, item: IngredientUser) {
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+            val uid = currentUserId() ?: return@launch
             try {
                 val scopedItem = item.copy(id = id, userId = uid)
 
@@ -332,11 +359,13 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                 dao.insert(scopedItem.toEntity().copy(syncState = "pending_update"))
 
-                try {
-                    updateIngredientUser(id, scopedItem)
-                    dao.insert(scopedItem.toEntity().copy(syncState = "synced"))
-                } catch (e: Exception) {
-                    Log.d("Inventory", "Offline update queued: id=$id")
+                if (isDeviceOnline(getApplication())) {
+                    try {
+                        updateIngredientUser(id, scopedItem)
+                        dao.insert(scopedItem.toEntity().copy(syncState = "synced"))
+                    } catch (e: Exception) {
+                        Log.d("Inventory", "Offline/remote update queued: id=$id", e)
+                    }
                 }
                 NotificationHelper.triggerImmediateCheck(getApplication())
             } catch (e: Exception) {
@@ -345,31 +374,53 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // USE AN AMOUNT - OFFLINE FIRST
-    // ==========================================
     fun useInventoryAmount(
         item: IngredientUser,
         amountToUse: Double,
+        usedUnit: String? = null,
         onResult: (message: String, success: Boolean) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val uid = supabase.auth.currentUserOrNull()?.id
+                val uid = currentUserId()
                 val itemId = item.id
                 if (itemId == null) {
                     withContext(Dispatchers.Main) { onResult("This inventory item has no saved ID.", false) }
                     return@launch
                 }
 
-                val currentQuantity = item.quantity ?: 0.0
-                if (!amountToUse.isFinite() || amountToUse <= 0.0 || amountToUse > currentQuantity) {
-                    withContext(Dispatchers.Main) { onResult("Please enter a valid amount.", false) }
+                val latestEntity = dao.getById(itemId)
+                val baseItem = latestEntity?.toModel() ?: item
+                val currentQuantity = baseItem.quantity ?: 0.0
+                val batchUnit = baseItem.quantityUnit.orEmpty().ifBlank { "pcs" }
+                val inputUnit = usedUnit?.takeIf { it.isNotBlank() } ?: batchUnit
+
+                val catalogMatch = baseItem.ingredientId?.let { ingId ->
+                    _allIngredients.value.find { it.ingredientId == ingId }
+                        ?: ingredientDao.getById(ingId)?.toModel()
+                }
+
+                val deduction = UnitConversionHelper.deductWithInputUnit(
+                    amountToUse = amountToUse,
+                    usedUnit = inputUnit,
+                    currentBatchQty = currentQuantity,
+                    batchUnit = batchUnit,
+                    unitWeight = catalogMatch?.weight,
+                    unitWeightUnit = catalogMatch?.unit
+                )
+
+                if (deduction == null) {
+                    withContext(Dispatchers.Main) {
+                        onResult(
+                            "Cannot convert $amountToUse $inputUnit to $batchUnit or amount exceeds available stock.",
+                            false
+                        )
+                    }
                     return@launch
                 }
 
-                val remaining = (currentQuantity - amountToUse).coerceAtLeast(0.0)
-                val updatedItem = item.copy(quantity = remaining, userId = uid)
+                val (convertedUsed, remaining) = deduction
+                val updatedItem = baseItem.copy(id = itemId, quantity = remaining, userId = uid)
 
                 if (itemId < 0L) {
                     dao.insert(updatedItem.toEntity().copy(syncState = "pending_create"))
@@ -379,16 +430,30 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                 dao.insert(updatedItem.toEntity().copy(syncState = "pending_update"))
 
-                try {
-                    updateIngredientUser(itemId, updatedItem)
-                    dao.insert(updatedItem.toEntity().copy(syncState = "synced"))
-                    withContext(Dispatchers.Main) {
-                        onResult("Used $amountToUse ${item.quantityUnit.orEmpty()}. Remaining: $remaining.", true)
+                if (isDeviceOnline(getApplication())) {
+                    try {
+                        updateIngredientUser(itemId, updatedItem)
+                        dao.insert(updatedItem.toEntity().copy(syncState = "synced"))
+                        val usedLabel = if (!inputUnit.equals(batchUnit, ignoreCase = true)) {
+                            "$amountToUse $inputUnit (${UnitConversionHelper.formatQuantity(convertedUsed)} $batchUnit)"
+                        } else {
+                            "$amountToUse $batchUnit"
+                        }
+                        withContext(Dispatchers.Main) {
+                            onResult(
+                                "Used $usedLabel. Remaining: ${UnitConversionHelper.formatQuantity(remaining)} $batchUnit.",
+                                true
+                            )
+                        }
+                        NotificationHelper.triggerImmediateCheck(getApplication())
+                        return@launch
+                    } catch (e: Exception) {
+                        Log.d("Inventory", "Offline/remote use update queued: id=$itemId", e)
                     }
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        onResult("Used locally. Will sync when online.", true)
-                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    onResult("Used locally. Will sync when online.", true)
                 }
                 NotificationHelper.triggerImmediateCheck(getApplication())
             } catch (e: Exception) {
@@ -398,15 +463,23 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ==========================================
-    // DELETE - OFFLINE FIRST
-    // ==========================================
     fun deleteInventoryItem(id: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            val uid = supabase.auth.currentUserOrNull()?.id ?: return@launch
+            val uid = currentUserId()
+            if (uid == null) {
+                Log.w("Inventory", "deleteInventoryItem($id): skipped because uid is null")
+                return@launch
+            }
             try {
-                val existing = dao.getById(id) ?: return@launch
-                if (existing.userId != null && existing.userId != uid) return@launch
+                val existing = dao.getById(id)
+                if (existing == null) {
+                    Log.w("Inventory", "deleteInventoryItem($id): row not found in Room")
+                    return@launch
+                }
+                if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
+                    Log.w("Inventory", "deleteInventoryItem($id): userId mismatch (${existing.userId} != $uid)")
+                    return@launch
+                }
 
                 if (id < 0L) {
                     dao.deleteById(id)
@@ -415,21 +488,22 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                 dao.updateSyncState(id, "pending_delete")
 
-                try {
-                    deleteIngredientUser(id)
-                    dao.deleteById(id)
-                } catch (e: Exception) {
+                if (isDeviceOnline(getApplication())) {
+                    try {
+                        deleteIngredientUser(id)
+                        dao.deleteById(id)
+                    } catch (e: Exception) {
+                        Log.e("Inventory", "Remote delete failed; kept pending_delete: id=$id", e)
+                    }
+                } else {
                     Log.d("Inventory", "Offline delete queued: id=$id")
                 }
             } catch (e: Exception) {
-                Log.e("Inventory", "Failed to delete item", e)
+                Log.e("Inventory", "Failed to delete item id=$id", e)
             }
         }
     }
 
-    // ==========================================
-    // ADD OR MERGE BATCH - OFFLINE FIRST
-    // ==========================================
     fun addOrMergeInventoryBatch(
         ingredientId: Long,
         quantity: Double,
@@ -438,7 +512,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         expiredDate: Long,
         onResult: (message: String, success: Boolean) -> Unit
     ) {
-        val uid = supabase.auth.currentUserOrNull()?.id
+        val uid = currentUserId()
         if (uid.isNullOrBlank()) { onResult("Please sign in again.", false); return }
         if (!quantity.isFinite() || quantity <= 0.0) { onResult("Enter an amount greater than 0.", false); return }
 
@@ -465,11 +539,13 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                     dao.insert(merged.copy(syncState = "pending_update"))
 
-                    try {
-                        updateIngredientUser(matchingBatch.id, merged.toModel())
-                        dao.insert(merged.copy(syncState = "synced"))
-                    } catch (e: Exception) {
-                        Log.d("Inventory", "Offline merge queued")
+                    if (isDeviceOnline(getApplication())) {
+                        try {
+                            updateIngredientUser(matchingBatch.id, merged.toModel())
+                            dao.insert(merged.copy(syncState = "synced"))
+                        } catch (e: Exception) {
+                            Log.d("Inventory", "Offline merge queued", e)
+                        }
                     }
                     NotificationHelper.triggerImmediateCheck(getApplication())
                     withContext(Dispatchers.Main) { onResult("Combined +$quantity $unit.", true) }
@@ -487,14 +563,16 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                     dao.insert(newItem.toEntity().copy(syncState = "pending_create"))
 
-                    try {
-                        val created = createIngredientUser(newItem)
-                        val remoteId = created.id
-                        if (remoteId != null) {
-                            dao.replaceLocalWithRemote(tempId, created.toEntity().copy(syncState = "synced"))
+                    if (isDeviceOnline(getApplication())) {
+                        try {
+                            val created = createIngredientUser(newItem.copy(id = null))
+                            val remoteId = created.id
+                            if (remoteId != null) {
+                                dao.replaceLocalWithRemote(tempId, created.toEntity().copy(syncState = "synced"))
+                            }
+                        } catch (e: Exception) {
+                            Log.d("Inventory", "Offline add queued", e)
                         }
-                    } catch (e: Exception) {
-                        Log.d("Inventory", "Offline add queued")
                     }
 
                     NotificationHelper.triggerImmediateCheck(getApplication())
@@ -524,7 +602,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         newExpiredDate: Long,
         onResult: (message: String, success: Boolean) -> Unit
     ) {
-        val uid = supabase.auth.currentUserOrNull()?.id
+        val uid = currentUserId()
         if (uid.isNullOrBlank()) { onResult("Please sign in again.", false); return }
         val batchId = batch.id
         if (batchId == null) { onResult("Invalid pantry batch.", false); return }
@@ -555,13 +633,15 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     dao.insert(merged.copy(syncState = "pending_update"))
                     dao.updateSyncState(batchId, "pending_delete")
 
-                    try {
-                        updateIngredientUser(duplicateTarget.id, merged.toModel())
-                        deleteIngredientUser(batchId)
-                        dao.insert(merged.copy(syncState = "synced"))
-                        dao.deleteById(batchId)
-                    } catch (e: Exception) {
-                        Log.d("Inventory", "Offline merge queued")
+                    if (isDeviceOnline(getApplication())) {
+                        try {
+                            updateIngredientUser(duplicateTarget.id, merged.toModel())
+                            deleteIngredientUser(batchId)
+                            dao.insert(merged.copy(syncState = "synced"))
+                            dao.deleteById(batchId)
+                        } catch (e: Exception) {
+                            Log.d("Inventory", "Offline merge queued", e)
+                        }
                     }
                     NotificationHelper.triggerImmediateCheck(getApplication())
                     withContext(Dispatchers.Main) { onResult("Merged.", true) }
@@ -582,11 +662,13 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                     dao.insert(updated.toEntity().copy(syncState = "pending_update"))
 
-                    try {
-                        updateIngredientUser(batchId, updated)
-                        dao.insert(updated.toEntity().copy(syncState = "synced"))
-                    } catch (e: Exception) {
-                        Log.d("Inventory", "Offline update queued")
+                    if (isDeviceOnline(getApplication())) {
+                        try {
+                            updateIngredientUser(batchId, updated)
+                            dao.insert(updated.toEntity().copy(syncState = "synced"))
+                        } catch (e: Exception) {
+                            Log.d("Inventory", "Offline update queued", e)
+                        }
                     }
 
                     NotificationHelper.triggerImmediateCheck(getApplication())
@@ -599,6 +681,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
 private fun isDeviceOnline(context: android.content.Context): Boolean {
     val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
     val network = cm.activeNetwork ?: return false

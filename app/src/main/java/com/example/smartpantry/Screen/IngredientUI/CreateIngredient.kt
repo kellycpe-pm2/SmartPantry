@@ -53,8 +53,7 @@ fun CreateIngredientScreen(
 
     val state by vm.uiState.collectAsState()
 
-    // Expanded to include COUNT-family units supported by UnitConversionHelper.
-    val unitOptions = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch")
+    val unitOptions = listOf("g", "kg", "mL", "L")
 
     val categoryOptions = listOf(
         "Vegetable",

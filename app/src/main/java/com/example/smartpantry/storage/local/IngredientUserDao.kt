@@ -13,13 +13,13 @@ interface IngredientUserDao {
     @Query("SELECT * FROM ingredient_user WHERE user_id = :userId AND syncState != 'pending_delete' ORDER BY expiredDate ASC")
     fun observeByUser(userId: String): Flow<List<IngredientUserEntity>>
 
-    @Query("SELECT * FROM ingredient_user ORDER BY expiredDate ASC")
+    @Query("SELECT * FROM ingredient_user WHERE syncState != 'pending_delete' ORDER BY expiredDate ASC")
     fun observeAll(): Flow<List<IngredientUserEntity>>
 
     @Query("SELECT * FROM ingredient_user WHERE user_id = :userId AND syncState != 'pending_delete' ORDER BY expiredDate ASC")
     suspend fun getAllByUser(userId: String): List<IngredientUserEntity>
 
-    @Query("SELECT * FROM ingredient_user ORDER BY expiredDate ASC")
+    @Query("SELECT * FROM ingredient_user WHERE syncState != 'pending_delete' ORDER BY expiredDate ASC")
     suspend fun getAll(): List<IngredientUserEntity>
 
     @Query("SELECT * FROM ingredient_user WHERE IngredientUser_Id = :id")
@@ -43,6 +43,9 @@ interface IngredientUserDao {
     @Query("SELECT * FROM ingredient_user WHERE user_id = :uid AND syncState = 'pending_create'")
     suspend fun getPendingCreates(uid: String): List<IngredientUserEntity>
 
+    @Query("SELECT * FROM ingredient_user WHERE user_id = :uid AND syncState = 'pending_update'")
+    suspend fun getPendingUpdates(uid: String): List<IngredientUserEntity>
+
     @Query("SELECT * FROM ingredient_user WHERE user_id = :uid AND syncState = 'pending_delete'")
     suspend fun getPendingDeletes(uid: String): List<IngredientUserEntity>
 
@@ -63,4 +66,12 @@ interface IngredientUserDao {
           AND IngredientUser_Id NOT IN (:keepIds)
     """)
     suspend fun deleteSyncedNotIn(uid: String, keepIds: Set<Long>)
+
+    @Query("""
+        DELETE FROM ingredient_user
+        WHERE user_id = :uid
+          AND syncState = 'synced'
+          AND IngredientUser_Id > 0
+    """)
+    suspend fun deleteAllSyncedForUser(uid: String)
 }

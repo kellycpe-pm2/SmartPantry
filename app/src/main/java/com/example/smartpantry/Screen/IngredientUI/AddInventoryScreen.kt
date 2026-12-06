@@ -83,7 +83,6 @@ fun AddInventoryFlowScreen(
     var successMessage by remember { mutableStateOf<String?>(null) }
     var pendingDeleteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    // Sheet & Dialog States
     var configuringIngredient by remember { mutableStateOf<Ingredient?>(null) }
     var actionMenuIngredient by remember { mutableStateOf<Ingredient?>(null) }
     var detailSheetIngredient by remember { mutableStateOf<Ingredient?>(null) }
@@ -97,7 +96,6 @@ fun AddInventoryFlowScreen(
         onCreateFullIngredientClick?.invoke()
     }
 
-    // Clear state when leaving the screen
     DisposableEffect(Unit) {
         onDispose {
             searchQuery = ""
@@ -837,9 +835,6 @@ fun AddInventoryFlowScreen(
         }
     }
 
-    // ========================================================================
-    // MANAGE INGREDIENT ACTION SHEET
-    // ========================================================================
     actionMenuIngredient?.let { menuIng ->
         val isPublic = menuIng.isPublish == true
 
@@ -945,9 +940,6 @@ fun AddInventoryFlowScreen(
         }
     }
 
-    // ========================================================================
-    // VIEW MORE DETAILS BOTTOM SHEET
-    // ========================================================================
     detailSheetIngredient?.let { detailIng ->
         val detailImg = detailIng.localImagePath?.takeIf { File(it).exists() } ?: detailIng.image.orEmpty()
         val isOwn = currentUserId.isNotBlank() && detailIng.userId == currentUserId
@@ -1156,9 +1148,6 @@ fun AddInventoryFlowScreen(
         }
     }
 
-    // ========================================================================
-    // INLINE EDIT / UPDATE INGREDIENT BOTTOM SHEET (ERROR AT TOP + UNIT CONV)
-    // ========================================================================
     editingIngredient?.let { targetIng ->
         var editName by remember(targetIng) { mutableStateOf(targetIng.ingredientName) }
         var editCategory by remember(targetIng) { mutableStateOf(targetIng.category?.ifBlank { "Vegetable" } ?: "Vegetable") }
@@ -1242,7 +1231,8 @@ fun AddInventoryFlowScreen(
                         "Canned & Jarred",
                         "Frozen Foods",
                         "Beverages",
-                        "Other"),
+                        "Other"
+                    ),
                     onSelected = { editCategory = it }
                 )
 
@@ -1260,7 +1250,7 @@ fun AddInventoryFlowScreen(
                         CompactDropdownField(
                             label = "Unit",
                             value = editUnit,
-                            options = listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch"),
+                            options = listOf("g", "kg", "mL", "L", "pcs"),
                             onSelected = { newUnit ->
                                 val converted = UnitConversionHelper.convert(
                                     amount = editWeight.trim().toDoubleOrNull() ?: 0.0,
@@ -1360,9 +1350,6 @@ fun AddInventoryFlowScreen(
         }
     }
 
-    // ========================================================================
-    // PUBLISH / UNPUBLISH CONFIRMATION DIALOG
-    // ========================================================================
     publishConfirmTarget?.let { (targetIng, makePublic) ->
         AlertDialog(
             onDismissRequest = { publishConfirmTarget = null },
@@ -1408,9 +1395,6 @@ fun AddInventoryFlowScreen(
         )
     }
 
-    // ========================================================================
-    // DELETE INGREDIENT CONFIRMATION DIALOG
-    // ========================================================================
     deleteConfirmIngredient?.let { targetIng ->
         AlertDialog(
             onDismissRequest = { deleteConfirmIngredient = null },
@@ -1477,8 +1461,9 @@ fun AddInventoryFlowScreen(
             )
         }
         var fieldError by remember { mutableStateOf("") }
+        var conversionNote by remember(ingredient) { mutableStateOf("") }
         val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
-        val allUnits = remember { listOf("g", "kg", "mL", "L", "pcs", "pack", "bag", "carton", "bunch") }
+        val allUnits = remember { listOf("g", "kg", "mL", "L", "pcs") }
 
         ModalBottomSheet(
             onDismissRequest = { configuringIngredient = null },
@@ -1601,7 +1586,7 @@ fun AddInventoryFlowScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
                     OutlinedTextField(
                         value = qty,
-                        onValueChange = { qty = it.take(12); fieldError = "" },
+                        onValueChange = { qty = it.take(12); fieldError = ""; conversionNote = "" },
                         label = { Text("Quantity *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -1614,21 +1599,35 @@ fun AddInventoryFlowScreen(
                             value = unit,
                             options = allUnits,
                             onSelected = { newUnit ->
-                                val converted = UnitConversionHelper.convert(
-                                    amount = qty.trim().toDoubleOrNull() ?: 0.0,
-                                    fromUnit = unit,
-                                    toUnit = newUnit,
-                                    unitWeight = ingredient.weight,
-                                    unitWeightUnit = ingredient.unit
-                                )
-                                qty = if (converted != null && converted.isFinite())
-                                    UnitConversionHelper.formatQuantity(converted)
-                                else qty
+                                val rawAmount = qty.trim().toDoubleOrNull()
+                                if (rawAmount != null && rawAmount.isFinite() && rawAmount > 0.0) {
+                                    val converted = UnitConversionHelper.convert(
+                                        amount = rawAmount,
+                                        fromUnit = unit,
+                                        toUnit = newUnit,
+                                        unitWeight = ingredient.weight,
+                                        unitWeightUnit = ingredient.unit
+                                    )
+                                    if (converted != null && converted.isFinite()) {
+                                        qty = UnitConversionHelper.formatQuantity(converted)
+                                        conversionNote = ""
+                                    } else {
+                                        conversionNote = "No unit weight set for $newUnit; enter quantity directly."
+                                    }
+                                }
                                 unit = newUnit
                                 fieldError = ""
                             }
                         )
                     }
+                }
+
+                if (conversionNote.isNotBlank()) {
+                    Text(
+                        text = conversionNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
                 }
 
                 val parsedQtyNum = qty.trim().toDoubleOrNull()
