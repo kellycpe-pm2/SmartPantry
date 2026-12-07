@@ -41,7 +41,7 @@ abstract class AppDatabase : RoomDatabase() {
                     .also { INSTANCE = it }
             }
         val MIGRATION_CLEAR_INGREDIENTS = object : Migration(
-            10,  11
+            11,  12
         ) {
             override fun migrate(db: SupportSQLiteDatabase) {
 
