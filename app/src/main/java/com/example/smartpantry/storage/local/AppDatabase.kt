@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecipeEntity::class,
         RecipeIngredientEntity::class,
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -34,8 +34,8 @@ abstract class AppDatabase : RoomDatabase() {
                     "smartpantry.db"
                 )
                     .addMigrations(
-                        // ... 你现有的迁移，保持不变 ...
-                        MIGRATION_CLEAR_INGREDIENTS   // ← 加这个
+
+                        MIGRATION_CLEAR_INGREDIENTS
                     )
                     .build()
                     .also { INSTANCE = it }
