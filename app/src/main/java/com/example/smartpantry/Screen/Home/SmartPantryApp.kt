@@ -17,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -42,6 +43,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.example.smartpantry.Screen.IngredientUI.CreateIngredientScreen
 import com.example.smartpantry.Screen.Shopping.ShoppingListScreen
 import com.example.smartpantry.Screen.SplashScreen
 
@@ -88,16 +90,40 @@ fun SmartPantryApp() {
 private fun MainScreen() {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
 
-    // 记住 Shopping List 有没有打开。关闭后会回到原来的 Tab。
     var showShoppingList by rememberSaveable { mutableStateOf(false) }
+    var ingredientName by rememberSaveable { mutableStateOf<String?>(null) }
+    var reopenIngredientPicker by rememberSaveable { mutableStateOf(false) }
+    val shoppingStateHolder = rememberSaveableStateHolder()
 
-// 手机的返回键和页面上的 Back 按钮执行同一个动作。
-    BackHandler(enabled = showShoppingList) {
+    BackHandler(enabled = showShoppingList && ingredientName == null) {
+        shoppingStateHolder.removeState("shopping")
         showShoppingList = false
     }
 
+    val suggestedName = ingredientName
+    if (suggestedName != null) {
+        CreateIngredientScreen(
+            initialName = suggestedName,
+            onBackClick = {
+                ingredientName = null
+                reopenIngredientPicker = true
+            }
+        )
+        return
+    }
+
     if (showShoppingList) {
-        ShoppingListScreen(onBack = { showShoppingList = false })
+        shoppingStateHolder.SaveableStateProvider("shopping") {
+            ShoppingListScreen(
+                onBack = {
+                    shoppingStateHolder.removeState("shopping")
+                    showShoppingList = false
+                },
+                onCreateIngredient = { ingredientName = it.take(50) },
+                ingredientPickerReturned = reopenIngredientPicker,
+                onIngredientPickerReopened = { reopenIngredientPicker = false }
+            )
+        }
         return
     }
 

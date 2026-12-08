@@ -1,6 +1,7 @@
 package com.example.smartpantry.Screen.Home
 
 import com.example.smartpantry.viewmodel.DashboardViewModel
+import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.core.feedbackFailure
 import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.ui.theme.FeedbackBanner
