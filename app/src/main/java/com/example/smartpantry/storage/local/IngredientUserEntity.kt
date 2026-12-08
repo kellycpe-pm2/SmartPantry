@@ -20,6 +20,11 @@ data class IngredientUserEntity(
     @ColumnInfo(name = "note") val note: String? = null,
     @ColumnInfo(name = "batch_name") val batchName: String? = null,
     @ColumnInfo(name = "photo_path") val photoPath: String? = null,
+    @ColumnInfo(name = "ingredient_user_unit_price")
+    val ingredientUserUnitPrice: Double? = null,
+
+    @ColumnInfo(name = "ingredient_user_price_unit")
+    val ingredientUserPriceUnit: String? = null,
     @ColumnInfo(name = "syncState", defaultValue = "synced") val syncState: String = "synced" // 新增
 )
 
@@ -36,7 +41,9 @@ fun IngredientUserEntity.toModel() = IngredientUser(
     purchaseDate = purchaseDate,
     note = note,
     batchName = batchName,
-    photoPath = photoPath
+    photoPath = photoPath,
+    ingredientUserUnitPrice = ingredientUserUnitPrice,
+    ingredientUserPriceUnit = ingredientUserPriceUnit
 )
 
 fun IngredientUser.toEntity() = IngredientUserEntity(
@@ -52,5 +59,7 @@ fun IngredientUser.toEntity() = IngredientUserEntity(
     purchaseDate = purchaseDate,
     note = note,
     batchName = batchName,
-    photoPath = photoPath
+    photoPath = photoPath,
+    ingredientUserUnitPrice = ingredientUserUnitPrice,
+    ingredientUserPriceUnit = ingredientUserPriceUnit
 )

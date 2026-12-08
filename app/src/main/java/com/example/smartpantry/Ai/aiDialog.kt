@@ -268,6 +268,40 @@ fun IngredientAiAssistantDialog(
 
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
+                                color = scheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Estimated Purchase Cost",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = scheme.onPrimaryContainer
+                                    )
+
+                                    Text(
+                                        text = suggestion.estimatedPurchaseCost?.let {
+                                            String.format(java.util.Locale.US, "RM %.2f", it)
+                                        } ?: "Unavailable",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = scheme.onPrimaryContainer
+                                    )
+
+                                    Text(
+                                        text = "Estimated total cost for $qtyLabel ${suggestion.unit}. Actual purchase prices may vary.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = scheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
                                 color = scheme.secondaryContainer.copy(alpha = 0.55f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {

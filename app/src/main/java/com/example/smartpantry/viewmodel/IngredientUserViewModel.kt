@@ -119,6 +119,31 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     private fun normalizeQty(value: Double): Double =
         if (!value.isFinite() || abs(value) <= BATCH_DONE_EPSILON) 0.0 else value
 
+    private fun isSamePurchasePrice(
+        firstPrice: Double?,
+        firstPriceUnit: String?,
+        secondPrice: Double?,
+        secondPriceUnit: String?
+    ): Boolean {
+
+        if (firstPrice == null && secondPrice == null)
+            return true
+
+        if (firstPrice == null || secondPrice == null)
+            return false
+
+        if (!firstPrice.isFinite() || !secondPrice.isFinite())
+            return false
+
+        if (firstPriceUnit.isNullOrBlank() ||
+            secondPriceUnit.isNullOrBlank())
+            return false
+
+        return firstPrice == secondPrice &&
+                firstPriceUnit == secondPriceUnit
+    }
+
+
     fun refreshData() {
         if (!isDeviceOnline(getApplication())) {
             Log.d("Inventory", "Offline, skipping refreshData.")
@@ -252,31 +277,63 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+
     fun stageItem(
         ingredientId: Long?,
         qty: Double,
         unit: String,
         location: String,
         expiredDate: Long,
-        userId: String? = null
+        userId: String? = null,
+        ingredientUserPurchaseCost: Double? = null
     ): String? {
-        ingredientId?.let { if (it == 0L) return "Please select an ingredient." }
-        if (!qty.isFinite() || qty <= BATCH_DONE_EPSILON) return "Quantity must be greater than 0."
-        if (unit.isBlank()) return "Unit is required."
-        if (location.isBlank()) return "Storage location is required."
+        ingredientId?.let {
+            if (it == 0L) return "Please select an ingredient."
+        }
+
+        if (!qty.isFinite() || qty <= BATCH_DONE_EPSILON)
+            return "Quantity must be greater than 0."
+
+        if (unit.isBlank())
+            return "Unit is required."
+
+        if (location.isBlank())
+            return "Storage location is required."
+
+        if (ingredientUserPurchaseCost != null &&
+            (!ingredientUserPurchaseCost.isFinite() ||
+                    ingredientUserPurchaseCost < 0.0)
+        ) {
+            return "Purchase cost must be a valid non-negative amount."
+        }
+
+        val ingredientUserUnitPrice =
+            ingredientUserPurchaseCost?.div(qty)
+
+        if (ingredientUserUnitPrice?.isFinite() == false)
+            return "Invalid unit price."
 
         val activeUid = currentUserId() ?: userId
+
         val newItem = IngredientUser(
             ingredientId = ingredientId,
             quantity = qty,
             quantityUnit = unit.trim(),
             locationStorage = location.trim(),
             expiredDate = expiredDate,
-            userId = activeUid
+            userId = activeUid,
+            ingredientUserUnitPrice = ingredientUserUnitPrice,
+            ingredientUserPriceUnit =
+                if (ingredientUserUnitPrice != null)
+                    unit.trim()
+                else null
         )
+
         _stagedItems.update { it + newItem }
+
         return null
     }
+
 
     fun removeStagedItem(item: IngredientUser) {
         _stagedItems.update { it - item }
@@ -589,11 +646,27 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 val existingBatches = dao.getAllByUser(uid)
                     .filter { it.ingredientId == ingredientId && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
 
+
                 val matchingBatch = existingBatches.firstOrNull { batch ->
                     isSameCalendarDay(batch.expiredDate, expiredDate) &&
-                            batch.locationStorage.equals(location.trim(), ignoreCase = true) &&
-                            batch.quantityUnit.equals(unit.trim(), ignoreCase = true)
+                            batch.locationStorage.equals(
+                                location.trim(),
+                                ignoreCase = true
+                            ) &&
+                            batch.quantityUnit.equals(
+                                unit.trim(),
+                                ignoreCase = true
+                            ) &&
+                            batch.syncState != "pending_delete" &&
+                            batch.sourceShoppingItemId == null &&
+                            isSamePurchasePrice(
+                                firstPrice = batch.ingredientUserUnitPrice,
+                                firstPriceUnit = batch.ingredientUserPriceUnit,
+                                secondPrice = null,
+                                secondPriceUnit = null
+                            )
                 }
+
 
                 if (matchingBatch != null) {
                     val newQty = normalizeQty((matchingBatch.quantity ?: 0.0) + quantity)
@@ -626,8 +699,11 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                         quantityUnit = unit.trim(),
                         locationStorage = location.trim(),
                         expiredDate = expiredDate,
-                        userId = uid
+                        userId = uid,
+                        ingredientUserUnitPrice = null,
+                        ingredientUserPriceUnit = null
                     )
+
 
                     dao.insert(newItem.toEntity().copy(syncState = "pending_create"))
 
@@ -681,11 +757,30 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 val otherBatches = dao.getAllByUser(uid)
                     .filter { it.id != batchId && it.ingredientId == batch.ingredientId && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
 
+
                 val duplicateTarget = otherBatches.firstOrNull { other ->
                     isSameCalendarDay(other.expiredDate, newExpiredDate) &&
-                            other.locationStorage.equals(newLocation.trim(), ignoreCase = true) &&
-                            other.quantityUnit.equals(newUnit.trim(), ignoreCase = true)
+                            other.locationStorage.equals(
+                                newLocation.trim(),
+                                ignoreCase = true
+                            ) &&
+                            other.quantityUnit.equals(
+                                newUnit.trim(),
+                                ignoreCase = true
+                            ) &&
+                            other.syncState != "pending_delete" &&
+                            other.sourceShoppingItemId == null &&
+                            batch.sourceShoppingItemId == null &&
+                            other.id > 0L &&
+                            batchId > 0L &&
+                            isSamePurchasePrice(
+                                firstPrice = other.ingredientUserUnitPrice,
+                                firstPriceUnit = other.ingredientUserPriceUnit,
+                                secondPrice = batch.ingredientUserUnitPrice,
+                                secondPriceUnit = batch.ingredientUserPriceUnit
+                            )
                 }
+
 
                 if (duplicateTarget != null) {
                     val combinedQty = normalizeQty((duplicateTarget.quantity ?: 0.0) + newQuantity)

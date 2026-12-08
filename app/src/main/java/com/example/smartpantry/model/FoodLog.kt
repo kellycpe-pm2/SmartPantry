@@ -15,13 +15,15 @@ data class FoodLog(
     val unit: String,
     @SerialName("record_date") val date: String,                 // yyyy-MM-dd
     @SerialName("food_log_notes") val notes: String? = null,
-    @SerialName("wasted_cost") val wastedCost: Double = 0.0,      // RM, 0.00 when Consumed
+    @SerialName("wasted_cost") val wastedCost: Double? = null,
+    @SerialName("food_log_cost_source")
+    val foodLogCostSource: String = "auto",
     @SerialName("ingredient_user_id") val ingredientUserId: Long? = null,
     @SerialName("is_auto") val isAuto: Boolean = false,
     @SerialName("food_log_created_at") val createdAt: String? = null    // set by database, read-only
 )
 
-val UNITS = listOf("g", "kg", "mL", "L", "pcs")
+val UNITS = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")
 val CATEGORIES = listOf(
     "Vegetable", "Fruit", "Meat", "Poultry", "Seafood", "Dairy & Eggs",
     "Grains & Noodles", "Legumes & Nuts", "Oils & Fats", "Spices & Herbs",
@@ -69,14 +71,33 @@ fun List<FoodLog>.totalText(): String {
     return if (parts.isEmpty()) "0 g" else parts.joinToString(" · ")
 }
 
+
 fun List<FoodLog>.costText(): String {
-    val t = sumOf { it.wastedCost }
-    return when {
-        t >= 1_000_000 -> "RM ${num(t / 1_000_000)}M"
-        t >= 10_000 -> "RM ${num(t / 1_000)}k"
-        else -> "RM %.2f".format(Locale.US, t)
-    }
+    val wastedRecords = filter { it.type == "Wasted" }
+
+    if (wastedRecords.isEmpty())
+        return "RM 0.00"
+
+    val knownCosts = wastedRecords.mapNotNull { it.wastedCost }
+
+    if (knownCosts.isEmpty())
+        return "Unknown"
+
+    val totalCost = knownCosts.sum()
+
+    return "RM %.2f".format(Locale.US, totalCost)
 }
+
+
+fun List<FoodLog>.knownCostCount(): Int =
+    count {
+        it.type == "Wasted" && it.wastedCost != null
+    }
+
+fun List<FoodLog>.unknownCostCount(): Int =
+    count {
+        it.type == "Wasted" && it.wastedCost == null
+    }
 
 /** FN-F-C-2: returns an error message, or null if valid */
 fun validate(type: String, name: String, cat: String, qty: String, unit: String, date: String): String? {

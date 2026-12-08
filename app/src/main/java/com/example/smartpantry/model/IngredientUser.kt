@@ -17,5 +17,9 @@ data class IngredientUser(
     @SerialName("purchase_date") val purchaseDate: String? = null,
     @SerialName("note") val note: String? = null,
     @SerialName("batch_name") val batchName: String? = null,
-    @SerialName("photo_path") val photoPath: String? = null
+    @SerialName("photo_path") val photoPath: String? = null,
+    @SerialName("ingredient_user_unit_price")
+    val ingredientUserUnitPrice: Double? = null,
+    @SerialName("ingredient_user_price_unit")
+    val ingredientUserPriceUnit: String? = null
 )

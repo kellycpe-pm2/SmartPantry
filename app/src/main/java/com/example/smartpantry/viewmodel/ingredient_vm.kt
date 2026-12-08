@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Ai.IngredientAiChatMessage
+import com.example.smartpantry.Ai.IngredientAiPriceCache
 import com.example.smartpantry.Ai.IngredientAiRepository
 import com.example.smartpantry.Ai.IngredientAiSuggestion
 import com.example.smartpantry.model.Ingredient
@@ -42,6 +43,7 @@ data class CreateIngredientUiState(
     val aiLoading: Boolean = false,
     val aiError: String? = null,
     val aiSuggestion: IngredientAiSuggestion? = null,
+    val ingredientAppliedAiSuggestion: IngredientAiSuggestion? = null,
     val aiTab: String = "suggestions",
     val aiChatInput: String = "",
     val aiChatMessages: List<IngredientAiChatMessage> = emptyList(),
@@ -122,16 +124,28 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
     fun consumeSaved()                 = _uiState.update { it.copy(saved = false) }
     fun setPublishOnCreate(publish: Boolean) { publishOnCreate = publish }
 
+
     fun clearForm() {
         publishOnCreate = false
+
         _uiState.update {
             it.copy(
-                ingredientName = "", category = "", quantityText = "",
-                unit = "", description = "", imagePath = null,
-                minExpiryDays = "", maxExpiryDays = "", error = null, saved = false
+                ingredientName = "",
+                category = "",
+                quantityText = "",
+                unit = "",
+                description = "",
+                imagePath = null,
+                minExpiryDays = "",
+                maxExpiryDays = "",
+                error = null,
+                saved = false,
+                aiSuggestion = null,
+                ingredientAppliedAiSuggestion = null
             )
         }
     }
+
 
     fun canEditIngredient(ingredient: Ingredient): Boolean {
         val uid = currentUserId() ?: return false
@@ -190,26 +204,37 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+
     fun applyAiSuggestion() {
         val suggestion = _uiState.value.aiSuggestion ?: return
         val cleanUnit = suggestion.unit.trim()
+
         if (cleanUnit.isBlank()) {
-            _uiState.update { it.copy(aiError = "Quantity unit is required. Please select a unit.") }
+            _uiState.update {
+                it.copy(
+                    aiError = "Quantity unit is required. Please select a unit."
+                )
+            }
             return
         }
+
         _uiState.update {
             it.copy(
-                ingredientName = suggestion.normalizedName.trim().ifBlank { it.ingredientName },
+                ingredientName = suggestion.normalizedName.trim()
+                    .ifBlank { it.ingredientName },
                 category = restrictCategory(suggestion.category),
                 quantityText = formatUnitQty(suggestion.unitQuantity),
                 unit = restrictUnit(cleanUnit),
                 minExpiryDays = suggestion.minExpiryDays.toString(),
                 maxExpiryDays = suggestion.maxExpiryDays.toString(),
                 description = suggestion.description.trim(),
-                aiDialogVisible = false, aiError = null
+                ingredientAppliedAiSuggestion = suggestion,
+                aiDialogVisible = false,
+                aiError = null
             )
         }
     }
+
 
     fun sendAiChatMessage() {
         val current = _uiState.value
@@ -332,6 +357,22 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     dao.insert(draft.toEntity().copy(syncState = "pending_create"))
                 }
 
+
+                s.ingredientAppliedAiSuggestion?.let { suggestion ->
+                    if (
+                        suggestion.normalizedName.trim()
+                            .equals(name, ignoreCase = true) &&
+                        suggestion.category.equals(s.category, ignoreCase = true)
+                    ) {
+                        IngredientAiPriceCache.save(
+                            userId = uid,
+                            ingredientId = tempId,
+                            suggestion = suggestion
+                        )
+                    }
+                }
+
+
                 _uiState.update { it.copy(isSaving = false, saved = true) }
                 yield()
                 _uiState.update {
@@ -368,6 +409,15 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
                     entity.toModel().copy(ingredientId = null, image = remoteImageUrl)
                 )
                 val remoteId = created.ingredientId ?: return@withContext
+
+                entity.userId?.let { uid ->
+                    IngredientAiPriceCache.move(
+                        userId = uid,
+                        oldId = localId,
+                        newId = remoteId
+                    )
+                }
+
                 dao.replaceLocalWithRemote(
                     oldLocalId = localId,
                     remote = created.toEntity().copy(

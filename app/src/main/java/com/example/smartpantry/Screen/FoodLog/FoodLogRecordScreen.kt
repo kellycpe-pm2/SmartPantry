@@ -67,6 +67,11 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.input.KeyboardType
 
 private val shownDate = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
@@ -93,6 +98,40 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
     var pickDate by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
 
+    val foodLogIsAuto = initial?.isAuto == true
+
+    var foodLogCostInput by rememberSaveable {
+        mutableStateOf(
+            initial?.wastedCost?.let {
+                "%.2f".format(Locale.US, it)
+            } ?: ""
+        )
+    }
+
+    var foodLogCostUnknown by rememberSaveable {
+        mutableStateOf(
+            initial != null && initial.wastedCost == null
+        )
+    }
+
+    var foodLogCostIsAi by rememberSaveable {
+        mutableStateOf(initial?.foodLogCostSource == "ai")
+    }
+
+    fun resetWasteCost() {
+        vm.cancelWasteCostEstimate()
+        foodLogCostInput = ""
+        foodLogCostIsAi = false
+        error = null
+    }
+
+    DisposableEffect(vm) {
+        onDispose {
+            vm.cancelWasteCostEstimate()
+        }
+    }
+
+
     val matched = ingredients.firstOrNull { it.ingredientName.equals(name.trim(), ignoreCase = true) }
     val lockedCat = matched?.category?.takeIf { it.isNotBlank() }
     LaunchedEffect(lockedCat) { if (lockedCat != null) cat = lockedCat }
@@ -114,7 +153,13 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                 if (added != null) Text("Added $added", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
             }
         } else {
-            TypeToggle(type) { type = it }
+            TypeToggle(type) {
+                if (type != it) {
+                    resetWasteCost()
+                    foodLogCostUnknown = false
+                    type = it
+                }
+            }
         }
 
         val matches = remember(name, ingredients) {
@@ -126,7 +171,7 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
         Labelled("Food Item Name") {
             ExposedDropdownMenuBox(nameOpen && matches.isNotEmpty(), { nameOpen = it }) {
                 OutlinedTextField(
-                    name, { name = it; nameOpen = true },
+                    name, { if (name != it) resetWasteCost(); name = it; nameOpen = true },
                     Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth(),
                     singleLine = true, shape = shape,
                     placeholder = { Text("Search an ingredient or type a meal name") }
@@ -134,6 +179,7 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                 ExposedDropdownMenu(nameOpen && matches.isNotEmpty(), { nameOpen = false }) {
                     matches.forEach { ing ->
                         DropdownMenuItem({ Text(ing.ingredientName) }, {
+                            resetWasteCost()
                             name = ing.ingredientName
                             ing.category?.takeIf { it.isNotBlank() }?.let { cat = it }
                             ing.unit?.takeIf { it in UNITS }?.let { unit = it }
@@ -151,14 +197,145 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
 
+
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+
             Column(Modifier.weight(1f)) {
                 Labelled("Quantity") {
-                    OutlinedTextField(qty, { qty = it }, Modifier.fillMaxWidth(), singleLine = true, shape = shape, placeholder = { Text("0.00") })
+                    OutlinedTextField(
+                        value = qty,
+                        onValueChange = {
+                            if (qty != it) resetWasteCost()
+                            qty = it
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = shape,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal
+                        ),
+                        placeholder = { Text("0.00") }
+                    )
                 }
             }
-            Column(Modifier.weight(0.6f)) { Labelled("Unit") { Dropdown(unit, "Unit", UNITS) { unit = it } } }
+
+            Column(Modifier.weight(0.6f)) {
+                Labelled("Unit") {
+                    Dropdown(unit, "Unit", UNITS) {
+                        if (unit != it) resetWasteCost()
+                        unit = it
+                    }
+                }
+            }
         }
+
+
+        if (type == "Wasted" && !foodLogIsAuto) {
+
+            Labelled("Estimated Waste Cost (RM)") {
+
+                OutlinedTextField(
+                    value = foodLogCostInput,
+                    onValueChange = {
+                        vm.cancelWasteCostEstimate()
+                        foodLogCostInput = it
+                        foodLogCostIsAi = false
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !foodLogCostUnknown,
+                    singleLine = true,
+                    shape = shape,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal
+                    ),
+                    prefix = { Text("RM ") },
+                    placeholder = { Text("Enter amount") }
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        foodLogCostInput = ""
+                        foodLogCostIsAi = false
+                        error = null
+
+                        vm.estimateWasteCost(
+                            foodName = name,
+                            quantity = qty,
+                            unit = unit
+                        ) { estimatedCost ->
+
+                            foodLogCostInput =
+                                "%.2f".format(Locale.US, estimatedCost)
+
+                            foodLogCostIsAi = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !foodLogCostUnknown &&
+                            !vm.foodLogAiEstimating
+                ) {
+
+                    if (vm.foodLogAiEstimating) {
+
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+
+                        Spacer(Modifier.width(8.dp))
+
+                        Text("Estimating...")
+
+                    } else {
+                        Text("Estimate with AI")
+                    }
+                }
+
+                if (!foodLogCostUnknown) {
+
+                    Text(
+                        if (foodLogCostIsAi) {
+                            "AI-generated estimate. Actual prices may vary."
+                        } else {
+                            "Enter the total value of the wasted quantity."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            foodLogCostUnknown = !foodLogCostUnknown
+                            resetWasteCost()
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+
+                    Checkbox(
+                        checked = foodLogCostUnknown,
+                        onCheckedChange = {
+                            foodLogCostUnknown = it
+                            resetWasteCost()
+                        }
+                    )
+
+                    Text("I don't know the cost")
+                }
+
+                vm.foodLogAiError?.let {
+                    Text(
+                        it,
+                        color = scheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+
 
         Labelled("Date") {
             OutlinedTextField(date.format(shownDate), {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true, shape = shape,
@@ -173,23 +350,114 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
         error?.let { Text(it, color = scheme.error) }
         vm.error?.let { Text(it, color = scheme.error) }
 
+
         Button(
             onClick = {
-                error = validate(type, name, cat, qty, unit, date.toString())
-                if (error == null) {
-                    vm.save(FoodLog(
-                        id = initial?.id, type = type, foodName = name.trim(), category = cat,
-                        quantity = qty.toDouble(), unit = unit, date = date.toString(), notes = notes.ifBlank { null },
-                        ingredientUserId = initial?.ingredientUserId, createdAt = initial?.createdAt
-                    )) { onBack() }
+
+                error = validate(
+                    type,
+                    name,
+                    cat,
+                    qty,
+                    unit,
+                    date.toString()
+                )
+
+                val foodLogQuantity = qty.toDoubleOrNull()
+                val foodLogParsedCost = foodLogCostInput.toDoubleOrNull()
+
+                if (
+                    error == null &&
+                    (
+                            foodLogQuantity == null ||
+                                    !foodLogQuantity.isFinite() ||
+                                    foodLogQuantity <= 0.0
+                            )
+                ) {
+                    error = "Please enter a valid quantity."
+                }
+
+                if (
+                    error == null &&
+                    type == "Wasted" &&
+                    !foodLogIsAuto &&
+                    !foodLogCostUnknown
+                ) {
+                    if (
+                        foodLogParsedCost == null ||
+                        !foodLogParsedCost.isFinite() ||
+                        foodLogParsedCost < 0.0
+                    ) {
+                        error = "Enter a valid cost or select " +
+                                "'I don't know the cost'."
+                    }
+                }
+
+                if (error == null && foodLogQuantity != null) {
+
+                    val foodLogFinalCostSource = when {
+
+                        type == "Consumed" -> "auto"
+
+                        foodLogIsAuto -> "auto"
+
+                        foodLogCostUnknown -> "unknown"
+
+                        foodLogCostIsAi -> "ai"
+
+                        else -> "manual"
+                    }
+
+                    val foodLogFinalCost = when {
+
+                        type == "Consumed" -> 0.0
+
+                        foodLogIsAuto -> initial?.wastedCost
+
+                        foodLogCostUnknown -> null
+
+                        else -> foodLogParsedCost
+                    }
+
+                    vm.save(
+                        FoodLog(
+                            id = initial?.id,
+                            type = type,
+                            foodName = name.trim(),
+                            category = cat,
+                            quantity = foodLogQuantity,
+                            unit = unit,
+                            date = date.toString(),
+                            notes = notes.ifBlank { null },
+                            wastedCost = foodLogFinalCost,
+                            foodLogCostSource = foodLogFinalCostSource,
+                            ingredientUserId = initial?.ingredientUserId,
+                            isAuto = foodLogIsAuto,
+                            createdAt = initial?.createdAt
+                        )
+                    ) {
+                        onBack()
+                    }
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            enabled = !vm.foodLogAiEstimating,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
             shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = scheme.primaryContainer, contentColor = scheme.onPrimaryContainer)
-        ) { Text(if (edit) "Save Changes" else "Save Record", fontWeight = FontWeight.SemiBold) }
+            colors = ButtonDefaults.buttonColors(
+                containerColor = scheme.primaryContainer,
+                contentColor = scheme.onPrimaryContainer
+            )
+        ) {
+            Text(
+                if (edit) "Save Changes" else "Save Record",
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
-        if (edit) {
+
+        if (edit && !foodLogIsAuto) {
             OutlinedButton(
                 onClick = { confirmDelete = true },
                 modifier = Modifier.fillMaxWidth().height(52.dp),

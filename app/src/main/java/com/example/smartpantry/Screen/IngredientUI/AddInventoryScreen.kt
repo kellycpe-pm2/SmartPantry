@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.smartpantry.Ai.IngredientAiPriceCache
 import com.example.smartpantry.Screen.IngredientUI.CommunityAlignedIngredientValidator
 import com.example.smartpantry.Screen.IngredientUI.SpPillBadge
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
@@ -220,7 +221,11 @@ fun AddInventoryFlowScreen(
                             unit = staged.quantityUnit.orEmpty().ifBlank { "pcs" },
                             location = staged.locationStorage.orEmpty().ifBlank { "Pantry" },
                             expiredDate = staged.expiredDate,
-                            userId = currentUserId
+                            userId = currentUserId,
+                            ingredientUserPurchaseCost =
+                                staged.ingredientUserUnitPrice?.let { price ->
+                                    price * (staged.quantity ?: 1.0)
+                                }
                         )
                     }
                     successMessage = "Restored \"${target.ingredientName}\"."
@@ -570,7 +575,11 @@ fun AddInventoryFlowScreen(
                                                                     unit = staged.quantityUnit.orEmpty().ifBlank { "pcs" },
                                                                     location = staged.locationStorage.orEmpty().ifBlank { "Pantry" },
                                                                     expiredDate = staged.expiredDate,
-                                                                    userId = currentUserId
+                                                                    userId = currentUserId,
+                                                                    ingredientUserPurchaseCost =
+                                                                        staged.ingredientUserUnitPrice?.let { price ->
+                                                                            price * (staged.quantity ?: 1.0)
+                                                                        }
                                                                 )
                                                                 successMessage = "Restored \"${ing?.ingredientName ?: "item"}\" to batch."
                                                             }
@@ -1436,10 +1445,99 @@ fun AddInventoryFlowScreen(
         )
     }
 
+
     configuringIngredient?.let { ingredient ->
-        val defaultQty = ingredient.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1"
-        var qty by remember(ingredient) { mutableStateOf(defaultQty) }
-        var unit by remember(ingredient) { mutableStateOf(ingredient.unit?.ifBlank { "pcs" } ?: "pcs") }
+        val defaultQty = ingredient.weight
+            ?.takeIf { it > 0.0 }
+            ?.let { quantityText(it) } ?: "1"
+
+        var qty by remember(ingredient) {
+            mutableStateOf(defaultQty)
+        }
+
+        var unit by remember(ingredient) {
+            mutableStateOf(
+                ingredient.unit?.ifBlank { "pcs" } ?: "pcs"
+            )
+        }
+
+        val ingredientAiPriceSuggestion = remember(
+            ingredient,
+            currentUserId
+        ) {
+            ingredient.ingredientId?.let { id ->
+                IngredientAiPriceCache.get(
+                    userId = currentUserId,
+                    ingredientId = id
+                )
+            }
+        }
+
+        var ingredientUserPurchaseCost by remember(ingredient) {
+            mutableStateOf("")
+        }
+
+        var ingredientUserUnknownCost by remember(ingredient) {
+            mutableStateOf(false)
+        }
+
+        var ingredientUserCostManuallyEdited by remember(ingredient) {
+            mutableStateOf(false)
+        }
+
+        LaunchedEffect(
+            qty,
+            unit,
+            ingredientAiPriceSuggestion,
+            ingredientUserUnknownCost,
+            ingredientUserCostManuallyEdited
+        ) {
+            if (!ingredientUserCostManuallyEdited &&
+                !ingredientUserUnknownCost
+            ) {
+                val suggestion = ingredientAiPriceSuggestion
+                val enteredQty = qty.trim().toDoubleOrNull()
+
+                ingredientUserPurchaseCost =
+                    if (
+                        suggestion != null &&
+                        suggestion.estimatedPurchaseCost != null &&
+                        suggestion.unitQuantity.isFinite() &&
+                        suggestion.unitQuantity > 0.0 &&
+                        enteredQty != null &&
+                        enteredQty.isFinite() &&
+                        enteredQty > 0.0
+                    ) {
+                        val convertedQty = UnitConversionHelper.convert(
+                            amount = enteredQty,
+                            fromUnit = unit,
+                            toUnit = suggestion.unit
+                        )
+
+                        val estimatedCost = convertedQty?.let {
+                            suggestion.estimatedPurchaseCost *
+                                    (it / suggestion.unitQuantity)
+                        }
+
+                        if (estimatedCost != null &&
+                            estimatedCost.isFinite() &&
+                            estimatedCost >= 0.005
+                        ) {
+                            String.format(
+                                Locale.US,
+                                "%.2f",
+                                estimatedCost
+                            )
+                        } else {
+                            ""
+                        }
+                    } else {
+                        ""
+                    }
+            }
+        }
+
+
         var location by remember(ingredient) {
             mutableStateOf(
                 when (ingredient.category?.lowercase()) {
@@ -1665,6 +1763,65 @@ fun AddInventoryFlowScreen(
                     )
                 }
 
+
+                OutlinedTextField(
+                    value = ingredientUserPurchaseCost,
+                    onValueChange = {
+                        ingredientUserPurchaseCost = it
+                        ingredientUserCostManuallyEdited = true
+                        fieldError = ""
+                    },
+                    label = {
+                        Text("Total estimated purchase cost (RM) *")
+                    },
+                    placeholder = {
+                        Text("e.g. 12.50")
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal
+                    ),
+                    enabled = !ingredientUserUnknownCost,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    supportingText = {
+                        if (
+                            ingredientAiPriceSuggestion != null &&
+                            !ingredientUserCostManuallyEdited &&
+                            !ingredientUserUnknownCost &&
+                            ingredientUserPurchaseCost.isNotBlank()
+                        ) {
+                            Text(
+                                text = "AI-suggested estimate. Actual prices may vary.",
+                                color = cs.primary
+                            )
+                        } else {
+                            Text(
+                                "Enter the total cost for the quantity above."
+                            )
+                        }
+                    }
+                )
+
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(
+                        checked = ingredientUserUnknownCost,
+                        onCheckedChange = {
+                            ingredientUserUnknownCost = it
+                            fieldError = ""
+                        }
+                    )
+
+                    Text(
+                        text = "I don't know the purchase cost",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
                 Text(
                     text = "Storage location",
                     fontWeight = FontWeight.Bold,
@@ -1767,14 +1924,37 @@ fun AddInventoryFlowScreen(
                         val targetId = ingredient.ingredientId ?: return@SpPrimaryGradientButton
                         val cleanUnit = batchCheck.unit
                         val cleanLoc = location.ifBlank { "Pantry" }
-                        vm.stageItem(
+                        val purchaseCost =
+                            if (ingredientUserUnknownCost) {
+                                null
+                            } else {
+                                ingredientUserPurchaseCost.trim().toDoubleOrNull()
+                            }
+
+                        if (!ingredientUserUnknownCost &&
+                            (purchaseCost == null ||
+                                    !purchaseCost.isFinite() ||
+                                    purchaseCost < 0.0)
+                        ) {
+                            fieldError =
+                                "Enter a valid purchase cost or select unknown cost."
+
+                            return@SpPrimaryGradientButton
+                        }
+                        val stageError = vm.stageItem(
                             ingredientId = targetId,
                             qty = parsedQty,
                             unit = cleanUnit,
                             location = cleanLoc,
                             expiredDate = expiryMillis,
-                            userId = currentUserId
+                            userId = currentUserId,
+                            ingredientUserPurchaseCost = purchaseCost
                         )
+
+                        if (stageError != null) {
+                            fieldError = stageError
+                            return@SpPrimaryGradientButton
+                        }
                         configuringIngredient = null
                         successMessage = "Staged ${batchCheck.quantityText} $cleanUnit of \"${ingredient.ingredientName}\" ($cleanLoc)."
                     }

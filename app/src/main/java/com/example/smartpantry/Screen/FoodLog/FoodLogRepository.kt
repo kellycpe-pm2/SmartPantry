@@ -1,36 +1,174 @@
+
 package com.example.smartpantry.Screen.FoodLog
 
+import android.content.Context
 import com.example.smartpantry.model.FoodLog
+import com.example.smartpantry.storage.local.AppDatabase
+import com.example.smartpantry.storage.local.FoodLogDao
+import com.example.smartpantry.storage.local.toEntity
+import com.example.smartpantry.storage.local.toModel
 import com.example.smartpantry.storage.remote.supabase
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.LocalDate
 
 object FoodLogRepository {
+
     private val table get() = supabase.postgrest["food_log"]
 
-    suspend fun between(from: LocalDate, toExclusive: LocalDate): List<FoodLog> =
-        table.select {
-            filter { and { gte("record_date", from.toString()); lt("record_date", toExclusive.toString()) } }
-            order("record_date", Order.DESCENDING)
-        }.decodeList()
+    private lateinit var foodLogDao: FoodLogDao
 
-    suspend fun add(r: FoodLog) { table.insert(r) }
+    private val foodLogSyncMutex = Mutex()
 
-    /** record type and created date are never sent (also locked by a DB trigger) */
-    suspend fun update(id: Long, r: FoodLog) {
-        table.update(buildJsonObject {
-            put("food_name", r.foodName); put("food_category", r.category)
-            put("food_quantity", r.quantity); put("unit", r.unit)
-            put("record_date", r.date); put("food_log_notes", r.notes)
-        }) { filter { eq("food_log_id", id) } }
+    fun initialise(context: Context) {
+        foodLogDao = AppDatabase
+            .get(context.applicationContext)
+            .foodLogDao()
     }
 
-    suspend fun delete(id: Long) { table.delete { filter { eq("food_log_id", id) } } }
+    private fun currentUserId(): String {
+        return supabase.auth.currentUserOrNull()?.id
+            ?: throw IllegalStateException("User not logged in")
+    }
 
-    /** FN-F-P-1 / C-3 : call with the user's expired pantry items. The unique index
-     *  (ingredient_user_id where is_auto) stops duplicates, so a second call is ignored. */
-    suspend fun syncExpired() { supabase.postgrest.rpc("sync_expired_waste") }
+    // Download complete FoodLog history
+    suspend fun sync(): Boolean =
+        foodLogSyncMutex.withLock {
+
+            val userId = currentUserId()
+
+            try {
+                val foodLogs = mutableListOf<FoodLog>()
+                val pageSize = 500
+                var offset = 0L
+
+                while (true) {
+
+                    val page = table.select {
+                        filter {
+                            eq("user_id", userId)
+                        }
+
+                        order("food_log_id", Order.ASCENDING)
+
+                        range(
+                            offset,
+                            offset + pageSize - 1
+                        )
+                    }.decodeList<FoodLog>()
+
+                    foodLogs.addAll(page)
+
+                    if (page.size < pageSize) break
+
+                    offset += pageSize
+                }
+
+                check(currentUserId() == userId)
+
+                foodLogDao.replaceAll(
+                    userId,
+                    foodLogs.map { it.toEntity(userId) }
+                )
+
+                true
+
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+    // Retrieve records from local Room database
+    suspend fun cachedBetween(
+        from: LocalDate,
+        toExclusive: LocalDate
+    ): List<FoodLog> {
+
+        return foodLogDao.between(
+            currentUserId(),
+            from.toString(),
+            toExclusive.toString()
+        ).map { it.toModel() }
+    }
+
+    // Synchronise online, then read local records
+    suspend fun between(
+        from: LocalDate,
+        toExclusive: LocalDate
+    ): List<FoodLog> {
+
+        val userId = currentUserId()
+
+        sync()
+
+        check(currentUserId() == userId)
+
+        return cachedBetween(from, toExclusive)
+    }
+
+    // Add record online
+
+    suspend fun add(r: FoodLog) {
+        table.insert(buildJsonObject {
+            put("record_type", r.type)
+            put("food_name", r.foodName)
+            put("food_category", r.category)
+            put("food_quantity", r.quantity)
+            put("unit", r.unit)
+            put("record_date", r.date)
+            put("food_log_notes", r.notes)
+            put("wasted_cost", r.wastedCost)
+            put("food_log_cost_source", r.foodLogCostSource)
+            put("ingredient_user_id", r.ingredientUserId)
+            put("is_auto", r.isAuto)
+            put("user_id", currentUserId())
+        })
+    }
+
+
+    // Update record online
+
+    suspend fun update(id: Long, r: FoodLog) {
+
+        table.update(buildJsonObject {
+            put("food_name", r.foodName)
+            put("food_category", r.category)
+            put("food_quantity", r.quantity)
+            put("unit", r.unit)
+            put("record_date", r.date)
+            put("food_log_notes", r.notes)
+            put("wasted_cost", r.wastedCost)
+            put("food_log_cost_source", r.foodLogCostSource)
+        }) {
+            filter {
+                eq("food_log_id", id)
+                eq("user_id", currentUserId())
+            }
+        }
+    }
+    // Delete record online
+    suspend fun delete(id: Long) {
+
+        table.delete {
+            filter {
+                eq("food_log_id", id)
+                eq("user_id", currentUserId())
+            }
+        }
+    }
+
+    // Synchronise expired pantry ingredients
+    suspend fun syncExpired() {
+        supabase.postgrest.rpc("sync_expired_waste")
+    }
 }
+
+

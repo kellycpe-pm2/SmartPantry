@@ -47,8 +47,7 @@ fun WasteLogScreen(
 
  val consumedRecords = vm.records.filter { it.type == "Consumed" }
  val wastedRecords = vm.records.filter { it.type == "Wasted" }
- val wastedCostText = runCatching { wastedRecords.costText() }
-  .getOrElse { "RM ${"%.2f".format(wastedRecords.sumOf { it.wastedCost })}" }
+ val wastedCostText = wastedRecords.costText()
 
  Scaffold(
   topBar = {
@@ -78,6 +77,11 @@ fun WasteLogScreen(
     contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, 124.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
    ) {
+    if (vm.foodLogIsOffline) {
+     item {
+      FoodLogOfflineBanner(vm)
+     }
+    }
     // Month & Weekly selector + Analysis button
     item {
      val monday = remember { LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
@@ -253,6 +257,21 @@ fun WasteLogScreen(
           style = MaterialTheme.typography.bodySmall,
           color = c.onSurfaceVariant
          )
+
+         if (r.type == "Wasted") {
+
+          val foodLogRecordCost = r.wastedCost?.let {
+           "RM %.2f".format(Locale.US, it)
+          } ?: "Unknown cost"
+
+          Text(
+           foodLogRecordCost,
+           style = MaterialTheme.typography.bodySmall,
+           color = c.error,
+           fontWeight = FontWeight.Medium
+          )
+         }
+
         }
         Icon(Icons.Default.ChevronRight, null, tint = c.onSurfaceVariant)
        }

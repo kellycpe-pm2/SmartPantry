@@ -50,7 +50,9 @@ import com.example.smartpantry.core.ShareHelper
 import com.example.smartpantry.core.rememberExportRunner
 import com.example.smartpantry.core.rememberFileSaver
 import com.example.smartpantry.model.costText
+import com.example.smartpantry.model.knownCostCount
 import com.example.smartpantry.model.totalText
+import com.example.smartpantry.model.unknownCostCount
 import com.example.smartpantry.ui.theme.ChartDark
 import com.example.smartpantry.ui.theme.ChartLight
 import java.time.LocalDate
@@ -87,12 +89,64 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {                      // period (always valid)
             listOf(7, 30, 90).forEach { FilterChip(vm.days == it, { vm.loadAnalysis(it) }, { Text("$it days") }) }
         }
-        vm.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        FoodLogOfflineBanner(vm)
+
+
+        val wastedRecords = vm.wasted()
+        val knownCostCount = wastedRecords.knownCostCount()
+        val unknownCostCount = wastedRecords.unknownCostCount()
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SummaryCard("Consumed", vm.consumed().totalText(), Modifier.weight(1f))
-            SummaryCard("Wasted", "${vm.wasted().totalText()} · ${vm.wasted().costText()}", Modifier.weight(1f))
+            SummaryCard(
+                "Consumed",
+                vm.consumed().totalText(),
+                Modifier.weight(1f)
+            )
+
+            SummaryCard(
+                "Wasted",
+                wastedRecords.totalText(),
+                Modifier.weight(1f)
+            )
         }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "Estimated Financial Loss",
+                    style = MaterialTheme.typography.labelMedium
+                )
+
+                Text(
+                    wastedRecords.costText(),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+
+                Text(
+                    "Records with known costs: $knownCostCount",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                Text(
+                    "Records with unknown costs: $unknownCostCount",
+                    style = MaterialTheme.typography.bodySmall
+                )
+
+                if (unknownCostCount > 0) {
+                    Text(
+                        "Some wasted ingredients have unknown purchase costs. Actual financial loss may be higher.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
 
         // waste by category (donut)
         val cat = vm.wasteByCategory(); val catTotal = cat.sumOf { it.second }

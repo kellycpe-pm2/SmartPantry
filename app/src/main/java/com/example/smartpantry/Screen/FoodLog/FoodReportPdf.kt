@@ -20,15 +20,19 @@ import com.example.smartpantry.ui.theme.LightText
 
 object FoodReportPdf {
 
+
     data class Input(
         val periodLabel: String,
         val consumedText: String,
         val wastedText: String,
         val wastedCost: String,
         val categories: List<Pair<String, Double>>,
-        val weeks: List<Triple<String, Double, Double>>,    // label, consumed, wasted
-        val months: List<Triple<String, Double, Double>>    // label, consumed, wasted
+        val weeks: List<Triple<String, Double, Double>>,
+        val months: List<Triple<String, Double, Double>>,
+        val knownCostCount: Int = 0,
+        val unknownCostCount: Int = 0
     )
+
 
     private const val W = 595
     private const val H = 842
@@ -70,13 +74,17 @@ object FoodReportPdf {
         val page = doc.startPage(PdfDocument.PageInfo.Builder(W, H, 1).create())
         val c = page.canvas
 
+
         header(c, input)
         summary(c, input)
         donut(c, input.categories)
         bars(c, input.weeks)
         lines(c, input.months)
 
-        c.drawText("Created with SmartPantry", M, 820f, paint(MUTED, 10f))
+        costBreakdown(c, input)
+
+        c.drawText("Created with SmartPantry", M, 830f, paint(MUTED, 10f))
+
         doc.finishPage(page)
 
         val out = ByteArrayOutputStream()
@@ -96,7 +104,7 @@ object FoodReportPdf {
         listOf(
             Triple("Consumed", input.consumedText, CONSUMED),
             Triple("Wasted", input.wastedText, WASTED),
-            Triple("Wasted cost", input.wastedCost, WASTED)
+            Triple("Estimated loss", input.wastedCost, WASTED)
         ).forEachIndexed { i, (label, value, color) ->
             val x = M + i * (cw + 12f)
             c.drawRoundRect(RectF(x, 104f, x + cw, 172f), 10f, 10f, paint(CARD))
@@ -104,6 +112,34 @@ object FoodReportPdf {
             c.drawText(value, x + 12f, 154f, fitted(color, value, cw - 24f, 15f))
         }
     }
+
+    private fun costBreakdown(c: Canvas, input: Input) {
+        c.drawLine(
+            M, 776f, W - M, 776f,
+            stroke(GRID, 1f)
+        )
+
+        c.drawText(
+            "Known cost records: ${input.knownCostCount}",
+            M, 791f,
+            paint(INK, 10f)
+        )
+
+        c.drawText(
+            "Unknown cost records: ${input.unknownCostCount}",
+            M + 250f, 791f,
+            paint(INK, 10f)
+        )
+
+        if (input.unknownCostCount > 0) {
+            c.drawText(
+                "Some purchase costs are unknown. Actual financial loss may be higher.",
+                M, 807f,
+                paint(MUTED, 10f)
+            )
+        }
+    }
+
 
     private fun sectionTitle(c: Canvas, text: String, y: Float) =
         c.drawText(text, M, y, paint(INK, 14f, true))

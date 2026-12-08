@@ -20,7 +20,8 @@ data class IngredientAiSuggestion(
     val unitQuantity: Double,
     val minExpiryDays: Int,
     val maxExpiryDays: Int,
-    val description: String
+    val description: String,
+    val estimatedPurchaseCost: Double? = null
 )
 data class IngredientAiChatMessage(
     val role: String,
@@ -60,6 +61,9 @@ object IngredientAiRepository {
             ?: throw IllegalStateException("AI suggestion response is incomplete. Please try again.")
         val parsedUnitQty = suggestion.optDouble("unitQuantity", 1.0)
             .takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val parsedPurchaseCost =
+            suggestion.optDouble("estimatedPurchaseCost")
+                .takeIf { it.isFinite() && it > 0.0 }
 
         val descriptionText = suggestion.optString("description")
             .ifBlank { suggestion.optString("storageAdvice") }
@@ -71,8 +75,58 @@ object IngredientAiRepository {
             unitQuantity = parsedUnitQty,
             minExpiryDays = suggestion.optInt("minExpiryDays"),
             maxExpiryDays = suggestion.optInt("maxExpiryDays"),
-            description = descriptionText
-        )    }
+            description = descriptionText,
+            estimatedPurchaseCost = parsedPurchaseCost
+        )
+    }
+
+
+    suspend fun estimateWasteCost(
+        accessToken: String,
+        foodName: String,
+        quantity: Double,
+        unit: String
+    ): Double? = withContext(Dispatchers.IO) {
+
+        require(accessToken.isNotBlank()) {
+            "Your session has expired. Please sign in again."
+        }
+
+        val cleanName = foodName.trim()
+
+        require(cleanName.isNotEmpty()) {
+            "Please enter a food name first."
+        }
+
+        require(cleanName.length <= MAX_INGREDIENT_NAME_CHARS) {
+            "Food name must be $MAX_INGREDIENT_NAME_CHARS characters or fewer."
+        }
+
+        require(quantity.isFinite() && quantity > 0.0) {
+            "Please enter a valid positive quantity."
+        }
+
+        val allowedWasteUnits = listOf(
+            "g", "kg", "mL", "L",
+            "pcs", "bag", "carton", "bunch"
+        )
+
+        require(unit in allowedWasteUnits) {
+            "Please select a valid quantity unit."
+        }
+
+        val request = JSONObject().apply {
+            put("action", "estimate_waste_cost")
+            put("ingredientName", cleanName)
+            put("quantity", quantity)
+            put("unit", unit)
+        }
+
+        val response = post(accessToken, request)
+
+        response.optDouble("estimatedWastedCost")
+            .takeIf { it.isFinite() && it > 0.0 }
+    }
 
     suspend fun chat(
         accessToken: String,
