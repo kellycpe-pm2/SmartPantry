@@ -1,7 +1,9 @@
 package com.example.smartpantry.viewmodel
 
+import android.app.Application
+import android.content.Context
 import android.util.Log
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Screen.Profile.ProfileRepository
 import com.example.smartpantry.core.FeedbackFailure
@@ -18,8 +20,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
-class ProfileViewModel : ViewModel() {
+class ProfileViewModel(app: Application) : AndroidViewModel(app) {
+    private val profileCache = app.getSharedPreferences("profile_cache", Context.MODE_PRIVATE)
+
+    internal fun cachedProfile(owner: String): User? {
+        if (owner != supabase.auth.currentUserOrNull()?.id) return null
+        return runCatching {
+            profileCache.getString(owner, null)?.let { Json.decodeFromString<User>(it) }
+        }.getOrNull()?.takeIf { it.id == owner }
+    }
+
+    private fun storeProfile(profile: User) {
+        _profile.value = profile
+        profileCache.edit().putString(profile.id, Json.encodeToString(profile)).apply()
+    }
+
     private val _profile = MutableStateFlow<User?>(null)
     val profile: StateFlow<User?> = _profile
 
@@ -44,8 +62,8 @@ class ProfileViewModel : ViewModel() {
             try {
                 val loaded = withTimeoutOrNull(15_000) { ProfileRepository.loadMyProfile() }
                 if (owner != supabase.auth.currentUserOrNull()?.id) return@launch
-                if (loaded == null) _loadIssue.value = FeedbackFailure.CONNECTION
-                else _profile.value = loaded
+                if (loaded == null || loaded.id != owner) _loadIssue.value = FeedbackFailure.CONNECTION
+                else storeProfile(loaded)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -58,9 +76,13 @@ class ProfileViewModel : ViewModel() {
     }
 
     fun save(updated: User) {
+        val owner = supabase.auth.currentUserOrNull()?.id ?: return
+        if (updated.id != owner) return
         viewModelScope.launch {
             runCatching { ProfileRepository.updateMyProfile(updated) }
-                .onSuccess { _profile.value = updated }
+                .onSuccess {
+                    if (supabase.auth.currentUserOrNull()?.id == owner) storeProfile(updated)
+                }
                 .onFailure {
                     _error.value = it.message ?: "Failed to save"
                     refresh()
@@ -97,6 +119,8 @@ class ProfileViewModel : ViewModel() {
 
     fun logout() {
         refreshJob?.cancel()
+        val owner = supabase.auth.currentUserOrNull()?.id ?: profileOwner
+        if (owner != null) profileCache.edit().remove(owner).apply()
         viewModelScope.launch {
             runCatching { ProfileRepository.signOut() }
                 .onFailure { runCatching { supabase.auth.clearSession() } }  // wipe the local session anyway

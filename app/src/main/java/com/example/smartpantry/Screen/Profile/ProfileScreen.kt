@@ -24,13 +24,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.model.User
+import com.example.smartpantry.ui.theme.FeedbackBanner
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 @Composable
-fun ProfileScreen(
-    profile: User,
+internal fun ProfileScreen(
+    profile: User?,
     onChangePassword: () -> Unit,
     onAccountSecurity: () -> Unit,
     onMyFavourite: () -> Unit,
@@ -38,14 +40,17 @@ fun ProfileScreen(
     onLogout: () -> Unit,
     onNotifications: () -> Unit = {},
     onMyRecipes: () -> Unit = {},
+    allowAccountChanges: Boolean = true,
+    loadIssue: FeedbackFailure? = null,
+    onRetry: () -> Unit = {},
 ) {
-    val isAdmin = profile.role == "admin"
+    val isAdmin = profile?.role == "admin"
 
     val menu = buildList {
         if (isAdmin) {
-            add(MenuItem(Icons.Filled.Lock, "Change Password", onChangePassword))
+            add(MenuItem(Icons.Filled.Lock, "Change Password", onChangePassword, allowAccountChanges))
         } else {
-            add(MenuItem(Icons.Filled.Lock, "Account & Security", onAccountSecurity))
+            add(MenuItem(Icons.Filled.Lock, "Account & Security", onAccountSecurity, allowAccountChanges))
             add(MenuItem(Icons.Filled.Star, "My recipes", onMyRecipes))
             add(MenuItem(Icons.Filled.Star, "Favourites", onMyFavourite))
             add(MenuItem(Icons.Filled.ShoppingCart, "Shopping List", onShoppingList))
@@ -64,8 +69,28 @@ fun ProfileScreen(
             }
 
             LazyColumn(Modifier.weight(1f)) {
-                item { Header(profile) }
-                item { DetailsCard(profile) }
+                if (loadIssue != null) {
+                    item {
+                        FeedbackBanner(
+                            title = loadIssue.title("Couldn’t load your profile.", "Profile unavailable"),
+                            detail = when {
+                                profile != null && !allowAccountChanges ->
+                                    "Showing saved details. Connect to the internet to edit."
+                                profile != null -> "Showing previously loaded details."
+                                loadIssue == FeedbackFailure.OFFLINE ->
+                                    "Connect to the internet to load your profile details."
+                                else -> null
+                            },
+                            failure = loadIssue,
+                            actionLabel = if (loadIssue.canRetry) "Retry" else null,
+                            onAction = onRetry,
+                        )
+                    }
+                }
+                if (profile != null) {
+                    item { Header(profile) }
+                    item { DetailsCard(profile) }
+                }
                 item { Spacer(Modifier.height(16.dp)) }
                 items(menu, key = { it.title }) { MenuRow(it); HorizontalDivider() }
             }
@@ -81,7 +106,12 @@ fun ProfileScreen(
 }
 
 // ---------- Private pieces(for UI stuff) ----------
-private data class MenuItem(val icon: ImageVector, val title: String, val onClick: () -> Unit)
+private data class MenuItem(
+    val icon: ImageVector,
+    val title: String,
+    val onClick: () -> Unit,
+    val enabled: Boolean = true,
+)
 
 @Composable
 private fun Header(profile: User) {
@@ -152,16 +182,18 @@ private fun InfoRow(label: String, value: String) {
 @Composable
 private fun MenuRow(item: MenuItem) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = item.onClick).padding(vertical = 16.dp),
+        Modifier.fillMaxWidth().clickable(enabled = item.enabled, onClick = item.onClick).padding(vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(item.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        val colors = MaterialTheme.colorScheme
+        val disabledColor = colors.onSurface.copy(alpha = 0.38f)
+        Icon(item.icon, contentDescription = null, tint = if (item.enabled) colors.primary else disabledColor)
         Spacer(Modifier.width(16.dp))
-        Text(item.title, Modifier.weight(1f))
+        Text(item.title, Modifier.weight(1f), color = if (item.enabled) LocalContentColor.current else disabledColor)
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
+            tint = if (item.enabled) colors.onSurfaceVariant else disabledColor
         )
     }
 }

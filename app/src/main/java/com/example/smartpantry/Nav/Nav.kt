@@ -46,7 +46,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.smartpantry.R
 import com.example.smartpantry.core.FeedbackFailure
-import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import com.example.smartpantry.Screen.Admin.AdminEmptyPage
 import com.example.smartpantry.Screen.Admin.AdminScreen
@@ -568,40 +567,31 @@ fun AppNavHost(
                 CommunityScreen(initialMine=true,onShoppingList={navController.navigate("shopping_list")},onBack={navController.popBackStack()})
             }
             composable("profile") {
-                val p = profile
+                val liveProfile = profile?.takeIf { it.id == owner }
+                val cachedProfile = remember(owner, liveProfile) {
+                    if (liveProfile == null) owner?.let(profileViewModel::cachedProfile) else null
+                }
+                val visibleProfile = liveProfile ?: cachedProfile
                 val loadIssue by profileViewModel.loadIssue.collectAsState()
                 val issue = if (connection.offline) FeedbackFailure.OFFLINE else loadIssue
                 LaunchedEffect(owner, connection.validated) {
                     if (owner != null && !connection.offline) profileViewModel.refresh()
                 }
-                if (p == null && issue != null) {
-                    Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("My profile", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        FeedbackBanner(
-                            title = issue.title("Couldn’t load your profile.", "Profile unavailable"),
-                            detail = if (issue == FeedbackFailure.OFFLINE) "Connect to the internet to load your profile." else null,
-                            failure = issue,
-                            actionLabel = if (issue.canRetry) "Retry" else null,
-                            onAction = profileViewModel::refresh
-                        )
-                        if (owner != null) {
-                            OutlinedButton(onClick = { navController.navigate("notifications") }) {
-                                Text("Notifications")
-                            }
-                        }
-                    }
-                } else if (p == null) {
+                if (visibleProfile == null && issue == null) {
                     LoadingBox()
                 } else {
                     ProfileScreen(
-                        profile = p,
+                        profile = visibleProfile,
                         onChangePassword = { navController.navigate("change_password") },
                         onAccountSecurity = { navController.navigate("account_security") },
                         onMyFavourite = { navController.navigate("favourites") },
                         onShoppingList = { navController.navigate("shopping_list") },
                         onLogout = { profileViewModel.logout() },
-                        onNotifications = {navController.navigate("notifications")},
-                        onMyRecipes = {navController.navigate("my_recipes")}
+                        onNotifications = { navController.navigate("notifications") },
+                        onMyRecipes = { navController.navigate("my_recipes") },
+                        allowAccountChanges = liveProfile != null,
+                        loadIssue = issue,
+                        onRetry = profileViewModel::refresh,
                     )
                 }
             }
