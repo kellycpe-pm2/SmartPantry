@@ -36,6 +36,23 @@ class CommunityViewModel(
     application: Application,
     private val saved: SavedStateHandle
 ) : AndroidViewModel(application) {
+    private class ReadCache(val owner: String) {
+        val feeds = mutableMapOf<String, List<JsonObject>>()
+        val lastFeeds = mutableMapOf<String, List<JsonObject>>()
+        val details = LinkedHashMap<Long, JsonObject>()
+    }
+
+    private companion object {
+        // Shared by the Community, Home and notification entry points for the current session.
+        var currentReadCache: ReadCache? = null
+    }
+
+    private val readCache: ReadCache
+        get() {
+            val owner = userId
+            return currentReadCache?.takeIf { it.owner == owner } ?: ReadCache(owner).also { currentReadCache = it }
+        }
+
     private val repo = CommunityRepository()
     private val codec = Json { ignoreUnknownKeys = true }
 
@@ -104,6 +121,11 @@ class CommunityViewModel(
 
     private var recommendationJob: Job? = null
     private var recommendationPage = 0
+    private val _offlineFeedMessage = MutableStateFlow<String?>(null)
+    internal val offlineFeedMessage = _offlineFeedMessage.asStateFlow()
+    private val _detailIssue = MutableStateFlow<FeedbackFailure?>(null)
+    internal val detailIssue = _detailIssue.asStateFlow()
+
     private var activeFilters: JsonObject = buildJsonObject {}
     private var recommendationMeals: List<String> = emptyList()
 
@@ -120,6 +142,10 @@ class CommunityViewModel(
             _recommendationLoading.value = true
             _recommendationIssue.value = null
             try {
+                if (isDeviceOffline(getApplication<Application>())) {
+                    _recommendationIssue.value = FeedbackFailure.OFFLINE
+                    return@launch
+                }
                 val data = repo.recommendations(search.trim(), target, requestedMeals)
                 _recommendations.value = if (append) {
                     (_recommendations.value + data.rows("posts")).distinctBy { it.long("recipeId") }
@@ -191,6 +217,11 @@ class CommunityViewModel(
             if (savedOwner != null && savedOwner != id) editDraft(RecipeDraft())
             saved["draftOwner"] = id
             clearRecipePreview()
+            loadJob?.cancel()
+            detailJob?.cancel()
+            if (currentReadCache?.owner != id) currentReadCache = ReadCache(id)
+            _offlineFeedMessage.value = null
+            _detailIssue.value = null
             _posts.value = emptyList()
             _catalog.value = emptyList()
             _mine.value = emptyList()
@@ -209,24 +240,37 @@ class CommunityViewModel(
         }
     }
 
-    private suspend fun loadCatalogFromLocalDb() {
+    internal suspend fun loadCatalogFromLocalDb() {
         val ctx = getApplication<Application>()
         val dao = AppDatabase.get(ctx).ingredientDao()
         val uid = userId
         val rows = withContext(Dispatchers.IO) {
-            val userRows = if (uid.isNotBlank()) dao.getAllForUser(uid) else emptyList()
-            if (userRows.isNotEmpty()) userRows else dao.getAll()
+            if (uid.isNotBlank()) dao.getAllForUser(uid) else emptyList()
         }
+        if (uid != userId) return
         _catalog.value = rows.mapNotNull { item ->
             val id = item.ingredientId ?: return@mapNotNull null
             buildJsonObject {
                 put("id", id)
                 put("name", item.ingredientName)
                 put("unit", item.unit.orEmpty().ifBlank { "pcs" })
-                put("image", item.image.orEmpty())
+                put("image", (item.localImagePath ?: item.image).orEmpty())
                 put("category", item.category.orEmpty())
+                item.weight?.let { put("unitQuantity", it); put("unitQuantityUnit", item.unit.orEmpty()) }
             }
         }.distinctBy { it.long("id") }
+    }
+
+    internal fun reloadIngredientPicker() {
+        viewModelScope.launch {
+            try {
+                val remote = _catalog.value.filter { it.long("id") > 0L }
+                loadCatalogFromLocalDb()
+                _catalog.value = (_catalog.value + remote).distinctBy { it.long("id") }
+            } catch (e: Exception) {
+                failure(e)
+            }
+        }
     }
 
     fun feed(
@@ -238,6 +282,9 @@ class CommunityViewModel(
         filters: JsonObject = activeFilters
     ) {
         bindUser()
+        val owner = userId
+        if (owner.isBlank()) return
+        val modeChanged = activeMode != mode
         activeFilters = filters
         activeMode = mode
         activeSearch = search.trim()
@@ -245,16 +292,20 @@ class CommunityViewModel(
         loadJob?.cancel()
         if (!append) {
             page = 0
-            if (!keepVisible) _posts.value = emptyList()
+            if (modeChanged) _posts.value = readCache.lastFeeds[mode].orEmpty()
+            if (!keepVisible || modeChanged) _more.value = false
         }
         val targetPage = if (append) page + 1 else 0
         loadJob = viewModelScope.launch {
             _loading.value = true
             _feedIssue.value = null
             _catalogIssue.value = null
+            _offlineFeedMessage.value = null
             var readingCatalog = false
             try {
-                if (!isDeviceOnline(getApplication<Application>())) {
+                if (isDeviceOffline(getApplication<Application>())) {
+                    showOfflineFeed(mode, search, category, filters)
+                    readingCatalog = true
                     loadCatalogFromLocalDb()
                     return@launch
                 }
@@ -269,21 +320,28 @@ class CommunityViewModel(
                     }
                     if (category in listOf("Vegan", "Halal")) put("dietary", category)
                 })
+                if (owner != userId) return@launch
                 val rows = result.rows("posts")
                 _posts.value = if (append) (_posts.value + rows).distinctBy { it.long("id") } else rows
+                readCache.lastFeeds[mode] = _posts.value
+                if (search.isBlank() && category == "All" && filters.isEmpty()) readCache.feeds[mode] = _posts.value
                 page = targetPage
                 _more.value = rows.size == 30
                 readingCatalog = true
                 val data = repo.call("catalog")
+                if (owner != userId) return@launch
                 _catalog.value = data.rows("ingredients")
                 _mine.value = data.rows("recipes")
-            } catch (t: Throwable) {
-                if (!isDeviceOnline(getApplication<Application>())) {
-                    runCatching { loadCatalogFromLocalDb() }
-                } else if (readingCatalog) {
-                    _catalogIssue.value = presentationFailure(t, "My recipes")
+            } catch (t: Exception) {
+                if (t is CancellationException) throw t
+                if (owner != userId) return@launch
+                val issue = presentationFailure(t, if (readingCatalog) "Recipe catalogue" else "Community feed")
+                if (readingCatalog) {
+                    _catalogIssue.value = issue
+                } else if (issue == FeedbackFailure.OFFLINE) {
+                    showOfflineFeed(mode, search, category, filters)
                 } else {
-                    _feedIssue.value = presentationFailure(t, "Community feed")
+                    _feedIssue.value = issue
                 }
             } finally {
                 if (kotlin.coroutines.coroutineContext[Job]?.isActive == true) {
@@ -293,17 +351,56 @@ class CommunityViewModel(
         }
     }
 
+    private fun showOfflineFeed(mode: String, search: String, category: String, filters: JsonObject) {
+        val cached = readCache.feeds[mode] ?: readCache.lastFeeds[mode].orEmpty()
+        val filtered = filterLoadedCommunityPosts(cached, search, category, filters)
+        _posts.value = filtered.rows
+        _offlineFeedMessage.value = when {
+            cached.isEmpty() && mode == "saved" -> "Connect to the internet to load your favourites."
+            cached.isEmpty() -> "Connect to the internet to load community recipes."
+            filtered.requiresNetwork -> "Connect to the internet to use this filter. Showing loaded recipes."
+            _posts.value.isEmpty() -> "No matches in loaded recipes. Connect to the internet to see all recipes."
+            else -> "Showing loaded recipes."
+        }
+        _feedIssue.value = FeedbackFailure.OFFLINE
+        _more.value = false
+    }
+
     fun loadDetail(id: Long, keepVisible: Boolean = false) {
+        bindUser()
+        val owner = userId
+        if (owner.isBlank() || id <= 0L) return
         detailJob?.cancel()
         if (!keepVisible) _detail.value = null
+        _detailIssue.value = null
         detailJob = viewModelScope.launch {
             _loading.value = true
             try {
-                _detail.value = repo.call("detail", buildJsonObject { put("postId", id) })
-            } catch (t: Throwable) {
-                failure(t)
+                if (isDeviceOffline(getApplication<Application>())) {
+                    _detail.value = readCache.details[id]
+                    if (_detail.value == null) _detailIssue.value = FeedbackFailure.OFFLINE
+                } else {
+                    val result = repo.call("detail", buildJsonObject { put("postId", id) })
+                    if (owner != userId) return@launch
+                    if ((result["post"] as? JsonObject)?.long("id") != id) {
+                        _detailIssue.value = FeedbackFailure.UNAVAILABLE
+                    } else {
+                        readCache.details[id] = result
+                        if (readCache.details.size > 20) readCache.details.remove(readCache.details.keys.first())
+                        _detail.value = result
+                    }
+                }
+            } catch (t: Exception) {
+                if (t is CancellationException) throw t
+                if (owner != userId) return@launch
+                _detailIssue.value = presentationFailure(t, "Recipe details")
+                if (_detailIssue.value == FeedbackFailure.OFFLINE) _detail.value = readCache.details[id]
+                if (_detailIssue.value == FeedbackFailure.UNAVAILABLE || _detailIssue.value == FeedbackFailure.PERMISSION) {
+                    readCache.details.remove(id)
+                    _detail.value = null
+                }
             } finally {
-                _loading.value = false
+                if (kotlin.coroutines.coroutineContext[Job]?.isActive == true) _loading.value = false
             }
         }
     }
@@ -651,6 +748,10 @@ class CommunityViewModel(
 
     fun unpublish(postId: Long, done: () -> Unit) = mutate {
         repo.call("unpublish", buildJsonObject { put("postId", postId) })
+        readCache.details.remove(postId)
+        readCache.feeds.replaceAll { _, rows -> rows.filterNot { it.long("id") == postId } }
+        readCache.lastFeeds.replaceAll { _, rows -> rows.filterNot { it.long("id") == postId } }
+        _posts.value = _posts.value.filterNot { it.long("id") == postId }
         refreshCatalog()
         _notice.value = "Removed from community. Your personal recipe is kept."
         done()
@@ -665,11 +766,24 @@ class CommunityViewModel(
             _notice.value = if (data.long("added") == 0L) "Everything needed is already in your pantry or shopping list."
             else "${data.long("added")} missing ingredients added to your shopping list."
         }
-        if (action == "favourite") _posts.value = _posts.value.map { row ->
-            if (row.long("id") != postId) row else buildJsonObject {
-                row.forEach { (key, value) -> put(key, value) }
-                put("favourite", extra.flag("enabled"))
+        if (action == "favourite") {
+            val enabled = extra.flag("enabled")
+            fun updateRows(mode: String, rows: List<JsonObject>): List<JsonObject> = rows.mapNotNull { row ->
+                when {
+                    row.long("id") != postId -> row
+                    mode == "saved" && !enabled -> null
+                    else -> JsonObject(row + ("favourite" to JsonPrimitive(enabled)))
+                }
             }
+            val selected = _posts.value.firstOrNull { it.long("id") == postId }
+            readCache.feeds.replaceAll { mode, rows -> updateRows(mode, rows) }
+            readCache.lastFeeds.replaceAll { mode, rows -> updateRows(mode, rows) }
+            if (enabled && selected != null) {
+                val updated = JsonObject(selected + ("favourite" to JsonPrimitive(true)))
+                readCache.feeds["saved"] = (listOf(updated) + readCache.feeds["saved"].orEmpty()).distinctBy { it.long("id") }
+            }
+            _posts.value = updateRows(activeMode, _posts.value)
+            readCache.details.remove(postId)
         }
         val showingPost = postId > 0 && _detail.value?.get("post")?.jsonObject?.long("id") == postId
         done()

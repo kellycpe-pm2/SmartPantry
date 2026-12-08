@@ -120,13 +120,36 @@ private fun parseDate(value: String): LocalDate? =
 @RequiresApi(Build.VERSION_CODES.O)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Unit = {}) {
+internal fun ShoppingListScreen(
+    onBack: () -> Unit,
+    onInventoryChanged: () -> Unit = {},
+    onCreateIngredient: (String) -> Unit,
+    ingredientPickerReturned: Boolean = false,
+    onIngredientPickerReopened: () -> Unit = {}
+) {
     val context = LocalContext.current
     val repository = remember(context) { ShoppingRepository(context) }
     var storedIds by remember { mutableStateOf(emptySet<Long>()) }
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(emptyList<ListItem>()) }
     var catalog by remember { mutableStateOf(emptyList<ListItem>()) }
+    val localIngredients by repository.ingredientChoices.collectAsState(initial = emptyList())
+    val pickerCatalog = remember(catalog, localIngredients) {
+        val local = localIngredients.mapNotNull { ingredient ->
+            val id = ingredient.ingredientId ?: return@mapNotNull null
+            ListItem(
+                id = 0, name = ingredient.ingredientName, quantity = 1.0,
+                unit = normalizedUnit(ingredient.unit).orEmpty(),
+                ingredientId = id, imageRes = ingredientImage(ingredient.ingredientName, id),
+                photoUri = ingredient.image ?: ingredient.localImagePath
+            )
+        }
+        val localIds = local.mapNotNull { it.ingredientId }.toSet()
+        val cached = catalog.filterNot { row ->
+            row.ingredientId in localIds || (row.ingredientId == null && local.any { it.name.equals(row.name, true) })
+        }
+        (local + cached).sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
     var batches by remember { mutableStateOf(emptyList<PantryBatch>()) }
     var offline by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf<FeedbackFailure?>(null) }
@@ -509,7 +532,10 @@ internal fun ShoppingListScreen(onBack: () -> Unit, onInventoryChanged: () -> Un
                 )
                 ShoppingEditor(
                     item = item,
-                    catalog = catalog,
+                    catalog = pickerCatalog,
+                    reopenIngredientPicker = ingredientPickerReturned,
+                    onPickerReopened = onIngredientPickerReopened,
+                    onCreateIngredient = onCreateIngredient,
                     busy = busy,
                     error = message,
                     onSave = { edited ->

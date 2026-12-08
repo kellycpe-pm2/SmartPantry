@@ -1,9 +1,6 @@
 package com.example.smartpantry.Screen.Shopping
 
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -13,23 +10,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.smartpantry.storage.remote.CommunityRepository
+import com.example.smartpantry.core.numericInputProblem
+import com.example.smartpantry.model.normalizedUnit
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val shoppingItemSaver = Saver<ListItem?, String>(save={Json.encodeToString(it)},restore={Json.decodeFromString<ListItem?>(it)})
-
-private fun parseUnitPrice(value:String):Double? {
-    val text=value.trim().replace(',','.')
-    if(!text.matches(Regex("""[0-9]+(\.[0-9]{1,2})?""")))return null
-    return text.toDoubleOrNull()?.takeIf{it.isFinite() && it>=0 && it<=9999999999.99}
-}
 
 @Composable
 internal fun ShoppingEditor(
@@ -38,6 +27,9 @@ internal fun ShoppingEditor(
     busy: Boolean,
     error: String?,
     onSave: (ListItem) -> Unit,
+    reopenIngredientPicker: Boolean,
+    onPickerReopened: () -> Unit,
+    onCreateIngredient: (String) -> Unit,
     onRemove: () -> Unit
 ) {
     var ingredient by rememberSaveable(item,stateSaver=shoppingItemSaver) {
@@ -45,32 +37,46 @@ internal fun ShoppingEditor(
     }
     var quantityText by rememberSaveable { mutableStateOf(formatQuantity(item.quantity)) }
     var unit by rememberSaveable(item) {
-        mutableStateOf(if (item.unit == "cartons") "carton" else item.unit)
+        mutableStateOf(normalizedUnit(item.unit))
     }
+    var unitEdited by rememberSaveable(item.id) { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     val quantity = parseQuantity(quantityText, unit)
     val valid = ingredient != null && quantity != null && unit in shoppingUnits
 
     var priceText by rememberSaveable { mutableStateOf(item.unitPrice?.let{String.format(Locale.US,"%.2f",it)} ?: "") }
-    val price=parseUnitPrice(priceText)
-    val priceValid=priceText.isBlank() || price!=null
+    val priceError = if (priceText.isBlank()) null else numericInputProblem(
+        priceText, 2, true, 9_999_999_999.99, "Enter a price from RM 0 to RM 9,999,999,999.99.", "Enter a price."
+    )
+    val price = priceText.trim().replace(',', '.').toDoubleOrNull()
+    val priceValid = priceError == null
     ingredient?.let { selected ->
         ShoppingPhotoEditor(selected) { ingredient = selected.copy(photoUri = it) }
     }
-    ShoppingIngredientPicker(catalog = catalog, selected = ingredient, onSelection = {
+    ShoppingIngredientPicker(
+        catalog = catalog, selected = ingredient, reopen = reopenIngredientPicker,
+        onReopened = onPickerReopened, onCreateIngredient = onCreateIngredient, onSelection = {
         ingredient = it
-        if (it != null && item.id == 0L) unit = if (it.unit.equals("loaf", ignoreCase = true)) "pcs" else it.unit
+        if (it != null && item.id == 0L && !unitEdited) {
+            unit = normalizedUnit(it.unit).takeIf { candidate -> candidate in shoppingUnits } ?: "pcs"
+        }
     })
-    ShoppingQuantityRow(quantityText, unit, { quantityText = it }, { unit = it })
+    ShoppingQuantityRow(quantityText, unit, { quantityText = it }, { unit = it; unitEdited = true })
 
-    OutlinedTextField(value=priceText,onValueChange={if(it.length<=12)priceText=it},label={Text("Unit price (optional)")},prefix={Text("RM ")},suffix={Text("per $unit")},isError=!priceValid,singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(12.dp))
-    Text("Price is per selected unit, with up to 2 decimal places.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    OutlinedTextField(
+        value = priceText, onValueChange = { priceText = it },
+        label = { Text("Unit price (optional)") }, prefix = { Text("RM ") }, suffix = { Text("per $unit") },
+        isError = priceError != null, supportingText = { Text(priceError ?: "Price is per selected unit.") },
+        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
+    )
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
     Button(
         modifier = Modifier.fillMaxWidth(),
         enabled = valid && priceValid && !busy,
         onClick = {
+            if (!valid || !priceValid) return@Button
             val selected = ingredient ?: return@Button
             val newQuantity = quantity ?: return@Button
 
@@ -119,52 +125,34 @@ internal fun ShoppingEditor(
 private fun ShoppingIngredientPicker(
     catalog: List<ListItem>,
     selected: ListItem?,
+    reopen: Boolean,
+    onReopened: () -> Unit,
+    onCreateIngredient: (String) -> Unit,
     onSelection: (ListItem?) -> Unit
 ) {
-    val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf(selected?.name.orEmpty()) }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var creatingCustom by rememberSaveable { mutableStateOf(false) }
-    var customName by rememberSaveable { mutableStateOf("") }
-    var customUnit by rememberSaveable{mutableStateOf("pcs")}
-    var customPhoto by rememberSaveable { mutableStateOf<String?>(null) }
-    var photoError by rememberSaveable { mutableStateOf(false) }
-    var photoLoading by remember { mutableStateOf(false) }
-
-    val photoScope=rememberCoroutineScope()
-    val photoPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null)photoScope.launch {
-            photoLoading=true
-            try { customPhoto=Uri.fromFile(java.io.File(CommunityRepository().importImage(context,uri))).toString();photoError=false } catch(cancelled:CancellationException){throw cancelled} catch(error:Exception){photoError=true}finally{photoLoading=false}
+    LaunchedEffect(reopen) {
+        if (reopen) {
+            expanded = true
+            onReopened()
         }
     }
-
-    val customCamera=com.example.smartpantry.hardware.rememberCameraCapture{uri->photoScope.launch{
-        photoLoading=true
-        try{customPhoto=Uri.fromFile(java.io.File(CommunityRepository().importImage(context,uri))).toString();photoError=false}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){photoError=true}finally{photoLoading=false}
-    }}
     com.example.smartpantry.ui.theme.IngredientPickerField(
-        query=query,onQuery={query=it;onSelection(null);expanded=true},expanded=expanded,onExpanded={expanded=it},
-        choices=catalog.mapIndexed{i,row->com.example.smartpantry.ui.theme.IngredientChoice(i.toString(),row.name)},selectedKey=catalog.indexOfFirst{it.name.equals(selected?.name,true)}.takeIf{it>=0}?.toString(),
-        onSelect={choice->val entry=catalog[choice.key.toInt()];query=entry.name;onSelection(entry);expanded=false},
-        onCustom={customName=query.trim();customUnit=selected?.unit?:"pcs";customPhoto=null;photoError=false;expanded=false;creatingCustom=true},
-        thumbnail={choice->FoodThumbnail(catalog[choice.key.toInt()],32)}
-    )
-
-    if(creatingCustom){
-        val name=customName.trim()
-        val existing=catalog.firstOrNull{it.name.equals(name,true)}
-        com.example.smartpantry.ui.theme.CustomIngredientSheet(
-            name=customName,onName={customName=it},unit=customUnit,onUnit={customUnit=it},units=shoppingUnits,busy=photoLoading,error=null,
-            explanation=if(existing!=null)"Already in your list. Use ingredient will select the existing entry." else "Adds a custom ingredient to your shopping item. Pantry stock is unchanged.",
-            onDismiss={creatingCustom=false},onConfirm={val chosen=existing?:ListItem(0,name,1.0,customUnit,photoUri=customPhoto);query=chosen.name;onSelection(chosen);creatingCustom=false},
-            extra={
-                com.example.smartpantry.ui.theme.IngredientPhotoActions(customPhoto.orEmpty(),photoLoading,
-                    onCamera={try{customCamera()}catch(_:Exception){photoError=true}},
-                    onPhotos={photoPicker.launch(arrayOf("image/*"))},onRemove={customPhoto=null})
-                if(photoError)Text("Could not open this photo. Choose another or continue without it.",color=MaterialTheme.colorScheme.error)
+        query = query,
+        onQuery = { query = it; onSelection(null); expanded = true },
+        expanded = expanded,
+        onExpanded = { expanded = it },
+        choices = catalog.mapIndexed { index, row -> com.example.smartpantry.ui.theme.IngredientChoice(index.toString(), row.name) },
+        selectedKey = catalog.indexOfFirst { it.name.equals(selected?.name, true) }.takeIf { it >= 0 }?.toString(),
+        onSelect = { choice ->
+            catalog.getOrNull(choice.key.toInt())?.let {
+                query = it.name
+                onSelection(it)
+                expanded = false
             }
-        )
-    }
-
+        },
+        onCustom = { expanded = false; onCreateIngredient(query.trim()) },
+        thumbnail = { choice -> catalog.getOrNull(choice.key.toInt())?.let { FoodThumbnail(it, 32) } }
+    )
 }

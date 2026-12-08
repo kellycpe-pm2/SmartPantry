@@ -6,6 +6,9 @@ import com.example.smartpantry.storage.remote.ShoppingRemoteDataSource
 import com.example.smartpantry.model.RemoteShoppingItem
 import com.example.smartpantry.model.ShoppingPending
 import com.example.smartpantry.storage.local.ShoppingLocalDataSource
+import com.example.smartpantry.storage.local.AppDatabase
+import com.example.smartpantry.storage.local.toModel
+import kotlinx.coroutines.flow.map
 import com.example.smartpantry.model.Ingredient
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,15 @@ internal class ShoppingRepository(
     private val app = context.applicationContext
     private val owner = userId()
     private val cacheStore = ShoppingLocalDataSource(app, owner)
+    private val ingredientDao by lazy { AppDatabase.get(app).ingredientDao() }
+
+    val ingredientChoices by lazy {
+        ingredientDao.observeForUser(owner).map { rows ->
+            checkOwner()
+            rows.filter { it.ingredientId > 0L || it.userId == owner }.map { it.toModel() }
+        }
+    }
+
     private val remote = ShoppingRemoteDataSource(owner, ::checkOwner)
     companion object { private val mutex = Mutex() }
     var syncStatus: String? = null
@@ -104,14 +116,20 @@ internal class ShoppingRepository(
             val localId=if(item.id==0L) minOf(-1L,((cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).map{it.id}+queue.map{it.item.id}).minOrNull() ?: 0L)-1) else item.id
             val local=item.copy(id=localId,displayName=name)
             // Persist before trying the network: process death cannot lose an accepted edit.
-            val op=ShoppingPending("save",local,name,existing?.requestId ?: requestId)
+            val ingredientCreatedAt = local.ingredientId?.takeIf { it < 0L }?.let { id ->
+                existing?.ingredientCreatedAt?.takeIf { existing.item.ingredientId == id && existing.name == name }
+                    ?: ingredientDao.getById(id)?.takeIf {
+                        it.userId == owner && it.ingredientName.trim().equals(name.trim(), true)
+                    }?.createAt
+            }
+            val op = ShoppingPending("save", local, name, existing?.requestId ?: requestId, ingredientCreatedAt)
             val localCatalogue=cacheStore.cached<List<RemoteShoppingItem>>("local_catalog",emptyList())
             val catalogue=if(item.ingredientId==null && item.legacyCustomIngredientId==null)
                 localCatalogue.filterNot{it.displayName?.trim().equals(name.trim(),true)}+local.copy(id=0,isPurchased=false)
             else localCatalogue
             commit(cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).filterNot{it.id==localId}+local,
                 queue.filterNot{it.item.id==localId}+op,localCatalog=catalogue)
-            try { flushLocked() } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true }
+            try { flushLocked() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true }
             val resolved=cacheStore.resolvedId(localId)
             cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).firstOrNull { it.id==localId }
                 ?: cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).first { it.id==resolved }
@@ -138,13 +156,32 @@ internal class ShoppingRepository(
             attempted+=op.item.id
             try {
                 var row=op.item
-                require(row.legacyCustomIngredientId==null) { "This saved ingredient has not been mapped yet. Your item is kept on this device; reconnect after the database migration." }
-                val photo=if(op.action=="remove" && row.id>0)null else uploadPhoto(row.photoPath)
-                if(row.id<0) {
-                    val created=remote.save(row.copy(id=0,photoPath=photo),op.name,op.requestId)
-                    row=row.copy(id=created.id,ingredientId=created.ingredientId,legacyCustomIngredientId=null)
+                val localIngredientId = row.ingredientId?.takeIf { it < 0L && (op.action == "save" || row.id < 0L) }
+                if (localIngredientId != null) {
+                    val pendingIngredient = ingredientDao.getById(localIngredientId)
+                    if (pendingIngredient != null && pendingIngredient.userId == owner &&
+                        pendingIngredient.ingredientName.trim().equals(op.name.trim(), true) &&
+                        (op.ingredientCreatedAt == null || pendingIngredient.createAt == op.ingredientCreatedAt)
+                    ) {
+                        continue
+                    }
+                    val candidates = ingredientDao.getAllForUser(owner).filter {
+                        it.ingredientId > 0L && it.userId == owner &&
+                            it.ingredientName.trim().equals(op.name.trim(), true)
+                    }
+                    val serverIngredient = candidates.singleOrNull { it.createAt == op.ingredientCreatedAt }
+                        ?: candidates.singleOrNull().takeIf { op.ingredientCreatedAt == null }
+                        ?: error("Couldn’t identify the synced ingredient. Reopen this shopping item and select the ingredient again.")
+                    row = row.copy(ingredientId = serverIngredient.ingredientId)
                 }
-                val saved=if(op.action=="save") remote.save(row.copy(photoPath=photo),op.name,op.requestId) else {
+                require(row.legacyCustomIngredientId==null) { "This saved ingredient has not been mapped yet. Your item is kept on this device; reconnect after the database migration." }
+                val photo = if (op.action == "remove") null else uploadPhoto(row.photoPath)
+                val saved = if (op.action == "save") {
+                    remote.save(row.copy(id = row.id.coerceAtLeast(0L), photoPath = photo), op.name, op.requestId)
+                        .also { row = it }
+                } else {
+                    // An interrupted upload can already have created this row.
+                    if (row.id < 0L) row = remote.save(row.copy(id = 0L), op.name, op.requestId)
                     remote.remove(row.id)
                     null
                 }
@@ -201,9 +238,10 @@ internal class ShoppingRepository(
         val rows=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList())
         val row=rows.firstOrNull{it.id==id} ?: return@withLock
         val queue=cacheStore.pending();val existing=queue.firstOrNull{it.item.id==id}
-        val op=ShoppingPending("remove",row,row.displayName.orEmpty(),existing?.requestId ?: UUID.randomUUID().toString())
+        val op = ShoppingPending("remove", row, row.displayName.orEmpty(),
+            existing?.requestId ?: UUID.randomUUID().toString(), existing?.ingredientCreatedAt)
         commit(rows.filterNot{it.id==id},queue.filterNot{it.item.id==id}+op)
-        try { flushLocked() } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true }
+        try { flushLocked() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch(e: Exception) { if(!isConnectionFailure(e))throw e;offline=true }
     }
     }
 }

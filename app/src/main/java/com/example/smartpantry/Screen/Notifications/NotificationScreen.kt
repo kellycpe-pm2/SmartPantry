@@ -36,7 +36,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.example.smartpantry.Screen.CommunityScreen.*
 import com.example.smartpantry.model.*
-import com.example.smartpantry.core.userMessage
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.core.feedbackFailure
+import com.example.smartpantry.core.isDeviceOffline
+import com.example.smartpantry.ui.theme.FeedbackBanner
+import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
@@ -56,7 +60,9 @@ import java.time.format.DateTimeFormatter
  val revision by repo.updates.collectAsState()
  val data = remember(repo, revision) { repo.cached() }
  var loading by remember(repo) { mutableStateOf(false) }
- var error by remember(repo) { mutableStateOf<String?>(null) }
+ var error by remember(repo) { mutableStateOf<FeedbackFailure?>(null) }
+ val deviceOffline = rememberDeviceConnectivity().offline
+ var changeFailed by remember(repo) { mutableStateOf(false) }
  var category by rememberSaveable{mutableStateOf("All")};var settingsOpen by rememberSaveable{mutableStateOf(false)}
  var pageMenu by remember { mutableStateOf(false) }
  var confirmClear by remember(repo) { mutableStateOf<String?>(null) }
@@ -64,18 +70,26 @@ import java.time.format.DateTimeFormatter
   if (loading || owner == null) return
   loading = true
   scope.launch {
-   try { repo.call(); error = null }
+   try {
+    if (isDeviceOffline(context)) error = FeedbackFailure.OFFLINE
+    else { repo.call(); if (!changeFailed) error = null }
+   }
    catch (t: CancellationException) { throw t }
-   catch (e: Exception) { error = userMessage(e) + " Your saved notifications are still shown." }
+   catch (e: Exception) { error = feedbackFailure(e, isDeviceOffline(context)) }
    finally { loading = false }
   }
  }
  fun change(rows: List<JsonObject>, clear: Boolean) {
   try {
    repo.changeLocal(rows, clear)
+   changeFailed = false
    refresh()
-  } catch (e: Exception) { error = userMessage(e) }
+  } catch (e: Exception) {
+   changeFailed = true
+   error = feedbackFailure(e, isDeviceOffline(context))
+  }
  }
+ LaunchedEffect(repo, deviceOffline) { refresh() }
  LaunchedEffect(repo, lifecycle) {
   lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
    while (true) {
@@ -107,7 +121,20 @@ import java.time.format.DateTimeFormatter
   Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
    listOf("All","Interactions","Pantry","System").forEach{tab->FilterChip(category==tab,{category=tab},label={Text(if(tab=="Interactions")"Activity" else tab,style=MaterialTheme.typography.labelMedium)})}
   }
-  error?.let{Text(it,Modifier.padding(16.dp),color=c.error,style=MaterialTheme.typography.bodySmall)}
+  val issue = if (deviceOffline && !changeFailed) FeedbackFailure.OFFLINE else error
+  issue?.let { failure ->
+   Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+    FeedbackBanner(
+     title = if (changeFailed) "Couldn’t update notifications" else failure.title("Couldn’t load notifications", "Notifications unavailable"),
+     detail = if (changeFailed) null else if (data.rows("items").isNotEmpty()) "Showing saved notifications."
+         else if (failure == FeedbackFailure.OFFLINE) "Connect to the internet to load notifications." else null,
+     failure = failure,
+     actionLabel = if (!changeFailed && failure.canRetry) "Retry" else null,
+     enabled = !loading,
+     onAction = ::refresh
+    )
+   }
+  }
   val rows=data.rows("items").filter{category=="All" || it.str("category")==category}
   confirmClear?.let { selected ->
    val label = if (selected == "Interactions") "Activity" else selected
@@ -123,7 +150,8 @@ import java.time.format.DateTimeFormatter
   }
   PullToRefreshBox(isRefreshing=loading,onRefresh={refresh()},modifier=Modifier.weight(1f)) {
    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp,8.dp,16.dp,32.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-    if(rows.isEmpty() && !loading)item{Column(Modifier.fillMaxWidth().padding(vertical=64.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){Icon(Icons.Default.NotificationsNone,null,Modifier.size(48.dp),tint=c.primary);Text("You're all caught up",style=MaterialTheme.typography.titleMedium);Text(if(error!=null)"Connect and pull down to load your notifications." else "New ${if(category=="All")"" else category.lowercase()+" "}notifications will appear here.",style=MaterialTheme.typography.bodyMedium,color=c.onSurfaceVariant)}}
+    if(rows.isEmpty() && !loading)item{Column(Modifier.fillMaxWidth().padding(vertical=64.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)){Icon(Icons.Default.NotificationsNone,null,Modifier.size(48.dp),tint=c.primary);Text(if (issue == null) "You're all caught up" else "No saved notifications",style=MaterialTheme.typography.titleMedium)
+     if (issue == null) Text("New ${if(category=="All")"" else category.lowercase()+" "}notifications will appear here.",style=MaterialTheme.typography.bodyMedium,color=c.onSurfaceVariant)}}
     items(rows,key={it.str("event_key")}){row->
      var rowMenu by remember { mutableStateOf(false) }
      val unread=row.str("read_at").isBlank()

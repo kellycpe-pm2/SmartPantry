@@ -32,22 +32,6 @@ internal data class IngredientChoice(val key:String,val name:String)
  }
 }
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun CustomIngredientSheet(name:String,onName:(String)->Unit,unit:String,onUnit:(String)->Unit,units:List<String>,busy:Boolean,error:String?,explanation:String,onDismiss:()->Unit,onConfirm:()->Unit,extra:@Composable ()->Unit={}){
- val c=MaterialTheme.colorScheme
- ModalBottomSheet(onDismissRequest={if(!busy)onDismiss()},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),containerColor=c.surface,shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp)){
-  Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().heightIn(max=650.dp).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-   Row(verticalAlignment=Alignment.CenterVertically){Text("Add custom ingredient",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold);IconButton(onClick=onDismiss,enabled=!busy){Icon(Icons.Default.Close,"Close")}}
-   OutlinedTextField(name,{if(it.length<=50&&it.none{ch->ch=='\n'||ch=='\r'})onName(it)},Modifier.fillMaxWidth(),label={Text("Ingredient name")},singleLine=true,enabled=!busy,shape=RoundedCornerShape(12.dp),supportingText={Text("${name.length}/50")})
-   com.example.smartpantry.Screen.CommunityScreen.UnitDropdown("Unit",unit,units,!busy,onUnit)
-   extra()
-   Text(explanation,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
-   error?.let{Text(it,color=c.error,style=MaterialTheme.typography.bodySmall)}
-   Button(onClick=onConfirm,enabled=!busy&&name.trim().isNotEmpty(),modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text(if(busy)"Saving…" else "Use ingredient")}
-  }
- }
-}
-
-/** Identical photo actions in recipe and shopping custom ingredient forms. */
 @Composable internal fun IngredientPhotoActions(image:String,busy:Boolean,onCamera:()->Unit,onPhotos:()->Unit,onRemove:()->Unit){
  Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
   Text("Photo (optional)",style=MaterialTheme.typography.labelLarge)

@@ -22,11 +22,11 @@ internal class RecipeAiViewModel:ViewModel(){
  private val _state=MutableStateFlow(RecipeAiState());val state=_state.asStateFlow()
  private var job:Job?=null
  private fun message(t:Throwable):String = when(t){
-  is java.net.UnknownHostException,is java.net.ConnectException -> "Cannot reach Recipe AI. Check your internet connection and try again. Your recipe is unchanged."
-  is java.net.SocketTimeoutException -> "Recipe AI took too long to respond. Your recipe is unchanged. Try again later."
-  is javax.net.ssl.SSLException -> "A secure connection to Recipe AI could not be established. Check your connection and device date."
+  is java.net.UnknownHostException,is java.net.ConnectException -> "Couldn’t reach Recipe AI. Try again."
+  is java.net.SocketTimeoutException -> "Recipe AI timed out. Try again."
+  is javax.net.ssl.SSLException -> "Couldn’t connect to Recipe AI securely."
   is IllegalArgumentException,is IllegalStateException -> t.message?.takeIf{it.length in 1..400 && !Regex("https?://|gsk_|Bearer |PGRST|SQLSTATE",RegexOption.IGNORE_CASE).containsMatchIn(it)} ?: "Recipe AI could not read this request. Your recipe is unchanged."
-  else -> "Recipe AI could not complete this request. Your recipe is unchanged. Try again later."
+  else -> "Couldn’t complete the AI request. Try again."
  }
  fun clearError(){_state.value=_state.value.copy(error=null)}
  fun reset(){job?.cancel();_state.value=RecipeAiState()}
