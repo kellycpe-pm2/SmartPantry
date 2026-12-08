@@ -43,10 +43,13 @@ internal fun AuthorStepsEditor(
  steps: List<String>,
  stepTimers: List<Int?>,
  enabled: Boolean,
+ savingError: Boolean = false,
  onChange: (List<String>, List<Int?>) -> Unit
 ) {
  val c = MaterialTheme.colorScheme
  var focusNewStep by remember { mutableStateOf(false) }
+ var addAttempted by remember { mutableStateOf(false) }
+ val firstBlank = steps.firstBlankStep()
  var editing by remember { mutableStateOf<Int?>(null) }
  var minutes by remember { mutableStateOf("3") }
  var seconds by remember { mutableStateOf("0") }
@@ -67,6 +70,11 @@ internal fun AuthorStepsEditor(
  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
   Text("Cooking steps", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
   steps.forEachIndexed { i, text ->
+   val stepError = when {
+    savingError && text.isBlank() -> "Enter a cooking step."
+    addAttempted && i == firstBlank -> "Enter Step ${i + 1} before adding another step."
+    else -> null
+   }
    var more by remember(i) { mutableStateOf(false) }
    val bring = remember(i) { BringIntoViewRequester() }
    val focus = remember(i) { FocusRequester() }
@@ -96,10 +104,14 @@ internal fun AuthorStepsEditor(
       }
       OutlinedTextField(
        text,
-       { value -> onChange(steps.mapIndexed { n, v -> if (n == i) value.take(500) else v }, timers()) },
+       { value ->
+        if (i == firstBlank && value.isNotBlank()) addAttempted = false
+        onChange(steps.mapIndexed { n, v -> if (n == i) value.take(500) else v }, timers()) },
        Modifier.weight(1f).focusRequester(focus),
        enabled = enabled,
        placeholder = { Text("Describe this cooking step") },
+       isError = stepError != null,
+       supportingText = if (stepError == null) null else { { Text(stepError) } },
        maxLines = 5,
        shape = RoundedCornerShape(12.dp)
       )
@@ -148,7 +160,14 @@ internal fun AuthorStepsEditor(
    }
   }
   OutlinedButton(
-   onClick = { focusNewStep = true; onChange(steps + "", timers() + listOf(null)) },
+   onClick = {
+    if (firstBlank >= 0) addAttempted = true
+    else {
+     addAttempted = false
+     focusNewStep = true
+     onChange(steps + "", timers() + listOf(null))
+    }
+   },
    enabled = enabled && steps.size < 30,
    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
    shape = RoundedCornerShape(12.dp)

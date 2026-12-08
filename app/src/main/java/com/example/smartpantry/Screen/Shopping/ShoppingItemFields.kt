@@ -26,21 +26,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.smartpantry.core.measuredUnits
-import com.example.smartpantry.core.shoppingQuantityHint
+import com.example.smartpantry.core.quantityInputProblem
+import com.example.smartpantry.model.recipeUnits
 import com.example.smartpantry.core.validShoppingQuantity
 import com.example.smartpantry.storage.remote.CommunityRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-internal val shoppingUnits = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton")
+internal val shoppingUnits = recipeUnits
 
 internal fun formatQuantity(quantity: Double): String =
     quantity.toBigDecimal().stripTrailingZeros().toPlainString()
 
 internal fun parseQuantity(text: String, unit: String): Double? =
-    text.replace(',', '.').toDoubleOrNull()?.takeIf {
-        validShoppingQuantity(it, unit)
+    text.trim().replace(',', '.').toDoubleOrNull()?.takeIf {
+        quantityInputProblem(text, unit, 999.0) == null && validShoppingQuantity(it, unit)
     }
 
 @Composable
@@ -73,13 +73,13 @@ internal fun ShoppingQuantityRow(
         ) {
             OutlinedTextField(
                 value = quantity,
-                onValueChange = { if (it.length <= 12 && it.matches(if(unit in measuredUnits) Regex("[0-9]*([.,][0-9]{0,3})?") else Regex("[0-9]*"))) onQuantity(it) },
+                onValueChange = onQuantity,
                 modifier = Modifier.weight(1f),
-                shape=RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(12.dp),
                 label = { Text("Quantity") },
                 singleLine = true,
-                isError = quantity.isNotEmpty() && parseQuantity(quantity, unit) == null,
-                keyboardOptions = KeyboardOptions(keyboardType = if(unit in measuredUnits)KeyboardType.Decimal else KeyboardType.Number)
+                isError = quantityInputProblem(quantity, unit, 999.0) != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             )
             ExposedDropdownMenuBox(expanded=expanded,onExpandedChange={expanded=it},modifier=Modifier.weight(1f)) {
                 OutlinedTextField(value=unit,onValueChange={},readOnly=true,label={Text("Unit")},singleLine=true,
@@ -90,8 +90,8 @@ internal fun ShoppingQuantityRow(
                 }
             }
         }
-        if(quantity.isNotEmpty() && parseQuantity(quantity,unit)==null) {
-            Text(shoppingQuantityHint(unit),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+        quantityInputProblem(quantity, unit, 999.0)?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

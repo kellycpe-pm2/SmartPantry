@@ -4,11 +4,16 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Screen.Profile.ProfileRepository
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.core.feedbackFailure
 import com.example.smartpantry.model.User
 import com.example.smartpantry.storage.remote.supabase
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -21,19 +26,34 @@ class ProfileViewModel : ViewModel() {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
-    init {
-        refresh()
-    }
+    private val _loadIssue = MutableStateFlow<FeedbackFailure?>(null)
+    internal val loadIssue: StateFlow<FeedbackFailure?> = _loadIssue
+    private var refreshJob: Job? = null
+    private var profileOwner: String? = null
 
     fun refresh() {
-        viewModelScope.launch {
-            Log.d("ProfileViewModel", "loading profile")
-            runCatching { ProfileRepository.loadMyProfile() }
-                .onSuccess { Log.d("ProfileViewModel", "loaded ${it.email}"); _profile.value = it }
-                .onFailure {
-                    Log.e("ProfileViewModel", "Could not load profile", it)
-                    _error.value = "Could not load your profile."
-                }//offline and online
+        val owner = supabase.auth.currentUserOrNull()?.id ?: return
+        if (owner != profileOwner) {
+            refreshJob?.cancel()
+            _profile.value = null
+            profileOwner = owner
+        }
+        if (refreshJob?.isActive == true) return
+        _loadIssue.value = null
+        refreshJob = viewModelScope.launch {
+            try {
+                val loaded = withTimeoutOrNull(15_000) { ProfileRepository.loadMyProfile() }
+                if (owner != supabase.auth.currentUserOrNull()?.id) return@launch
+                if (loaded == null) _loadIssue.value = FeedbackFailure.CONNECTION
+                else _profile.value = loaded
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (owner != supabase.auth.currentUserOrNull()?.id) return@launch
+                Log.e("ProfileViewModel", "Could not load profile", e)
+                _loadIssue.value = feedbackFailure(e, confirmedOffline = false)
+                _error.value = "Could not load your profile."
+            }
         }
     }
 
@@ -76,11 +96,14 @@ class ProfileViewModel : ViewModel() {
     }
 
     fun logout() {
+        refreshJob?.cancel()
         viewModelScope.launch {
             runCatching { ProfileRepository.signOut() }
                 .onFailure { runCatching { supabase.auth.clearSession() } }  // wipe the local session anyway
             _profile.value = null
             _error.value = null
+            _loadIssue.value = null
+            profileOwner = null
         }
     }
 }

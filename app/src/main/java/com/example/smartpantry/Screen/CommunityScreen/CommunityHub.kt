@@ -247,9 +247,10 @@ internal fun CommunityHub(
     val recLoading by vm.recommendationLoading.collectAsState()
     val localRecLoading by recipeVm.isLoading.collectAsState()
     val feedIssue by vm.feedIssue.collectAsState()
+    val offlineFeedMessage by vm.offlineFeedMessage.collectAsState()
     val catalogIssue by vm.catalogIssue.collectAsState()
     val recIssue by vm.recommendationIssue.collectAsState()
-    val myIssue = if (allLocalRecipes.isEmpty()) (catalogIssue ?: feedIssue) else null
+    val myIssue = if (allLocalRecipes.isEmpty()) (catalogIssue ?: feedIssue?.takeUnless { it == FeedbackFailure.OFFLINE }) else null
     val sharedIssue = feedIssue?.takeIf { mode == "post" && it == recIssue }
     var refreshFeedback by remember(mode, search, category, filters) { mutableStateOf<String?>(null) }
     var showRefreshResult by remember(mode, search, category, filters) { mutableStateOf(false) }
@@ -312,7 +313,7 @@ internal fun CommunityHub(
         refreshFeedback = null
     }
 
-    LaunchedEffect(showRefreshResult, loading, recLoading, localRecLoading) {
+    LaunchedEffect(showRefreshResult, loading, recLoading, localRecLoading, feedIssue, recIssue) {
         if (showRefreshResult && !loading && !recLoading && !localRecLoading) {
             showRefreshResult = false
             val issue = when (mode) {
@@ -351,15 +352,7 @@ internal fun CommunityHub(
         }
     }
 
-    val filteredPosts = remember(posts, search) {
-        if (search.isBlank()) posts
-        else posts.filter { row ->
-            row.str("title").contains(search, ignoreCase = true) ||
-                    row.str("recipeName").contains(search, ignoreCase = true) ||
-                    row.str("description").contains(search, ignoreCase = true) ||
-                    row.str("author").contains(search, ignoreCase = true)
-        }
-    }
+    val filteredPosts = posts
 
     val personalRows: List<JsonObject> = remember(mine, allLocalRecipes, publication, search, hiddenRecipeIds) {
         val seenRecipeIds = mutableSetOf<Long>()
@@ -496,7 +489,8 @@ internal fun CommunityHub(
                             sharedIssue,
                             filteredPosts.isNotEmpty() || filteredRecs.isNotEmpty(),
                             enabled = !loading && !recLoading,
-                            onRetry = ::refreshRecipes
+                            onRetry = ::refreshRecipes,
+                            offlineDetail = offlineFeedMessage
                         )
                     }
                     if (mode == "post" || mode == "for_me") {
@@ -583,7 +577,7 @@ internal fun CommunityHub(
                             )
                         }
                         if (feedIssue != null && sharedIssue == null) item(key = "posts_failed") {
-                            feedIssue?.let { RecipeLoadFeedback(it, filteredPosts.isNotEmpty(), !loading, ::retryFeed) }
+                            feedIssue?.let { RecipeLoadFeedback(it, filteredPosts.isNotEmpty(), !loading, ::retryFeed, offlineFeedMessage) }
                         }
                         if (filteredPosts.isEmpty() && !loading && feedIssue == null) item {
                             HubNotice(
@@ -821,13 +815,14 @@ private fun FilterGroup(label: String, options: List<String>, selected: String, 
 }
 
 @Composable
-private fun RecipeLoadFeedback(failure: FeedbackFailure, hasRecipes: Boolean, enabled: Boolean, onRetry: () -> Unit) {
+private fun RecipeLoadFeedback(failure: FeedbackFailure, hasRecipes: Boolean, enabled: Boolean, onRetry: () -> Unit, offlineDetail: String? = null) {
     FeedbackBanner(
         title = failure.title(
             if (hasRecipes) "Couldn’t refresh recipes" else "Couldn’t load recipes",
             "Recipes are unavailable"
         ),
-        detail = if (hasRecipes) "Showing previously loaded recipes." else null,
+        detail = if (failure == FeedbackFailure.OFFLINE && offlineDetail != null) offlineDetail
+            else if (hasRecipes) "Showing previously loaded recipes." else null,
         failure = failure,
         actionLabel = if (failure.canRetry) "Retry" else null,
         enabled = enabled,

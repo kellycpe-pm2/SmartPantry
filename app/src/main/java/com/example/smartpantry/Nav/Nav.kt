@@ -38,12 +38,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.smartpantry.R
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.ui.theme.FeedbackBanner
+import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import com.example.smartpantry.Screen.Admin.AdminEmptyPage
 import com.example.smartpantry.Screen.Admin.AdminScreen
 import com.example.smartpantry.Screen.Auth.CreateAccountScreen
@@ -85,6 +89,14 @@ import com.google.ai.edge.litert.support.label.Category
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.delay
+
+private const val INGREDIENT_PICKER_RETURN = "reopen_add_ingredient"
+
+@Composable
+private fun ingredientPickerReturn(entry: NavBackStackEntry): Boolean {
+    val returned by entry.savedStateHandle.getStateFlow(INGREDIENT_PICKER_RETURN, false).collectAsState()
+    return returned
+}
 
 data class BottomNavItem(
     val route: String,
@@ -180,6 +192,17 @@ fun AppNavHost(
 
     val appContext=LocalContext.current
     val owner=supabase.auth.currentUserOrNull()?.id
+    val connection = rememberDeviceConnectivity()
+    var wasOffline by remember(owner) { mutableStateOf(!connection.validated) }
+    val shoppingOpen = currentRoute == "shopping_list"
+    LaunchedEffect(owner, connection.validated, shoppingOpen) {
+        if (owner == null) return@LaunchedEffect
+        if (!connection.validated) wasOffline = true
+        else if (wasOffline && shoppingOpen) {
+            wasOffline = false
+            ingredientVm.refreshIngredients(force = true)
+        }
+    }
     LaunchedEffect(owner,sessionStatus){
         if(sessionStatus is SessionStatus.Authenticated || sessionStatus is SessionStatus.NotAuthenticated)
             com.example.smartpantry.timers.RecipeTimers.bindOwner(appContext,owner.orEmpty())
@@ -356,14 +379,15 @@ fun AppNavHost(
             }
 
             val openCreateIngredient: (String) -> Unit = { suggestedName ->
-                val encoded = android.net.Uri.encode(suggestedName.trim())
-                navController.navigate("add?name=$encoded") {
-                    launchSingleTop = true
-                }
+                val encoded = android.net.Uri.encode(suggestedName.trim().take(50))
+                navController.navigate("add?name=$encoded") { launchSingleTop = true }
             }
             // --- RECIPES TAB ---
-            composable("recipes") {
+            composable("recipes") { entry ->
+                val reopen = ingredientPickerReturn(entry)
                 CommunityScreen(
+                    ingredientPickerReturned = reopen,
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
                     onBack = goHome,
                     onRootChanged = { communityRoot = it },
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
@@ -376,7 +400,11 @@ fun AppNavHost(
                 "community_post/{postId}",
                 arguments = listOf(navArgument("postId") { type = NavType.LongType })
             ) { entry ->
+                val reopen = ingredientPickerReturn(entry)
                 CommunityScreen(
+                    ingredientPickerReturned = reopen,
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
+                    onCreateCustomIngredient = openCreateIngredient,
                     initialPostId = entry.arguments!!.getLong("postId"),
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
                     onShoppingList = { navController.navigate("shopping_list") },
@@ -385,8 +413,12 @@ fun AppNavHost(
             }
 
 
-            composable("community_create") {
+            composable("community_create") { entry ->
+                val reopen = ingredientPickerReturn(entry)
                 CommunityScreen(
+                    ingredientPickerReturned = reopen,
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
+                    onCreateCustomIngredient = openCreateIngredient,
                     startCreate = true,
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
                     onShoppingList = { navController.navigate("shopping_list") },
@@ -512,17 +544,53 @@ fun AppNavHost(
                     onShopping={navController.navigate("shopping_list")})
             }
             composable("notification_post/{postId}?comment={comment}",arguments=listOf(navArgument("postId"){type=NavType.LongType},navArgument("comment"){type=NavType.LongType;defaultValue=0L})){entry->
-                CommunityScreen(initialPostId=entry.arguments!!.getLong("postId"),initialComments=true,initialCommentId=entry.arguments!!.getLong("comment"),onShoppingList={navController.navigate("shopping_list")},onBack={navController.popBackStack()})
+                CommunityScreen(
+                    initialPostId = entry.arguments!!.getLong("postId"),
+                    initialComments = true, initialCommentId = entry.arguments!!.getLong("comment"),
+                    onCreateCustomIngredient = openCreateIngredient,
+                    ingredientPickerReturned = ingredientPickerReturn(entry),
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
+                    onShoppingList = { navController.navigate("shopping_list") },
+                    onBack = { navController.popBackStack() }
+                )
             }
             composable("recipe_search?query={query}",arguments=listOf(navArgument("query"){type=NavType.StringType;defaultValue=""})){entry->
-                CommunityScreen(initialSearch=entry.arguments?.getString("query").orEmpty(),onShoppingList={navController.navigate("shopping_list")},onBack={navController.popBackStack()})
+                CommunityScreen(
+                    initialSearch = entry.arguments?.getString("query").orEmpty(),
+                    onCreateCustomIngredient = openCreateIngredient,
+                    ingredientPickerReturned = ingredientPickerReturn(entry),
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
+                    onShoppingList = { navController.navigate("shopping_list") },
+                    onBack = { navController.popBackStack() }
+                )
             }
             composable("my_recipes") {
                 CommunityScreen(initialMine=true,onShoppingList={navController.navigate("shopping_list")},onBack={navController.popBackStack()})
             }
             composable("profile") {
                 val p = profile
-                if (p == null) {
+                val loadIssue by profileViewModel.loadIssue.collectAsState()
+                val issue = if (connection.offline) FeedbackFailure.OFFLINE else loadIssue
+                LaunchedEffect(owner, connection.validated) {
+                    if (owner != null && !connection.offline) profileViewModel.refresh()
+                }
+                if (p == null && issue != null) {
+                    Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("My profile", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        FeedbackBanner(
+                            title = issue.title("Couldn’t load your profile.", "Profile unavailable"),
+                            detail = if (issue == FeedbackFailure.OFFLINE) "Connect to the internet to load your profile." else null,
+                            failure = issue,
+                            actionLabel = if (issue.canRetry) "Retry" else null,
+                            onAction = profileViewModel::refresh
+                        )
+                        if (owner != null) {
+                            OutlinedButton(onClick = { navController.navigate("notifications") }) {
+                                Text("Notifications")
+                            }
+                        }
+                    }
+                } else if (p == null) {
                     LoadingBox()
                 } else {
                     ProfileScreen(
@@ -555,16 +623,24 @@ fun AppNavHost(
                 }
             }
 
-            composable("favourites") {
+            composable("favourites") { entry ->
+                val reopen = ingredientPickerReturn(entry)
                 CommunityScreen(
+                    ingredientPickerReturned = reopen,
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
+                    onCreateCustomIngredient = openCreateIngredient,
                     initialSaved = true,
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
                     onShoppingList = { navController.navigate("shopping_list") },
                     onBack = { navController.popBackStack() }
                 )
             }
-            composable("shopping_list") {
+            composable("shopping_list") { entry ->
+                val reopen = ingredientPickerReturn(entry)
                 ShoppingListScreen(
+                    ingredientPickerReturned = reopen,
+                    onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
+                    onCreateIngredient = openCreateIngredient,
                     onBack = { navController.popBackStack() },
                     onInventoryChanged = { ingredientUserVm.refreshAfterShoppingTransfer() }
                 )
@@ -590,7 +666,7 @@ fun AppNavHost(
                         popped = true
                         navController.previousBackStackEntry
                             ?.savedStateHandle
-                            ?.set("reopen_add_ingredient", true)
+                            ?.set(INGREDIENT_PICKER_RETURN, true)
                         if (navController.currentBackStackEntry?.destination?.route?.startsWith("add") == true) {
                             navController.popBackStack()
                         }

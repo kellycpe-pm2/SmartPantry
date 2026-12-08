@@ -21,4 +21,10 @@ internal data class RemoteShoppingItem(
 
 @Serializable
 @SerialName("com.example.smartpantry.storage.remote.ShoppingPending")
-internal data class ShoppingPending(val action: String, val item: RemoteShoppingItem, val name: String, val requestId: String)
+internal data class ShoppingPending(
+    val action: String,
+    val item: RemoteShoppingItem,
+    val name: String,
+    val requestId: String,
+    val ingredientCreatedAt: Long? = null
+)

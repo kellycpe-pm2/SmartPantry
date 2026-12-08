@@ -25,7 +25,7 @@ internal fun LazyListScope.homeRecommendedRecipes(
     openRecipe: (JsonObject) -> Unit
 ) {
     item { HomeSectionTitle("Recommended recipes", onRecipes) }
-    if (recError != null) item {
+    if (recError != null && recError != FeedbackFailure.OFFLINE) item {
         FeedbackBanner(
             title = recError.title(
                 if (hasRecommendations) "Couldn’t refresh recipes" else "Couldn’t load recipes",
@@ -47,6 +47,8 @@ internal fun LazyListScope.homeRecommendedRecipes(
                 PantryImageCard(row, Modifier.width(176.dp)) { openRecipe(row) }
             }
         }
+    } else if (recError == FeedbackFailure.OFFLINE) item {
+        Text("Connect to the internet to load recommendations.", style = MaterialTheme.typography.bodySmall)
     } else if (recError == null && !loading) item {
         Text(
             "No recipes match your usable pantry stock yet.",

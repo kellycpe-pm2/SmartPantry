@@ -4,6 +4,7 @@ import com.example.smartpantry.viewmodel.DashboardViewModel
 import com.example.smartpantry.core.feedbackFailure
 import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.ui.theme.FeedbackBanner
+import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import androidx.compose.ui.platform.LocalContext
 
 import com.example.smartpantry.Screen.CommunityScreen.PantryImageCard
@@ -115,7 +116,8 @@ fun UserDashboardScreen(
     val rescue = ranked.getOrNull(if (ranked.isEmpty()) 0 else rescueIndex.mod(ranked.size))
 
     fun openRecipe(row: kotlinx.serialization.json.JsonObject) {
-        onOpenCommunityPost(if (row.flag("published")) row.long("id") else -row.long("recipeId"))
+        val target = if (row.flag("published")) row.long("id") else -row.long("recipeId")
+        if (target != 0L) onOpenCommunityPost(target)
     }
 
     DisposableEffect(lifecycle) {
@@ -131,6 +133,7 @@ fun UserDashboardScreen(
     }
 
     val context = LocalContext.current
+    val offline = rememberDeviceConnectivity().offline
     val weekError = foodLogVm.weekFailure?.let { feedbackFailure(it, isDeviceOffline(context)) }
     val hasWeekSnapshot = foodLogVm.weekSnapshotDate?.let { date ->
         date >= today.minusDays((today.dayOfWeek.value - 1).toLong()) && date <= today
@@ -209,6 +212,10 @@ fun UserDashboardScreen(
                     )
                 }
 
+                if (offline) item {
+                    FeedbackBanner("You’re offline", failure = FeedbackFailure.OFFLINE)
+                }
+
                 item {
                     Surface(
                         Modifier.fillMaxWidth(),
@@ -275,7 +282,7 @@ fun UserDashboardScreen(
                                     }
                                 }
                             }
-                            if (weekError != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
+                            if (weekError != null && !offline) Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                                 FeedbackBanner(
                                     title = weekError.title("Couldn’t load this week’s waste data", "Weekly waste data is unavailable"),
                                     detail = if (hasWeekSnapshot) "Showing saved data." else null,
@@ -288,7 +295,7 @@ fun UserDashboardScreen(
                     }
                 }
 
-                message?.let { failure ->
+                message?.takeUnless { offline }?.let { failure ->
                     item {
                         FeedbackBanner(
                             title = failure.title("Couldn’t refresh your overview", "Home overview is unavailable"),
@@ -383,8 +390,12 @@ fun UserDashboardScreen(
 
                 if (soon.isEmpty()) item {
                     Text(
-                        if (data.isEmpty()) "Pull down to load your pantry stock."
-                        else "No available stock expires within 3 days.",
+                        when {
+                            offline && "pantry" !in data -> "Connect to the internet to check expiring stock."
+                            offline -> "No expiring stock in your saved pantry data."
+                            "pantry" !in data -> "Pull down to load your pantry stock."
+                            else -> "No available stock expires within 3 days."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.onSurfaceVariant
                     )
@@ -464,10 +475,10 @@ fun UserDashboardScreen(
                 }
 
                 homeRecommendedRecipes(
-                    ranked, recommendations.isNotEmpty(), recError.takeUnless { it == message },
+                    ranked, recommendations.isNotEmpty(), if (offline) FeedbackFailure.OFFLINE else recError.takeUnless { it == message },
                     loading, { vm.refresh() }, onRecipes, ::openRecipe
                 )
-                item { CommunityDiscover(onOpenCommunityPost, onRecipes) }
+                item { CommunityDiscover(onOpenCommunityPost, onRecipes, offline) }
             }
         }
         ContextAddButton(

@@ -1,5 +1,11 @@
 package com.example.smartpantry.Ai
 
+import androidx.compose.ui.platform.LocalContext
+import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.core.isDeviceOffline
+import com.example.smartpantry.ui.theme.FeedbackBanner
+import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,6 +39,8 @@ import kotlinx.serialization.json.JsonObject
 internal fun RecipeAiAssistantDialog(draft:RecipeDraft,catalog:List<JsonObject>,onDismiss:()->Unit,onApply:(RecipeDraft)->Unit){
  val vm:RecipeAiViewModel=viewModel(key="recipe-ai-${draft.recipeId}")
  val state by vm.state.collectAsState()
+ val context = LocalContext.current
+ val offline = rememberDeviceConnectivity().offline
  val c=MaterialTheme.colorScheme
  var tab by rememberSaveable{mutableStateOf("fill")}
  var name by rememberSaveable{mutableStateOf(draft.title)}
@@ -55,7 +63,8 @@ internal fun RecipeAiAssistantDialog(draft:RecipeDraft,catalog:List<JsonObject>,
    Surface(shape=RoundedCornerShape(16.dp),border=BorderStroke(1.dp,c.outlineVariant),color=c.surfaceContainerLow){Row(Modifier.fillMaxWidth().padding(4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
     listOf("fill" to "Auto-fill","chat" to "Ask AI").forEach{(key,label)->Surface(Modifier.weight(1f).clickable(enabled=!state.loading){tab=key;vm.clearError()},shape=RoundedCornerShape(12.dp),color=if(tab==key)Color(0xFF83D1D1) else c.surfaceContainerLow){Box(Modifier.heightIn(min=44.dp).padding(8.dp),contentAlignment=Alignment.Center){Text(label,fontWeight=FontWeight.Bold,style=MaterialTheme.typography.labelLarge,color=if(tab==key)c.onSurface else c.onSurfaceVariant)}}}
    }}
-   state.error?.let{error->Surface(shape=RoundedCornerShape(14.dp),color=c.errorContainer,modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){Icon(Icons.Default.ErrorOutline,null,tint=c.onErrorContainer,modifier=Modifier.size(18.dp));Text(error,color=c.onErrorContainer,style=MaterialTheme.typography.bodySmall)}}}
+   if (offline) FeedbackBanner("AI Assist needs internet", "Connect to the internet to continue.", failure = FeedbackFailure.OFFLINE)
+   else state.error?.let { FeedbackBanner(it, actionFailed = true) }
    Column(Modifier.fillMaxWidth().heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
     if(tab=="fill"){
      OutlinedTextField(name,{name=it.replace('\n',' ').replace('\r',' ').take(150);vm.clearError()},Modifier.fillMaxWidth(),label={Text("Dish name")},placeholder={Text("e.g. Nasi Goreng")},singleLine=true,enabled=!state.loading)
@@ -106,13 +115,13 @@ internal fun RecipeAiAssistantDialog(draft:RecipeDraft,catalog:List<JsonObject>,
    }
    if(state.loading)OutlinedButton(onClick={vm.cancel()},modifier=Modifier.fillMaxWidth()){Text("Cancel request")}
    else if(tab=="fill")Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-    OutlinedButton(onClick={vm.generate(name,amount,diet,catalog,meals)},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){
+    OutlinedButton(onClick={if (!isDeviceOffline(context)) vm.generate(name,amount,diet,catalog,meals)},enabled=!offline,modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){
      Icon(Icons.Default.Refresh,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text(if(state.preview==null)"Generate" else "Regenerate")
     }
     state.preview?.let{preview->Button(onClick={if(draft.title.isNotBlank()||draft.description.isNotBlank()||draft.image.isNotBlank()||draft.ingredients.isNotEmpty()||draft.unresolved.isNotEmpty()||draft.steps.any{it.isNotBlank()})confirm=true else onApply(preview)},modifier=Modifier.weight(1.2f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Check,null,Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("Apply to recipe")}}
    }else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
     OutlinedTextField(question,{question=it.replace(Regex("\\n{3,}"),"\n\n").take(500);vm.clearError()},Modifier.weight(1f),placeholder={Text("Ask about ingredients or cooking…")},maxLines=3,shape=RoundedCornerShape(14.dp))
-    FilledIconButton(onClick={vm.ask(question,state.preview?:draft)},enabled=question.isNotBlank(),modifier=Modifier.size(48.dp),shape=CircleShape){Icon(Icons.AutoMirrored.Filled.Send,"Send recipe question")}
+    FilledIconButton(onClick={if (!isDeviceOffline(context)) vm.ask(question,state.preview?:draft)},enabled=!offline && question.isNotBlank(),modifier=Modifier.size(48.dp),shape=CircleShape){Icon(Icons.AutoMirrored.Filled.Send,"Send recipe question")}
    }
    Text(if(tab=="fill")"AI quantities and dietary suggestions need your review. Halal suggestions are not certification." else "Chat is temporary and uses your Recipe AI quota. Closing this sheet clears the conversation.",style=MaterialTheme.typography.labelSmall,color=c.onSurfaceVariant)
   }
