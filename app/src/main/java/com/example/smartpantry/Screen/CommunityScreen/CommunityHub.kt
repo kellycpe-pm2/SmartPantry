@@ -1,8 +1,5 @@
 package com.example.smartpantry.Screen.CommunityScreen
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.model.*
@@ -33,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,14 +41,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.json.*
 import java.io.File
 import kotlin.math.roundToInt
-
-private fun isHubDeviceOnline(context: Context): Boolean {
-    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-    val network = cm.activeNetwork ?: return false
-    val caps = cm.getNetworkCapabilities(network) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-}
 
 @Composable
 internal fun SpRecipeToastBanner(
@@ -250,8 +238,6 @@ internal fun CommunityHub(
     toastIsError: Boolean = false,
     onDismissToast: () -> Unit = {}
 ) {
-    val context = LocalContext.current
-    val isOnline = isHubDeviceOnline(context)
     val posts by vm.posts.collectAsState()
     val mine by vm.mine.collectAsState()
     val allLocalRecipes by recipeVm.recipes.collectAsState()
@@ -268,7 +254,6 @@ internal fun CommunityHub(
     val sharedIssue = feedIssue?.takeIf { mode == "post" && it == recIssue }
     var refreshFeedback by remember(mode, search, category, filters) { mutableStateOf<String?>(null) }
     var showRefreshResult by remember(mode, search, category, filters) { mutableStateOf(false) }
-    var localNotice by remember { mutableStateOf<String?>(null) }
     val pantryEmpty by vm.pantryEmpty.collectAsState()
     val busy by vm.busy.collectAsState()
     val more by vm.more.collectAsState()
@@ -276,15 +261,6 @@ internal fun CommunityHub(
     var publication by rememberSaveable { mutableStateOf("All") }
     var filterOpen by remember { mutableStateOf(false) }
     var showTools by remember { mutableStateOf(true) }
-
-    fun requireOnline(actionLabel: String, block: () -> Unit) {
-        if (!isHubDeviceOnline(context)) {
-            localNotice = "You’re offline. Connect to the internet to $actionLabel recipes."
-            return
-        }
-        localNotice = null
-        block()
-    }
 
     LaunchedEffect(listState) {
         var previousIndex = 0
@@ -505,15 +481,6 @@ internal fun CommunityHub(
                     contentPadding = PaddingValues(18.dp, 4.dp, 18.dp, 196.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    localNotice?.let { noticeText ->
-                        item(key = "offline_edit_delete_notice") {
-                            FeedbackBanner(
-                                title = "You’re offline",
-                                detail = noticeText,
-                                failure = FeedbackFailure.OFFLINE
-                            )
-                        }
-                    }
                     refreshFeedback?.let { message ->
                         item(key = "refresh_success") { FeedbackBanner(message, success = true) }
                     }
@@ -575,7 +542,7 @@ internal fun CommunityHub(
                                     CommunityPostCard(
                                         row = row,
                                         userId = vm.userId,
-                                        busy = busy || !isOnline,
+                                        busy = busy,
                                         onOpen = { open(row) },
                                         onFavourite = {
                                             vm.action(
@@ -585,8 +552,8 @@ internal fun CommunityHub(
                                                 vm.loadRecommendations(search)
                                             }
                                         },
-                                        onEditRecipe = { requireOnline("edit") { onEditRecipe(row) } },
-                                        onRemove = { requireOnline("delete") { onRemovePost(row) } },
+                                        onEditRecipe = { onEditRecipe(row) },
+                                        onRemove = { onRemovePost(row) },
                                         compact = mode == "saved"
                                     )
                                 }
@@ -623,7 +590,7 @@ internal fun CommunityHub(
                             CommunityPostCard(
                                 row = row,
                                 userId = vm.userId,
-                                busy = busy || !isOnline,
+                                busy = busy,
                                 onOpen = { onOpenPost(row.long("id")) },
                                 onFavourite = {
                                     vm.action(
@@ -639,8 +606,8 @@ internal fun CommunityHub(
                                         )
                                     }
                                 },
-                                onEditRecipe = { requireOnline("edit") { onEditRecipe(row) } },
-                                onRemove = { requireOnline("delete") { onRemovePost(row) } },
+                                onEditRecipe = { onEditRecipe(row) },
+                                onRemove = { onRemovePost(row) },
                                 compact = mode == "saved"
                             )
                         }
@@ -716,28 +683,21 @@ internal fun CommunityHub(
                                 val onLongPressCard: (() -> Unit)? = if (personalId != 0L && onLongPressPersonal != null) {
                                     { onLongPressPersonal(personalId, personalTitle) }
                                 } else null
-                                val cardContent: @Composable () -> Unit = {
+                                SwipeToDeleteRecipeRow(
+                                    key = personalId,
+                                    onRequestDelete = { if (personalId != 0L) onDeletePersonal(personalId) }
+                                ) {
                                     CommunityPostCard(
                                         row = row,
                                         userId = vm.userId,
-                                        busy = busy || !isOnline,
+                                        busy = busy,
                                         onOpen = onOpenPersonalCard,
                                         onLongPress = onLongPressCard,
                                         onFavourite = {},
-                                        onEditRecipe = { requireOnline("edit") { onEditRecipe(row) } },
-                                        onRemove = { requireOnline("delete") { onRemovePost(row) } },
+                                        onEditRecipe = { onEditRecipe(row) },
+                                        onRemove = { onRemovePost(row) },
                                         compact = true
                                     )
-                                }
-                                if (isOnline) {
-                                    SwipeToDeleteRecipeRow(
-                                        key = personalId,
-                                        onRequestDelete = { if (personalId != 0L) requireOnline("delete") { onDeletePersonal(personalId) } }
-                                    ) {
-                                        cardContent()
-                                    }
-                                } else {
-                                    cardContent()
                                 }
                             }
                         }
@@ -862,7 +822,7 @@ private fun RecipeLoadFeedback(failure: FeedbackFailure, hasRecipes: Boolean, en
             "Recipes are unavailable"
         ),
         detail = if (failure == FeedbackFailure.OFFLINE && offlineDetail != null) offlineDetail
-        else if (hasRecipes) "Showing previously loaded recipes." else null,
+            else if (hasRecipes) "Showing previously loaded recipes." else null,
         failure = failure,
         actionLabel = if (failure.canRetry) "Retry" else null,
         enabled = enabled,
