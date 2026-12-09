@@ -42,8 +42,19 @@ fun WasteLogScreen(
 ) {
  var deleting by remember { mutableStateOf<FoodLog?>(null) }
  var viewing by remember { mutableStateOf<FoodLog?>(null) }
+
  val list = vm.shown
  val c = MaterialTheme.colorScheme
+
+ val foodLogGroupedRecords = list
+  .groupBy {
+   it.foodName.trim().lowercase(Locale.ROOT)
+  }
+  .toList()
+  .sortedByDescending { (_, records) ->
+   records.maxOf { it.date }
+  }
+
 
  val consumedRecords = vm.records.filter { it.type == "Consumed" }
  val wastedRecords = vm.records.filter { it.type == "Wasted" }
@@ -169,13 +180,13 @@ fun WasteLogScreen(
        verticalAlignment = Alignment.CenterVertically
       ) {
        Text(
-        "Recent entries",
+        "Food items",
         Modifier.weight(1f),
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold
        )
        Text(
-        "${list.size} entries",
+        "${foodLogGroupedRecords.size} items",
         style = MaterialTheme.typography.labelMedium,
         color = c.onSurfaceVariant
        )
@@ -200,7 +211,7 @@ fun WasteLogScreen(
 
     item {
      Text(
-      "Tap a record to see its history · Swipe left to delete",
+      "Tap a food item to view its history",
       style = MaterialTheme.typography.bodySmall,
       color = c.onSurfaceVariant
      )
@@ -216,65 +227,146 @@ fun WasteLogScreen(
      }
     }
 
-    // Entry cards: tap = edit, swipe left = delete (asks first)
-    items(list, key = { it.id ?: it.hashCode() }) { r ->
-     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = {
-      if (it == SwipeToDismissBoxValue.EndToStart && !r.isAuto) deleting = r
-      false
-     })
-     SwipeToDismissBox(
-      state = swipe,
-      enableDismissFromStartToEnd = false,
-      backgroundContent = {
-       Box(
-        Modifier
-         .fillMaxSize()
-         .clip(RoundedCornerShape(14.dp))
-         .background(c.errorContainer)
-         .padding(end = 24.dp),
-        contentAlignment = Alignment.CenterEnd
-       ) { Icon(Icons.Default.Delete, "Delete", tint = c.error) }
-      }
+    // Grouped food cards: tap to view individual record history
+
+    items(
+     foodLogGroupedRecords,
+     key = { it.first }
+    ) { (_, foodLogGroup) ->
+
+     val foodLogLatest = foodLogGroup.maxByOrNull {
+      it.date
+     } ?: foodLogGroup.first()
+
+     val foodLogConsumed = foodLogGroup.filter {
+      it.type == "Consumed"
+     }
+
+     val foodLogWasted = foodLogGroup.filter {
+      it.type == "Wasted"
+     }
+
+     val foodLogCategories = foodLogGroup
+      .map { it.category }
+      .distinct()
+      .joinToString(" · ")
+
+     Surface(
+      onClick = { viewing = foodLogLatest },
+      shape = RoundedCornerShape(14.dp),
+      border = BorderStroke(1.dp, c.outlineVariant),
+      color = c.surface
      ) {
-      Surface(
-       onClick = { viewing = r },
-       shape = RoundedCornerShape(14.dp),
-       border = BorderStroke(1.dp, c.outlineVariant),
-       color = c.surface
+
+      Row(
+       modifier = Modifier
+        .fillMaxWidth()
+        .padding(13.dp),
+       verticalAlignment = Alignment.CenterVertically,
+       horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-       Row(
-        modifier = Modifier.fillMaxWidth().padding(13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+       Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
        ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-         Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(r.foodName, Modifier.weight(1f), fontWeight = FontWeight.Bold)
-          Text("${r.quantity} ${r.unit}", fontWeight = FontWeight.SemiBold)
-         }
-         Text(
-          "${r.type} · ${r.category} · ${r.date}",
-          style = MaterialTheme.typography.bodySmall,
-          color = c.onSurfaceVariant
-         )
 
-         if (r.type == "Wasted") {
+        Text(
+         foodLogLatest.foodName,
+         fontWeight = FontWeight.Bold,
+         style = MaterialTheme.typography.titleMedium
+        )
 
-          val foodLogRecordCost = r.wastedCost?.let {
-           "RM %.2f".format(Locale.US, it)
-          } ?: "Unknown cost"
+        Text(
+         foodLogCategories,
+         style = MaterialTheme.typography.bodySmall,
+         color = c.onSurfaceVariant
+        )
+
+        if (foodLogConsumed.isNotEmpty()) {
+
+         Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement =
+           Arrangement.spacedBy(8.dp)
+         ) {
 
           Text(
-           foodLogRecordCost,
-           style = MaterialTheme.typography.bodySmall,
+           "Consumed",
+           modifier = Modifier.weight(1f),
+           color = c.primary,
+           style = MaterialTheme.typography.bodySmall
+          )
+
+          Text(
+           foodLogConsumed.totalText(),
+           fontWeight = FontWeight.SemiBold,
+           style = MaterialTheme.typography.bodyMedium
+          )
+         }
+        }
+
+        if (foodLogWasted.isNotEmpty()) {
+
+         Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement =
+           Arrangement.spacedBy(8.dp)
+         ) {
+
+          Text(
+           "Wasted",
+           modifier = Modifier.weight(1f),
            color = c.error,
-           fontWeight = FontWeight.Medium
+           style = MaterialTheme.typography.bodySmall
+          )
+
+          Text(
+           foodLogWasted.totalText(),
+           fontWeight = FontWeight.SemiBold,
+           style = MaterialTheme.typography.bodyMedium
           )
          }
 
+         Text(
+          "Waste cost: ${foodLogWasted.costText()}",
+          color = c.error,
+          style = MaterialTheme.typography.bodySmall
+         )
+
+         val foodLogUnknownCosts =
+          foodLogWasted.count {
+           it.wastedCost == null
+          }
+
+         if (foodLogUnknownCosts > 0) {
+
+          Text(
+           "$foodLogUnknownCosts record(s) " +
+                   "with unknown cost",
+           style = MaterialTheme.typography.bodySmall,
+           color = c.onSurfaceVariant
+          )
+         }
         }
-        Icon(Icons.Default.ChevronRight, null, tint = c.onSurfaceVariant)
+
+        HorizontalDivider(
+         color = c.outlineVariant
+        )
+
+        Text(
+         "${foodLogGroup.size} record(s) · " +
+                 "Last recorded ${foodLogLatest.date}",
+         style = MaterialTheme.typography.labelSmall,
+         color = c.onSurfaceVariant
+        )
        }
+
+       Icon(
+        Icons.Default.ChevronRight,
+        contentDescription = "View history",
+        tint = c.onSurfaceVariant
+       )
       }
      }
     }
@@ -282,19 +374,47 @@ fun WasteLogScreen(
   }
  }
 
- viewing?.let { r ->
-  FoodLogDetailScreen(
-   selected = r,
-   history = vm.records
-    .filter { it.foodName.equals(r.foodName, ignoreCase = true) }
-    .sortedByDescending { it.date },
-   onBack = { viewing = null },
-   onEdit = { rec -> viewing = null; onEdit(rec) },
-   onDelete = { rec -> deleting = rec }
-  )
- }
 
- deleting?.let { r ->
+viewing?.let { r ->
+
+ val foodLogHistory = vm.records
+  .filter {
+   it.foodName.trim().equals(
+    r.foodName.trim(),
+    ignoreCase = true
+   )
+  }
+  .sortedWith(
+   compareByDescending<FoodLog> { it.date }
+    .thenByDescending { it.createdAt.orEmpty() }
+    .thenByDescending { it.id ?: 0L }
+  )
+
+ if (foodLogHistory.isNotEmpty()) {
+
+  FoodLogDetailScreen(
+   selected = foodLogHistory.first(),
+   history = foodLogHistory,
+   onBack = { viewing = null },
+   onEdit = { rec ->
+    viewing = null
+    onEdit(rec)
+   },
+   onDelete = { rec ->
+    deleting = rec
+   }
+  )
+
+ } else {
+
+  LaunchedEffect(r) {
+   viewing = null
+  }
+ }
+}
+
+
+deleting?.let { r ->
   DeleteDialog(
    onConfirm = { vm.delete(r); deleting = null },
    onCancel = { deleting = null }

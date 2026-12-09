@@ -72,6 +72,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.input.KeyboardType
+import com.example.smartpantry.model.allowedUnitsForCategory
 
 private val shownDate = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
@@ -90,7 +91,7 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
     var name by rememberSaveable { mutableStateOf(initial?.foodName ?: "") }
     var cat by rememberSaveable { mutableStateOf(initial?.category ?: "") }
     var qty by rememberSaveable { mutableStateOf(initial?.quantity?.toString() ?: "") }
-    var unit by rememberSaveable { mutableStateOf(initial?.unit ?: "kg") }
+    var unit by rememberSaveable { mutableStateOf(initial?.unit ?: "") }
     var dateText by rememberSaveable { mutableStateOf(initial?.date ?: LocalDate.now().toString()) }
     val date = LocalDate.parse(dateText)
     var notes by rememberSaveable { mutableStateOf(initial?.notes ?: "") }
@@ -132,9 +133,44 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
     }
 
 
-    val matched = ingredients.firstOrNull { it.ingredientName.equals(name.trim(), ignoreCase = true) }
-    val lockedCat = matched?.category?.takeIf { it.isNotBlank() }
-    LaunchedEffect(lockedCat) { if (lockedCat != null) cat = lockedCat }
+
+    fun updateFoodLogCategory(newCategory: String) {
+
+        if (cat != newCategory) {
+            resetWasteCost()
+            cat = newCategory
+        }
+
+        if (unit !in allowedUnitsForCategory(newCategory)) {
+
+            if (unit.isNotBlank()) {
+                resetWasteCost()
+                qty = ""
+            }
+
+            unit = ""
+        }
+    }
+
+    val matched = ingredients.firstOrNull {
+        it.ingredientName.equals(
+            name.trim(),
+            ignoreCase = true
+        )
+    }
+
+    val lockedCat = matched?.category?.takeIf {
+        it.isNotBlank()
+    }
+
+    val foodLogAllowedUnits =
+        allowedUnitsForCategory(lockedCat ?: cat)
+
+    LaunchedEffect(lockedCat) {
+        if (lockedCat != null) {
+            updateFoodLogCategory(lockedCat)
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // title row with back button
@@ -178,13 +214,36 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                 )
                 ExposedDropdownMenu(nameOpen && matches.isNotEmpty(), { nameOpen = false }) {
                     matches.forEach { ing ->
-                        DropdownMenuItem({ Text(ing.ingredientName) }, {
-                            resetWasteCost()
-                            name = ing.ingredientName
-                            ing.category?.takeIf { it.isNotBlank() }?.let { cat = it }
-                            ing.unit?.takeIf { it in UNITS }?.let { unit = it }
-                            nameOpen = false
-                        })
+
+                        DropdownMenuItem(
+                            { Text(ing.ingredientName) },
+                            {
+                                resetWasteCost()
+
+                                name = ing.ingredientName
+
+                                updateFoodLogCategory(
+                                    ing.category.orEmpty()
+                                )
+
+                                val foodLogIngredientUnit = ing.unit
+
+                                if (
+                                    foodLogIngredientUnit != null &&
+                                    foodLogIngredientUnit in allowedUnitsForCategory(cat)
+                                ) {
+
+                                    if (unit != foodLogIngredientUnit) {
+                                        qty = ""
+                                    }
+
+                                    unit = foodLogIngredientUnit
+                                }
+
+                                nameOpen = false
+                            }
+                        )
+
                     }
                 }
             }
@@ -192,7 +251,16 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
         Labelled("Category") {
-            Dropdown(cat, "Select category", (CATEGORIES + listOfNotNull(lockedCat)).distinct(), Modifier.fillMaxWidth(), enabled = lockedCat == null) { cat = it }
+            Dropdown(
+                value = cat,
+                placeholder = "Select category",
+                options = (CATEGORIES + listOfNotNull(lockedCat)).distinct(),
+                modifier = Modifier.fillMaxWidth(),
+                enabled = lockedCat == null
+            ) {
+                updateFoodLogCategory(it)
+            }
+
             if (lockedCat != null) Text("Set by the ingredient, can't be changed.",
                 style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
@@ -219,14 +287,29 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                 }
             }
 
+
             Column(Modifier.weight(0.6f)) {
+
                 Labelled("Unit") {
-                    Dropdown(unit, "Unit", UNITS) {
-                        if (unit != it) resetWasteCost()
+
+                    Dropdown(
+                        value = unit.takeIf {
+                            it in foodLogAllowedUnits
+                        } ?: "",
+                        placeholder = "Unit",
+                        options = foodLogAllowedUnits,
+                        enabled = foodLogAllowedUnits.isNotEmpty()
+                    ) {
+
+                        if (unit != it) {
+                            resetWasteCost()
+                        }
+
                         unit = it
                     }
                 }
             }
+
         }
 
 
@@ -273,7 +356,10 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !foodLogCostUnknown &&
-                            !vm.foodLogAiEstimating
+                            !vm.foodLogAiEstimating &&
+                            name.isNotBlank() &&
+                            unit in foodLogAllowedUnits &&
+                            qty.toDoubleOrNull()?.let { it.isFinite() && it > 0.0 } == true
                 ) {
 
                     if (vm.foodLogAiEstimating) {

@@ -31,6 +31,50 @@ val CATEGORIES = listOf(
     "Frozen Foods", "Beverages", "Other"
 )
 
+
+fun allowedUnitsForCategory(category: String): List<String> {
+    return when (category.trim()) {
+
+        "Vegetable", "Fruit" ->
+            listOf("g", "kg", "pcs", "bag", "bunch")
+
+        "Meat", "Poultry", "Seafood" ->
+            listOf("g", "kg", "pcs")
+
+        "Dairy & Eggs" ->
+            listOf("g", "kg", "mL", "L", "pcs", "carton")
+
+        "Grains & Noodles", "Legumes & Nuts" ->
+            listOf("g", "kg", "bag")
+
+        "Oils & Fats" ->
+            listOf("g", "kg", "mL", "L")
+
+        "Spices & Herbs" ->
+            listOf("g", "kg", "bunch")
+
+        "Condiments & Sauces" ->
+            listOf("g", "kg", "mL", "L")
+
+        "Baking & Sweeteners" ->
+            listOf("g", "kg", "mL", "L", "bag")
+
+        "Canned & Jarred" ->
+            listOf("g", "kg", "mL", "L", "pcs")
+
+        "Frozen Foods" ->
+            listOf("g", "kg", "pcs", "bag")
+
+        "Beverages" ->
+            listOf("mL", "L", "pcs", "carton")
+
+        "Other" -> UNITS
+
+        else -> emptyList()
+    }
+}
+
+
 /** quantity in g / mL / pcs so kg and L can be added to g and mL */
 fun FoodLog.base() = if (unit == "kg" || unit == "L") quantity * 1000 else quantity
 
@@ -99,17 +143,50 @@ fun List<FoodLog>.unknownCostCount(): Int =
         it.type == "Wasted" && it.wastedCost == null
     }
 
-/** FN-F-C-2: returns an error message, or null if valid */
-fun validate(type: String, name: String, cat: String, qty: String, unit: String, date: String): String? {
-    val d = runCatching { LocalDate.parse(date) }.getOrNull()
+
+fun validate(
+    type: String,
+    name: String,
+    cat: String,
+    qty: String,
+    unit: String,
+    date: String
+): String? {
+
+    val d = runCatching {
+        LocalDate.parse(date)
+    }.getOrNull()
+
+    val foodLogQuantity = qty.toDoubleOrNull()
+
     return when {
-        type !in listOf("Consumed", "Wasted") -> "Select record type"
-        name.isBlank() -> "Enter food name"
-        cat.isBlank() -> "Select food category"
-        (qty.toDoubleOrNull() ?: 0.0) <= 0.0 -> "Quantity must be greater than 0.00"
-        unit !in UNITS -> "Select a unit"
-        d == null -> "Date must be yyyy-MM-dd"
-        d.isAfter(LocalDate.now()) -> "Date cannot be in the future"
+
+        type !in listOf("Consumed", "Wasted") ->
+            "Select record type"
+
+        name.isBlank() ->
+            "Enter food name"
+
+        cat !in CATEGORIES ->
+            "Select food category"
+
+        foodLogQuantity == null ||
+                !foodLogQuantity.isFinite() ||
+                foodLogQuantity <= 0.0 ->
+            "Quantity must be greater than 0.00"
+
+        unit !in UNITS ->
+            "Select a unit"
+
+        unit !in allowedUnitsForCategory(cat) ->
+            "Select a valid unit for $cat"
+
+        d == null ->
+            "Date must be yyyy-MM-dd"
+
+        d.isAfter(LocalDate.now()) ->
+            "Date cannot be in the future"
+
         else -> null
     }
 }

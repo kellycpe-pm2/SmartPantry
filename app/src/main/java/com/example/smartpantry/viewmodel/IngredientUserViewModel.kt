@@ -20,6 +20,7 @@ import com.example.smartpantry.storage.remote.supabase
 import com.example.smartpantry.storage.remote.updateIngredientUser
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
+import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -34,6 +35,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.util.Calendar
 import kotlin.math.abs
 
@@ -469,6 +472,44 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+
+    private suspend fun recordFoodConsumption(
+        foodName: String,
+        category: String,
+        quantity: Double,
+        unit: String
+    ): Boolean {
+
+        return try {
+
+            supabase.postgrest.rpc(
+                "log_consumption",
+                buildJsonObject {
+                    put("p_name", foodName)
+                    put("p_category", category)
+                    put("p_qty", quantity)
+                    put("p_unit", unit)
+                    put("p_batch", kotlinx.serialization.json.JsonNull)
+                }
+            )
+
+            true
+
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+
+        } catch (e: Exception) {
+
+            Log.e(
+                "FoodLog",
+                "Failed to record consumption for $foodName",
+                e
+            )
+
+            false
+        }
+    }
+
     fun useInventoryAmount(
         item: IngredientUser,
         amountToUse: Double,
@@ -518,6 +559,34 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 val remaining = normalizeQty(rawRemaining)
                 val isFinished = remaining <= BATCH_DONE_EPSILON
 
+
+                val foodLogName = catalogMatch?.ingredientName
+                    ?.takeIf { it.isNotBlank() }
+
+                val foodLogCategory = catalogMatch?.category
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "Other"
+
+                val foodLogQuantity = if (isFinished) {
+                    currentQuantity
+                } else {
+                    currentQuantity - remaining
+                }
+
+                val foodLogUnit = batchUnit
+
+                if (
+                    foodLogName == null ||
+                    !foodLogQuantity.isFinite() ||
+                    foodLogQuantity <= 0.0 ||
+                    foodLogUnit !in com.example.smartpantry.model.UNITS
+                ) {
+                    withContext(Dispatchers.Main) {
+                        onResult("Invalid consumption information.", false)
+                    }
+                    return@launch
+                }
+
                 if (isFinished) {
                     if (itemId < 0L) {
                         dao.deleteById(itemId)
@@ -530,9 +599,28 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
                     if (isDeviceOnline(getApplication())) {
                         try {
+
                             deleteIngredientUser(itemId)
                             dao.deleteById(itemId)
-                            withContext(Dispatchers.Main) { onResult("Batch finished and removed.", true) }
+
+                            val foodLogSaved = recordFoodConsumption(
+                                foodName = foodLogName,
+                                category = foodLogCategory,
+                                quantity = foodLogQuantity,
+                                unit = foodLogUnit
+                            )
+
+                            withContext(Dispatchers.Main) {
+                                onResult(
+                                    if (foodLogSaved) {
+                                        "Batch finished and recorded in Food Log."
+                                    } else {
+                                        "Batch removed, but Food Log recording failed."
+                                    },
+                                    foodLogSaved
+                                )
+                            }
+
                             NotificationHelper.triggerImmediateCheck(getApplication())
                             return@launch
                         } catch (e: Exception) {
@@ -559,17 +647,33 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         updateIngredientUser(itemId, updatedItem)
                         dao.insert(updatedItem.toEntity().copy(syncState = "synced"))
+
+                        val foodLogSaved = recordFoodConsumption(
+                            foodName = foodLogName,
+                            category = foodLogCategory,
+                            quantity = foodLogQuantity,
+                            unit = foodLogUnit
+                        )
+
                         val usedLabel = if (!inputUnit.equals(batchUnit, ignoreCase = true)) {
                             "$amountToUse $inputUnit (${UnitConversionHelper.formatQuantity(convertedUsed)} $batchUnit)"
                         } else {
                             "$amountToUse $batchUnit"
                         }
+
                         withContext(Dispatchers.Main) {
                             onResult(
-                                "Used $usedLabel. Remaining: ${UnitConversionHelper.formatQuantity(remaining)} $batchUnit.",
-                                true
+                                if (foodLogSaved) {
+                                    "Used $usedLabel. Remaining: " +
+                                            "${UnitConversionHelper.formatQuantity(remaining)} " +
+                                            "$batchUnit. Recorded in Food Log."
+                                } else {
+                                    "Inventory updated, but Food Log recording failed."
+                                },
+                                foodLogSaved
                             )
                         }
+
                         NotificationHelper.triggerImmediateCheck(getApplication())
                         return@launch
                     } catch (e: Exception) {

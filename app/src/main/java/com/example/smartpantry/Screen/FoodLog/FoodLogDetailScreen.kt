@@ -21,6 +21,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.smartpantry.model.FoodLog
+import com.example.smartpantry.model.costText
+import com.example.smartpantry.model.totalText
+import java.util.Locale
 
 private val Red = Color(0xFFD32F2F)
 private val Green = Color(0xFF2E7D32)
@@ -33,9 +36,27 @@ fun FoodLogDetailScreen(
     onEdit: (FoodLog) -> Unit,
     onDelete: (FoodLog) -> Unit
 ) {
-    val consumed = history.count { it.type != "Wasted" }
-    val wasted = history.count { it.type == "Wasted" }
-    val cost = history.filter { it.type == "Wasted" }.sumOf { it.wastedCost ?: 0.0 }
+
+    val consumed = history.count {
+        it.type == "Consumed"
+    }
+
+    val wasted = history.count {
+        it.type == "Wasted"
+    }
+
+    val foodLogWastedRecords = history.filter {
+        it.type == "Wasted"
+    }
+
+    val foodLogTotalCost =
+        foodLogWastedRecords.costText()
+
+    val foodLogUnknownCostCount =
+        foodLogWastedRecords.count {
+            it.wastedCost == null
+        }
+
 
     Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -55,44 +76,91 @@ fun FoodLogDetailScreen(
                             Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                                 Stat("Consumed", "$consumed", Green)
                                 Stat("Wasted", "$wasted", Red)
-                                Stat("Wasted cost", "RM %.2f".format(cost), Red)
+                                Stat("Wasted cost", foodLogTotalCost, Red)
                             }
                         }
+
+                        if (foodLogUnknownCostCount > 0) {
+
+                            Spacer(Modifier.height(6.dp))
+
+                            Text(
+                                "$foodLogUnknownCostCount record(s) with unknown cost. " +
+                                        "Total includes known costs only.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         Spacer(Modifier.height(6.dp))
-                        Text("History", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+
                         Text(
-                            "Only manual records can be edited or deleted. Auto records come from your pantry.",
+                            "History",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+
+                        Text(
+                            "Only manual records can be edited or deleted.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    items(history) { r ->
+                    items(
+                        history,
+                        key = { it.id ?: it.hashCode() }
+                    ) { r ->
                         val isWasted = r.type == "Wasted"
                         val accent = if (isWasted) Red else Green
-                        val highlight = r == selected
                         Card(
                             Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (highlight) accent.copy(alpha = 0.08f)
-                                else MaterialTheme.colorScheme.surface
+                                containerColor = MaterialTheme.colorScheme.surface
                             )
                         ) {
                             Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(r.date.toString(), fontWeight = FontWeight.Medium, fontSize = 14.sp)
+
                                     Text(
-                                        (if (r.isAuto) "Auto · from pantry" else "Manual") +
-                                                (r.notes?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                                        text = if (r.isAuto) {
+                                            if (isWasted) {
+                                                "Automatic · Expired inventory"
+                                            } else {
+                                                "Automatic · Inventory usage"
+                                            }
+                                        } else {
+                                            "Manual" +
+                                                    (r.notes?.takeIf { it.isNotBlank() }
+                                                        ?.let { " · $it" } ?: "")
+                                        },
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    Text("${r.quantity} ${r.unit}", color = accent,
-                                        fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(
+                                        text = listOf(r).totalText(),
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+
+                                    if (isWasted) {
+
+                                        Text(
+                                            r.wastedCost?.let {
+                                                "RM %.2f".format(Locale.US, it)
+                                            } ?: "Unknown cost",
+                                            color = accent,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+
                                     Text(
                                         if (isWasted) "Wasted" else "Consumed",
                                         color = accent, fontSize = 11.sp,
