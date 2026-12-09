@@ -19,6 +19,7 @@ import com.example.smartpantry.model.rows
 import com.example.smartpantry.model.str
 import com.example.smartpantry.model.words
 import com.example.smartpantry.storage.local.AppDatabase
+import com.example.smartpantry.storage.local.toModel
 import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.remote.createIngredient
 import kotlinx.coroutines.CancellationException
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
+import java.io.File
 import java.util.UUID
 
 class CommunityViewModel(
@@ -301,12 +303,17 @@ class CommunityViewModel(
             _feedIssue.value = null
             _catalogIssue.value = null
             _offlineFeedMessage.value = null
-            var readingCatalog = false
             try {
                 if (isDeviceOffline(getApplication<Application>())) {
                     showOfflineFeed(mode, search, category, filters)
-                    readingCatalog = true
-                    loadCatalogFromLocalDb()
+                    try {
+                        loadCatalogFromLocalDb()
+                    } catch (t: Exception) {
+                        if (t is CancellationException) throw t
+                        if (owner == userId) {
+                            _catalogIssue.value = presentationFailure(t, "Recipe catalogue")
+                        }
+                    }
                     return@launch
                 }
                 val result = repo.call("feed", buildJsonObject {
@@ -327,18 +334,22 @@ class CommunityViewModel(
                 if (search.isBlank() && category == "All" && filters.isEmpty()) readCache.feeds[mode] = _posts.value
                 page = targetPage
                 _more.value = rows.size == 30
-                readingCatalog = true
-                val data = repo.call("catalog")
-                if (owner != userId) return@launch
-                _catalog.value = data.rows("ingredients")
-                _mine.value = data.rows("recipes")
+
+                try {
+                    val data = repo.call("catalog")
+                    if (owner != userId) return@launch
+                    _catalog.value = data.rows("ingredients")
+                    _mine.value = data.rows("recipes")
+                } catch (t: Exception) {
+                    if (t is CancellationException) throw t
+                    if (owner != userId) return@launch
+                    _catalogIssue.value = presentationFailure(t, "Recipe catalogue")
+                }
             } catch (t: Exception) {
                 if (t is CancellationException) throw t
                 if (owner != userId) return@launch
-                val issue = presentationFailure(t, if (readingCatalog) "Recipe catalogue" else "Community feed")
-                if (readingCatalog) {
-                    _catalogIssue.value = issue
-                } else if (issue == FeedbackFailure.OFFLINE) {
+                val issue = presentationFailure(t, "Community feed")
+                if (issue == FeedbackFailure.OFFLINE) {
                     showOfflineFeed(mode, search, category, filters)
                 } else {
                     _feedIssue.value = issue
@@ -644,8 +655,68 @@ class CommunityViewModel(
         loadRecommendations()
     }
 
+    private suspend fun buildLocalDraft(recipeId: Long): RecipeDraft? {
+        val ctx = getApplication<Application>()
+        val db = AppDatabase.get(ctx)
+        val row = withContext(Dispatchers.IO) { db.recipeDao().getById(recipeId) } ?: return null
+        val ings = withContext(Dispatchers.IO) { db.recipeIngredientDao().getIngredientsForRecipeOnce(recipeId) }
+        val uid = userId
+        val masters = withContext(Dispatchers.IO) {
+            val u = if (uid.isNotBlank()) db.ingredientDao().getAllForUser(uid) else emptyList()
+            (u.ifEmpty { db.ingredientDao().getAll() }).associateBy { it.ingredientId }
+        }
+        val model = row.toModel()
+        return RecipeDraft(
+            recipeId = recipeId,
+            title = model.recipeName,
+            category = model.recipeCategory.orEmpty().ifBlank { "Unspecified" },
+            description = cleanInput(model.description.orEmpty(), 5000),
+            videoUrl = model.cookingVideoUrl.orEmpty(),
+            mealTypes = model.mealTypes,
+            stepTimers = (model.stepTimers as? JsonArray)?.map { (it as? JsonPrimitive)?.intOrNull }.orEmpty(),
+            image = model.localRecipeImage?.takeIf { File(it).exists() } ?: model.recipeImage.orEmpty(),
+            vegan = model.isVegan ?: false,
+            cuisine = model.cuisine.orEmpty(),
+            dishType = model.dishType.orEmpty(),
+            dietary = model.dietaryPreference ?: if (model.isVegan == true) "Vegan" else "Unspecified",
+            publish = false,
+            wasPublished = false,
+            ingredients = ings.map { item ->
+                val m = masters[item.ingredientId]
+                DraftIngredient(
+                    id = item.ingredientId,
+                    name = m?.ingredientName ?: "Ingredient #${item.ingredientId}",
+                    quantity = quantityText(item.quantity ?: 1.0),
+                    unit = normalizedUnit(item.unit.orEmpty().ifBlank { "pcs" }),
+                    image = m?.image.orEmpty()
+                )
+            },
+            steps = model.cookingSteps.map { cleanInput(it, 500) }.ifEmpty { listOf("") }
+        )
+    }
+
     fun openDraft(id: Long, ready: () -> Unit) = mutate {
-        val r = repo.call("draft", buildJsonObject { put("recipeId", id) })
+        if (isDeviceOffline(getApplication<Application>())) {
+            val localDraft = buildLocalDraft(id)
+                ?: throw IllegalStateException("Connect to the internet to load this recipe.")
+            editDraft(localDraft)
+            ready()
+            return@mutate
+        }
+        val r = try {
+            repo.call("draft", buildJsonObject { put("recipeId", id) })
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (isDeviceOffline(getApplication<Application>())) {
+                val localDraft = buildLocalDraft(id)
+                if (localDraft != null) {
+                    editDraft(localDraft)
+                    ready()
+                    return@mutate
+                }
+            }
+            throw t
+        }
         editDraft(
             RecipeDraft(
                 recipeId = id,

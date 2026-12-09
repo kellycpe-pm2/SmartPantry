@@ -67,4 +67,10 @@ interface RecipeDao {
         deleteById(localId)
         insert(remote)
     }
+
+    @Transaction
+    suspend fun deleteRecipeAndIngredients(recipeId: Long, ingredientDao: Recipe_IngredientDao) {
+        ingredientDao.deleteByRecipe(recipeId)
+        deleteById(recipeId)
+    }
 }

@@ -1,5 +1,8 @@
 package com.example.smartpantry.Screen.IngredientUI
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -30,13 +33,20 @@ import com.example.smartpantry.Ai.GeminiScanHelper
 import com.example.smartpantry.Ai.IngredientAiAssistantDialog
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
-import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.viewmodel.IngredientViewModel
 import kotlinx.coroutines.launch
 
-// DELETED: private fun convertEditIngredientQuantity(...)
+private fun hasInternetForEditPublish(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return false
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,6 +56,7 @@ fun EditIngredientScreen(
     vm: IngredientViewModel = viewModel()
 ) {
     val cs = MaterialTheme.colorScheme
+    val palette = spSemanticPalette()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -110,10 +121,10 @@ fun EditIngredientScreen(
     }
     var unit by remember(original) { mutableStateOf(original?.unit.orEmpty()) }
     var minExpiry by remember(original) {
-        mutableStateOf(original?.minExpiredDuration?.toInt()?.takeIf { it > 0 }?.toString().orEmpty())
+        mutableStateOf(original?.minExpiredDuration?.toInt()?.takeIf { it >= 0 }?.toString().orEmpty())
     }
     var maxExpiry by remember(original) {
-        mutableStateOf(original?.maxExpiredDuration?.toInt()?.takeIf { it > 0 }?.toString().orEmpty())
+        mutableStateOf(original?.maxExpiredDuration?.toInt()?.takeIf { it >= 0 }?.toString().orEmpty())
     }
     var description by remember(original) { mutableStateOf(original?.description.orEmpty()) }
     var imagePath by remember(original) {
@@ -124,6 +135,7 @@ fun EditIngredientScreen(
     var isSaving by remember { mutableStateOf(false) }
     var isScanningImage by remember { mutableStateOf(false) }
     var scanErrorMessage by remember { mutableStateOf<String?>(null) }
+    var offlinePublishPopup by remember { mutableStateOf<String?>(null) }
 
     var nameError by remember { mutableStateOf<String?>(null) }
     var quantityError by remember { mutableStateOf<String?>(null) }
@@ -131,6 +143,14 @@ fun EditIngredientScreen(
     var minExpiryError by remember { mutableStateOf<String?>(null) }
     var maxExpiryError by remember { mutableStateOf<String?>(null) }
     var descriptionError by remember { mutableStateOf<String?>(null) }
+
+    val isOnline = remember(context) { hasInternetForEditPublish(context) }
+
+    LaunchedEffect(isOnline) {
+        if (!isOnline) {
+            isPrivate = true
+        }
+    }
 
     val handleBack: () -> Unit = {
         if (!isSaving && !isScanningImage) {
@@ -174,8 +194,8 @@ fun EditIngredientScreen(
                     }
                     unit = GeminiScanHelper.sanitizeAllowedUnit(scanned.unit)
                     weight = quantityText(scanned.quantity)
-                    scanned.minExpiredDays?.let { minExpiry = it.coerceIn(1, 3650).toString() }
-                    scanned.maxExpiredDays?.let { maxExpiry = it.coerceIn(1, 3650).toString() }
+                    scanned.minExpiredDays?.let { minExpiry = it.coerceIn(0, 3650).toString() }
+                    scanned.maxExpiredDays?.let { maxExpiry = it.coerceIn(0, 3650).toString() }
                     if (scanned.description.isNotBlank()) {
                         description = CommunityAlignedIngredientValidator.sanitizeDescription(scanned.description)
                     }
@@ -229,6 +249,20 @@ fun EditIngredientScreen(
         }
     }
 
+    if (offlinePublishPopup != null) {
+        AlertDialog(
+            onDismissRequest = { offlinePublishPopup = null },
+            icon = { Icon(Icons.Default.WifiOff, null, tint = palette.dangerFg) },
+            title = { Text("Cannot Publish Offline", fontWeight = FontWeight.Bold) },
+            text = { Text(offlinePublishPopup.orEmpty()) },
+            confirmButton = {
+                TextButton(onClick = { offlinePublishPopup = null }) {
+                    Text("OK", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     if (aiState.aiDialogVisible) {
         IngredientAiAssistantDialog(
             state = aiState,
@@ -262,6 +296,12 @@ fun EditIngredientScreen(
     }
 
     fun validateForm(): Boolean {
+        if (!isPrivate && !hasInternetForEditPublish(context)) {
+            isPrivate = true
+            offlinePublishPopup = "Cannot publish to community because there is no internet connection."
+            return false
+        }
+
         val cleanUnit = GeminiScanHelper.sanitizeAllowedUnit(unit).takeIf { unit.isNotBlank() }.orEmpty()
         val coreCheck = CommunityAlignedIngredientValidator.validate(
             rawName = name,
@@ -294,15 +334,15 @@ fun EditIngredientScreen(
 
         minExpiryError = when {
             minExpiry.isBlank() -> "Min days required"
-            minD == null || minD < 1 -> "Must be >= 1 day"
-            minD > 3650 -> "Max 3,650 days"
+            minD == null || minD < 0 -> "Cannot be < 0"
+            minD > 3650 -> "Cannot be > 3650"
             else -> null
         }
 
         maxExpiryError = when {
             maxExpiry.isBlank() -> "Max days required"
-            maxD == null || maxD < 1 -> "Must be >= 1 day"
-            maxD > 3650 -> "Max 3,650 days"
+            maxD == null || maxD < 0 -> "Cannot be < 0"
+            maxD > 3650 -> "Cannot be > 3650"
             minD != null && maxD < minD -> "Must be >= min ($minD)"
             else -> null
         }
@@ -479,7 +519,6 @@ fun EditIngredientScreen(
                         }
                     }
 
-                    // Scan button directly below image field
                     OutlinedButton(
                         onClick = { runScanOnUploadedImage(imagePath) },
                         enabled = !isSaving && !isScanningImage && imagePath.isNotBlank(),
@@ -609,11 +648,11 @@ fun EditIngredientScreen(
                                 label = "Min Shelf Life (days) *",
                                 value = minExpiry,
                                 onValueChange = {
-                                    minExpiry = it.filter(Char::isDigit).take(4)
+                                    minExpiry = it.filter(Char::isDigit).take(5)
                                     minExpiryError = null
                                     maxExpiryError = null
                                 },
-                                placeholder = "Min days (1–3650)",
+                                placeholder = "Min days (0–3650)",
                                 keyboardType = KeyboardType.Number,
                                 errorText = minExpiryError
                             )
@@ -623,11 +662,11 @@ fun EditIngredientScreen(
                                 label = "Max Shelf Life (days) *",
                                 value = maxExpiry,
                                 onValueChange = {
-                                    maxExpiry = it.filter(Char::isDigit).take(4)
+                                    maxExpiry = it.filter(Char::isDigit).take(5)
                                     minExpiryError = null
                                     maxExpiryError = null
                                 },
-                                placeholder = "Max days (1–3650)",
+                                placeholder = "Max days (0–3650)",
                                 keyboardType = KeyboardType.Number,
                                 errorText = maxExpiryError
                             )
@@ -652,6 +691,12 @@ fun EditIngredientScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(cs.surfaceVariant.copy(alpha = 0.45f))
+                            .clickable {
+                                if (!hasInternetForEditPublish(context)) {
+                                    isPrivate = true
+                                    offlinePublishPopup = "Cannot publish to community because there is no internet connection."
+                                }
+                            }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -664,14 +709,24 @@ fun EditIngredientScreen(
                                 color = cs.onSurface
                             )
                             Text(
-                                text = if (isPrivate) "Only visible to you" else "Visible to community",
+                                text = if (!isOnline) "Offline: publishing to community is blocked"
+                                else if (isPrivate) "Only visible to you"
+                                else "Visible to community",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant
+                                color = if (!isOnline) palette.dangerFg else cs.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = isPrivate,
-                            onCheckedChange = { isPrivate = it },
+                            enabled = isOnline,
+                            onCheckedChange = { wantPrivate ->
+                                if (!wantPrivate && !hasInternetForEditPublish(context)) {
+                                    isPrivate = true
+                                    offlinePublishPopup = "Cannot publish to community because there is no internet connection."
+                                } else {
+                                    isPrivate = wantPrivate
+                                }
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = cs.primary,
@@ -706,7 +761,7 @@ fun EditIngredientScreen(
                         },
                         minExpiredDuration = minExpiry.trim().toShortOrNull(),
                         maxExpiredDuration = maxExpiry.trim().toShortOrNull(),
-                        isPublish = !isPrivate,
+                        isPublish = !isPrivate && hasInternetForEditPublish(context),
                         updateAt = System.currentTimeMillis()
                     )
                     vm.onImagePicked(null)
