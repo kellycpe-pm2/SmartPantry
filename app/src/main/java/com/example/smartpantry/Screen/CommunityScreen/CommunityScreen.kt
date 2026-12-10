@@ -69,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import java.io.File
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -314,7 +315,6 @@ fun CommunityScreen(
     var longPressedRecipe by remember { mutableStateOf<RecipeActionTarget?>(null) }
     var hiddenRecipeIds by remember { mutableStateOf(setOf<Long>()) }
 
-    // Use-recipe state
     var useRecipeTargetId by remember { mutableStateOf<Long?>(null) }
     var usingWholeRecipe by remember { mutableStateOf(false) }
     var useRecipeFeedback by remember { mutableStateOf<String?>(null) }
@@ -339,6 +339,7 @@ fun CommunityScreen(
     val detail by vm.detail.collectAsState()
     val detailIssue by vm.detailIssue.collectAsState()
     val deviceOffline = rememberDeviceConnectivity().offline
+    val isOnline = !deviceOffline && isDeviceOnline(context)
     val postScroll = rememberLazyListState()
     val favouriteScroll = rememberLazyListState()
     val myScroll = rememberLazyListState()
@@ -415,7 +416,7 @@ fun CommunityScreen(
     LaunchedEffect(screen, postId) {
         if (screen in listOf("detail", "reviews") && postId > 0L) {
             vm.loadDetail(postId, keepVisible = screen == "reviews" &&
-                (vm.detail.value?.get("post") as? JsonObject)?.long("id") == postId)
+                    (vm.detail.value?.get("post") as? JsonObject)?.long("id") == postId)
         }
     }
 
@@ -621,13 +622,16 @@ fun CommunityScreen(
                         IconButton(onClick = { exportDetails = true }) {
                             Icon(Icons.Default.Share, "Share recipe")
                         }
-                        if (p.str("owner") == vm.userId) {
+                        val editableRecipeId = p.long("recipeId")
+                        if (p.str("owner") == vm.userId && editableRecipeId > 0L) {
                             IconButton(
                                 onClick = {
+                                    vm.clearError()
+                                    recipeVm.clearError()
                                     isEditingExisting = true
-                                    vm.openDraft(p.long("recipeId")) { screen = "editor" }
+                                    vm.openDraft(editableRecipeId) { screen = "editor" }
                                 },
-                                enabled = !isBusy
+                                enabled = !isBusy && isOnline
                             ) {
                                 Icon(Icons.Default.Edit, "Edit recipe")
                             }
@@ -638,13 +642,18 @@ fun CommunityScreen(
                             IconButton(onClick = { exportPrivate = true }) {
                                 Icon(Icons.Default.Share, "Share recipe")
                             }
-                            IconButton(onClick = {
-                                if (vm.draft.value.recipeId != detailDraft.recipeId || !vm.hasDraftChanges()) {
-                                    vm.setEditorDraft(detailDraft)
-                                }
-                                isEditingExisting = true
-                                screen = "editor"
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    vm.clearError()
+                                    recipeVm.clearError()
+                                    if (vm.draft.value.recipeId != detailDraft.recipeId || !vm.hasDraftChanges()) {
+                                        vm.setEditorDraft(detailDraft)
+                                    }
+                                    isEditingExisting = true
+                                    screen = "editor"
+                                },
+                                enabled = !isBusy && isOnline
+                            ) {
                                 Icon(Icons.Default.Edit, "Edit recipe")
                             }
                         }
@@ -672,8 +681,13 @@ fun CommunityScreen(
                         onOpenPost = openPost,
                         onOpenPersonal = openPersonalDetail,
                         onEditRecipe = { row ->
-                            isEditingExisting = true
-                            vm.openDraft(row.long("recipeId")) { screen = "editor" }
+                            val targetId = row.long("recipeId")
+                            if (targetId > 0L) {
+                                vm.clearError()
+                                recipeVm.clearError()
+                                isEditingExisting = true
+                                vm.openDraft(targetId) { screen = "editor" }
+                            }
                         },
                         onRemovePost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); dialog = "unpublish" },
                         onCreate = {
@@ -688,8 +702,12 @@ fun CommunityScreen(
                             }
                         },
                         onEditPersonal = { id ->
-                            isEditingExisting = true
-                            vm.openDraft(id) { screen = "editor" }
+                            if (id > 0L) {
+                                vm.clearError()
+                                recipeVm.clearError()
+                                isEditingExisting = true
+                                vm.openDraft(id) { screen = "editor" }
+                            }
                         },
                         onPublish = publish,
                         onDeletePersonal = { id ->
@@ -863,7 +881,7 @@ fun CommunityScreen(
                                         vm.clearError()
                                         recipeVm.clearError()
                                         isEditingExisting = true
-                                        localRec.recipeId?.let { id -> vm.openDraft(id) { screen = "editor" } }
+                                        localRec.recipeId?.takeIf { it > 0L }?.let { id -> vm.openDraft(id) { screen = "editor" } }
                                     },
                                     onPublish = {
                                         localRec.recipeId?.let { id ->
@@ -911,8 +929,13 @@ fun CommunityScreen(
                                     onMissing = { dialogId = 0; dialog = "missing" },
                                     onShoppingList = onShoppingList,
                                     onEdit = { row ->
-                                        isEditingExisting = true
-                                        vm.openDraft(row.long("recipeId")) { screen = "editor" }
+                                        val editId = row.long("recipeId")
+                                        if (editId > 0L) {
+                                            vm.clearError()
+                                            recipeVm.clearError()
+                                            isEditingExisting = true
+                                            vm.openDraft(editId) { screen = "editor" }
+                                        }
                                     },
                                     onUnpublish = { row ->
                                         dialogId = postId
@@ -1046,6 +1069,15 @@ fun CommunityScreen(
                     color = scheme.onSurfaceVariant
                 )
 
+                if (!isOnline) {
+                    Text(
+                        text = "You’re offline — editing and deleting recipes are disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.dangerFg,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 target.matchInfo?.takeIf { it.missingIngredients.isNotEmpty() }?.let { match ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1081,7 +1113,7 @@ fun CommunityScreen(
                     SpPrimaryGradientButton(
                         text = "Publish to Community",
                         icon = Icons.Default.Public,
-                        enabled = !isBusy && target.recipeId != 0L,
+                        enabled = !isBusy && isOnline && target.recipeId != 0L,
                         onClick = {
                             longPressedRecipe = null
                             if (target.recipeId != 0L) publish(target.recipeId, target.title)
@@ -1091,15 +1123,16 @@ fun CommunityScreen(
 
                 OutlinedButton(
                     onClick = {
+                        val editRecipeId = target.localRecipe?.recipeId ?: target.recipeId
                         longPressedRecipe = null
-                        if (target.recipeId != 0L) {
+                        if (editRecipeId > 0L) {
                             vm.clearError()
                             recipeVm.clearError()
                             isEditingExisting = true
-                            vm.openDraft(target.recipeId) { screen = "editor" }
+                            vm.openDraft(editRecipeId) { screen = "editor" }
                         }
                     },
-                    enabled = !isBusy && target.recipeId != 0L,
+                    enabled = !isBusy && isOnline && ((target.localRecipe?.recipeId ?: target.recipeId) > 0L),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, scheme.outlineVariant)
@@ -1118,7 +1151,7 @@ fun CommunityScreen(
                             dialogTitle = target.title
                             dialog = "unpublish"
                         },
-                        enabled = !isBusy,
+                        enabled = !isBusy && isOnline,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, scheme.outlineVariant)
@@ -1138,7 +1171,7 @@ fun CommunityScreen(
                                 title = target.localRecipe?.recipeName ?: target.title
                             )
                         },
-                        enabled = !isBusy,
+                        enabled = !isBusy && isOnline,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.dangerFg),
                         border = BorderStroke(1.dp, palette.dangerBg),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -1862,6 +1895,26 @@ private fun RecipeEditor(
         }
     }
 
+    fun normalizeDraftUnits(source: RecipeDraft): RecipeDraft {
+        val convertedIngredients = source.ingredients.map { ing ->
+            val canonicalUnit = UnitConversionHelper.canonicalUnitName(ing.unit).ifBlank { "pcs" }
+            val parsedQty = ing.quantity.trim().replace(',', '.').toDoubleOrNull()
+            val cleanQty = if (parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0) {
+                BigDecimal.valueOf(parsedQty)
+                    .setScale(4, RoundingMode.HALF_UP)
+                    .stripTrailingZeros()
+                    .toPlainString()
+            } else {
+                ing.quantity.trim()
+            }
+            ing.copy(
+                quantity = cleanQty,
+                unit = canonicalUnit
+            )
+        }
+        return source.copy(ingredients = convertedIngredients)
+    }
+
     fun executeSave() {
         if (vmBusy || recipeBusy || localSubmitting) return
         if ((draft.publish || draft.wasPublished) && isDeviceOffline(context)) {
@@ -1875,7 +1928,9 @@ private fun RecipeEditor(
             else -> 0L
         }
         val effectiveEditing = isEditingExisting || resolvedId != 0L
-        val cleanDraft = draft.copy(recipeId = if (effectiveEditing) resolvedId else 0L)
+        val cleanDraft = normalizeDraftUnits(
+            draft.copy(recipeId = if (effectiveEditing) resolvedId else 0L)
+        )
         scope.launch {
             try {
                 if (vm.saveVisibilityOnly(cleanDraft)) {
@@ -3300,7 +3355,7 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
             if (offline || detailIssue != null) {
                 FeedbackBanner(
                     title = if (offline) "You’re offline. Showing previously loaded reviews."
-                        else "Couldn’t refresh comments and ratings.",
+                    else "Couldn’t refresh comments and ratings.",
                     failure = if (offline) FeedbackFailure.OFFLINE else detailIssue,
                     actionLabel = if (offline) null else "Retry",
                     enabled = !loading && !busy,
@@ -3491,7 +3546,6 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                 onValueChange = {
                     val cleaned = cleanInput(it, 1000, 6)
                     commentLimitReached = cleaned.length == 1000
-                    // A truncated surrogate pair would produce invalid request text.
                     text = if (cleaned.lastOrNull()?.isHighSurrogate() == true) cleaned.dropLast(1) else cleaned
                     commentIssue = null
                 },
