@@ -16,11 +16,11 @@ data class FoodLog(
     @SerialName("record_date") val date: String,                 // yyyy-MM-dd
     @SerialName("food_log_notes") val notes: String? = null,
     @SerialName("wasted_cost") val wastedCost: Double? = null,
-    @SerialName("food_log_cost_source")
-    val foodLogCostSource: String = "auto",
+    @SerialName("food_log_cost_source") val foodLogCostSource: String = "auto",
     @SerialName("ingredient_user_id") val ingredientUserId: Long? = null,
     @SerialName("is_auto") val isAuto: Boolean = false,
-    @SerialName("food_log_created_at") val createdAt: String? = null    // set by database, read-only
+    @SerialName("food_log_created_at") val createdAt: String? = null,
+    @SerialName("food_log_event_id") val foodLogEventId: String? = null
 )
 
 val UNITS = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")

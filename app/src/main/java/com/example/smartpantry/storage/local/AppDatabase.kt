@@ -15,8 +15,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecipeEntity::class,
         RecipeIngredientEntity::class,
         FoodLogEntity::class,
+        PendingConsumptionEntity::class
     ],
-    version = 14,
+    version = 16,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -26,6 +27,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun recipeDao(): RecipeDao
     abstract fun recipeIngredientDao(): Recipe_IngredientDao
     abstract fun foodLogDao(): FoodLogDao
+    abstract fun pendingConsumptionDao(): PendingConsumptionDao
 
     companion object {
 
@@ -42,7 +44,9 @@ abstract class AppDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_11_13,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .build()
                     .also { INSTANCE = it }
@@ -73,6 +77,45 @@ abstract class AppDatabase : RoomDatabase() {
                 )
             }
         }
+
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+
+                db.execSQL(
+                    """
+            CREATE TABLE IF NOT EXISTS pending_consumption (
+                food_log_event_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                food_name TEXT NOT NULL,
+                food_category TEXT NOT NULL,
+                food_quantity REAL NOT NULL,
+                unit TEXT NOT NULL,
+                record_date TEXT NOT NULL,
+                food_log_created_at TEXT NOT NULL,
+                PRIMARY KEY(food_log_event_id)
+            )
+            """.trimIndent()
+                )
+            }
+        }
+
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+
+                db.execSQL(
+                    """
+            ALTER TABLE food_log
+            ADD COLUMN food_log_event_id TEXT
+            """.trimIndent()
+                )
+            }
+        }
+
+
 
         private fun migratePricingAndFoodLog(
             db: SupportSQLiteDatabase
