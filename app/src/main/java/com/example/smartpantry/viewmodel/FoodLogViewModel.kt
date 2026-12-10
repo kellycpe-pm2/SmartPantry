@@ -143,11 +143,15 @@ class FoodLogViewModel(
         fetchMonth()
     }
 
+
     fun refresh() = run {
 
         refreshing = true
 
         try {
+
+            // Display cached records first
+            fetchMonth()
 
             try {
                 FoodLogRepository.syncExpired()
@@ -156,7 +160,11 @@ class FoodLogViewModel(
                 throw e
 
             } catch (e: Exception) {
-                error = "Unable to check expired ingredients."
+                android.util.Log.w(
+                    "FoodLog",
+                    "Expiry synchronisation failed",
+                    e
+                )
             }
 
             syncFoodLog()
@@ -169,6 +177,7 @@ class FoodLogViewModel(
             refreshing = false
         }
     }
+
 
 
     fun cancelWasteCostEstimate() {
@@ -338,12 +347,35 @@ class FoodLogViewModel(
     }
 
     fun delete(r: FoodLog) = run { r.id?.let { FoodLogRepository.delete(it) }; loadMonth() }
-    fun syncExpired() = run(onFailure = { weekFailure = it }) {
+
+    fun syncExpired() = run {
+
         weekFailure = null
-        FoodLogRepository.syncExpired()
-        loadMonth()
+
+        // Display cached records first
+        fetchMonth()
+
+        try {
+            FoodLogRepository.syncExpired()
+
+        } catch (e: CancellationException) {
+            throw e
+
+        } catch (e: Exception) {
+            android.util.Log.w(
+                "FoodLog",
+                "Expiry synchronisation failed",
+                e
+            )
+        }
+
+        syncFoodLog()
+
+        fetchMonth()
+
         loadWeek()
     }
+
 
     fun loadAnalysis(d: Int = days) = run {
 
