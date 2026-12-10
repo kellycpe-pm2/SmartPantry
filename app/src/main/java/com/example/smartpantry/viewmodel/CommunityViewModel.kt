@@ -34,6 +34,14 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import java.util.UUID
 
+internal enum class ReviewAction(val rpc: String, val instruction: String, val confirmation: String) {
+    POST("comment", "post your comment", "Comment posted."),
+    EDIT("comment", "save your comment", "Comment updated."),
+    DELETE("delete_comment", "delete this comment", "Comment deleted."),
+    RATE("rating", "submit your rating", "Rating updated."),
+    LIKE("like", "update this like", "")
+}
+
 class CommunityViewModel(
     application: Application,
     private val saved: SavedStateHandle
@@ -826,6 +834,66 @@ class CommunityViewModel(
         refreshCatalog()
         _notice.value = "Removed from community. Your personal recipe is kept."
         done()
+    }
+
+    internal fun submitReview(
+        action: ReviewAction,
+        postId: Long,
+        payload: JsonObject,
+        onFailure: (String, FeedbackFailure) -> Unit,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_busy.value) return
+        if (isDeviceOffline(getApplication<Application>())) {
+            onFailure("Go online to ${action.instruction}.", FeedbackFailure.OFFLINE)
+            return
+        }
+        val owner = userId
+        val validation = when {
+            owner.isBlank() -> "Sign in to continue."
+            postId <= 0L -> "This community post is no longer available."
+            action == ReviewAction.RATE && payload.long("value") !in 1L..5L -> "Select a star rating to submit."
+            action in setOf(ReviewAction.POST, ReviewAction.EDIT) && payload.str("text").isBlank() -> "Enter a comment."
+            action in setOf(ReviewAction.POST, ReviewAction.EDIT) && payload.str("text").length > 1000 ->
+                "Keep your comment within 1,000 characters."
+            else -> null
+        }
+        if (validation != null) {
+            onFailure(validation, FeedbackFailure.OTHER)
+            return
+        }
+        _busy.value = true
+        viewModelScope.launch {
+            try {
+                repo.call(action.rpc, JsonObject(payload + ("postId" to JsonPrimitive(postId))))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (owner == userId) {
+                    val issue = presentationFailure(error, "Review ${action.name}")
+                    val reason = error.message.orEmpty()
+                    val message = when {
+                        issue == FeedbackFailure.OFFLINE -> "Go online to ${action.instruction}."
+                        issue == FeedbackFailure.SIGN_IN -> "Sign in to continue."
+                        reason.contains("This community post is no longer available", ignoreCase = true) ->
+                            "This community post is no longer available."
+                        reason.contains("comment no longer exists", ignoreCase = true) ||
+                            reason.contains("Only the comment author", ignoreCase = true) ->
+                            "This comment is unavailable or can only be changed by its author."
+                        else -> "Couldn’t ${action.instruction}. Try again."
+                    }
+                    onFailure(message, issue)
+                }
+                return@launch
+            } finally {
+                _busy.value = false
+            }
+            if (owner != userId) return@launch
+            onSuccess()
+            if (_detail.value?.get("post")?.jsonObject?.long("id") == postId) {
+                loadDetail(postId, keepVisible = true)
+            }
+        }
     }
 
     fun action(action: String, postId: Long, extra: JsonObject = buildJsonObject {}, done: () -> Unit = {}) = mutate {

@@ -2,6 +2,7 @@ package com.example.smartpantry.Screen.CommunityScreen
 
 import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.viewmodel.ReviewAction
 import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.core.quantityInputProblem
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
@@ -413,7 +414,8 @@ fun CommunityScreen(
     }
     LaunchedEffect(screen, postId) {
         if (screen in listOf("detail", "reviews") && postId > 0L) {
-            vm.loadDetail(postId)
+            vm.loadDetail(postId, keepVisible = screen == "reviews" &&
+                (vm.detail.value?.get("post") as? JsonObject)?.long("id") == postId)
         }
     }
 
@@ -930,8 +932,19 @@ fun CommunityScreen(
 
                     "reviews" -> {
                         val current = detail?.takeIf { (it["post"] as? JsonObject)?.long("id") == postId }
-                        if (current != null) RecipeReviews(current, vm, Modifier.fillMaxSize(), initialCommentId)
-                        else if (!loading) RecipeDetailFeedback(detailIssue) { vm.loadDetail(postId) }
+                        if (current != null) {
+                            key(postId) { RecipeReviews(current, vm, Modifier.fillMaxSize(), initialCommentId) }
+                        } else if (!loading) {
+                            Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.TopCenter) {
+                                FeedbackBanner(
+                                    title = "Couldn’t load comments and ratings.",
+                                    failure = detailIssue,
+                                    actionLabel = "Retry",
+                                    onAction = { vm.loadDetail(postId) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -3252,10 +3265,21 @@ internal fun UnitDropdown(label: String, value: String, options: List<String>, e
 private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Modifier, focusCommentId: Long = 0) {
     val post = data["post"]!!.jsonObject
     val busy by vm.busy.collectAsState()
+    val loading by vm.loading.collectAsState()
+    val detailIssue by vm.detailIssue.collectAsState()
+    val offline = rememberDeviceConnectivity().offline
+    val currentPostId = post.long("id")
+    var commentIssue by remember { mutableStateOf<Pair<String, FeedbackFailure>?>(null) }
+    var ratingIssue by remember { mutableStateOf<Pair<String, FeedbackFailure>?>(null) }
+    var deleteIssue by remember { mutableStateOf<Pair<String, FeedbackFailure>?>(null) }
+    var likeIssue by remember { mutableStateOf<Triple<Long, String, FeedbackFailure>?>(null) }
+    var commentSuccess by remember { mutableStateOf<String?>(null) }
+    var ratingSuccess by remember { mutableStateOf<String?>(null) }
     val c = MaterialTheme.colorScheme
     var editor by rememberSaveable { mutableStateOf(false) }
     var commentId by rememberSaveable { mutableLongStateOf(0) }
     var text by rememberSaveable { mutableStateOf("") }
+    var commentLimitReached by rememberSaveable { mutableStateOf(false) }
     var rating by rememberSaveable { mutableIntStateOf(0) }
     var commentRequest by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var deleteId by rememberSaveable { mutableLongStateOf(0) }
@@ -3263,7 +3287,9 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
     val reviewScroll = rememberLazyListState()
     LaunchedEffect(focusCommentId, data) {
         val index = data.rows("comments").indexOfFirst { it.long("id") == focusCommentId }
-        if (focusCommentId > 0 && index >= 0) reviewScroll.animateScrollToItem(index + 3)
+        if (focusCommentId > 0 && index >= 0) {
+            reviewScroll.animateScrollToItem(index + 3 + if (commentSuccess != null) 1 else 0)
+        }
     }
     LazyColumn(
         modifier, state = reviewScroll,
@@ -3271,6 +3297,17 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
+            if (offline || detailIssue != null) {
+                FeedbackBanner(
+                    title = if (offline) "You’re offline. Showing previously loaded reviews."
+                        else "Couldn’t refresh comments and ratings.",
+                    failure = if (offline) FeedbackFailure.OFFLINE else detailIssue,
+                    actionLabel = if (offline) null else "Retry",
+                    enabled = !loading && !busy,
+                    onAction = { vm.loadDetail(currentPostId, keepVisible = true) }
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RecipePhoto(post.str("image"), Modifier.size(80.dp).clip(RoundedCornerShape(14.dp)))
                 Column(Modifier.weight(1f)) {
@@ -3293,7 +3330,7 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                     Text(if (myRating > 0) "Your rating · $myRating / 5" else "How was this recipe?", fontWeight = FontWeight.Bold)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         (1..5).forEach { value ->
-                            IconButton(onClick = { rating = value }, enabled = !busy) {
+                            IconButton(onClick = { rating = value; ratingIssue = null; ratingSuccess = null }, enabled = !busy && !loading) {
                                 Icon(
                                     if (value <= (if (rating > 0) rating else myRating)) Icons.Default.Star else Icons.Default.StarBorder,
                                     "$value stars",
@@ -3303,9 +3340,24 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                             }
                         }
                     }
+                    ratingIssue?.let { (message, failure) ->
+                        FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+                    }
+                    ratingSuccess?.let { FeedbackBanner(it, success = true) }
+                    if (rating == 0 && ratingSuccess == null) {
+                        Text("Select a star rating to submit.", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                    }
                     Button(
-                        onClick = { vm.action("rating", post.long("id"), buildJsonObject { put("value", rating) }) { rating = 0 } },
-                        enabled = rating in 1..5 && !busy,
+                        onClick = {
+                            ratingIssue = null
+                            ratingSuccess = null
+                            vm.submitReview(ReviewAction.RATE, currentPostId, buildJsonObject { put("value", rating) },
+                                onFailure = { message, failure -> ratingIssue = message to failure }
+                            ) {
+                                ratingSuccess = if (myRating > 0) "Rating updated." else "Rating submitted."
+                            }
+                        },
+                        enabled = rating in 1..5 && !busy && !loading && ratingSuccess == null,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) { Text(if (myRating > 0) "Update rating" else "Submit rating") }
@@ -3319,13 +3371,22 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Community comments", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { commentId = 0; text = ""; editor = true }, enabled = !busy) {
+                TextButton(onClick = {
+                    commentId = 0
+                    text = ""
+                    commentLimitReached = false
+                    commentIssue = null
+                    commentSuccess = null
+                    commentRequest = UUID.randomUUID().toString()
+                    editor = true
+                }, enabled = !busy && !loading) {
                     Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                     Text("Comment")
                 }
             }
         }
-        if (data.rows("comments").isEmpty()) item {
+        commentSuccess?.let { message -> item { FeedbackBanner(message, success = true) } }
+        if (!offline && detailIssue == null && !loading && data.rows("comments").isEmpty()) item {
             EmptyCommunity("Start the conversation", "Share a helpful tip or tell others how your cooking went.", Icons.Default.ChatBubbleOutline)
         }
         items(data.rows("comments"), key = { it.long("id") }) { row ->
@@ -3357,13 +3418,15 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                         }
                         TextButton(
                             onClick = {
-                                vm.action(
-                                    "like",
-                                    post.long("id"),
-                                    buildJsonObject { put("commentId", row.long("id")); put("enabled", !row.flag("liked")) }
+                                likeIssue = null
+                                vm.submitReview(
+                                    ReviewAction.LIKE,
+                                    currentPostId,
+                                    buildJsonObject { put("commentId", row.long("id")); put("enabled", !row.flag("liked")) },
+                                    onFailure = { message, failure -> likeIssue = Triple(row.long("id"), message, failure) }
                                 )
                             },
-                            enabled = !busy,
+                            enabled = !busy && !loading,
                             contentPadding = PaddingValues(horizontal = 6.dp)
                         ) {
                             Icon(
@@ -3382,17 +3445,24 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                                 DropdownMenuItem(text = { Text("Edit") }, onClick = {
                                     menuOpen = false
                                     commentId = row.long("id")
+                                    commentIssue = null
+                                    commentSuccess = null
                                     text = row.str("text")
+                                    commentLimitReached = text.length >= 1000
                                     editor = true
                                 })
                                 DropdownMenuItem(text = { Text("Delete") }, onClick = {
                                     menuOpen = false
+                                    deleteIssue = null
                                     deleteId = row.long("id")
                                 })
                             }
                         }
                     }
                     ReadableText(row.str("text"))
+                    likeIssue?.takeIf { it.first == row.long("id") }?.let { (_, message, failure) ->
+                        FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+                    }
                 }
             }
         }
@@ -3418,31 +3488,56 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
             )
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = cleanInput(it, 1000, 6) },
+                onValueChange = {
+                    val cleaned = cleanInput(it, 1000, 6)
+                    commentLimitReached = cleaned.length == 1000
+                    // A truncated surrogate pair would produce invalid request text.
+                    text = if (cleaned.lastOrNull()?.isHighSurrogate() == true) cleaned.dropLast(1) else cleaned
+                    commentIssue = null
+                },
                 placeholder = { Text("Share a cooking tip or your experience…") },
-                supportingText = { Text("${text.trim().length}/1000") },
+                supportingText = {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            when {
+                                text.isBlank() -> if (commentId == 0L) "Enter a comment to post." else "Enter a comment to save."
+                                commentLimitReached -> "1,000-character limit reached."
+                                else -> ""
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("${text.length}/1000")
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
                 maxLines = 6,
                 shape = RoundedCornerShape(14.dp)
             )
+            commentIssue?.let { (message, failure) ->
+                FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+            }
             Button(
                 onClick = {
-                    vm.action(
-                        "comment",
-                        post.long("id"),
+                    val action = if (commentId == 0L) ReviewAction.POST else ReviewAction.EDIT
+                    commentIssue = null
+                    vm.submitReview(
+                        action,
+                        currentPostId,
                         buildJsonObject {
                             put("commentId", commentId)
                             put("text", text.trim())
                             put("requestId", commentRequest)
-                        }
+                        },
+                        onFailure = { message, failure -> commentIssue = message to failure }
                     ) {
+                        commentSuccess = action.confirmation
                         editor = false
                         text = ""
                         commentRequest = UUID.randomUUID().toString()
                     }
                 },
-                enabled = text.trim().isNotEmpty() && !busy,
+                enabled = text.isNotBlank() && !busy && !loading,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 50.dp),
@@ -3453,11 +3548,26 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
     if (deleteId > 0) AlertDialog(
         onDismissRequest = { if (!busy) deleteId = 0 },
         title = { Text("Delete your comment?") },
-        text = { Text("The comment and its likes will be removed.") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The comment and its likes will be removed.")
+                deleteIssue?.let { (message, failure) ->
+                    FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+                }
+            }
+        },
         confirmButton = {
             TextButton(
-                onClick = { vm.action("delete_comment", post.long("id"), buildJsonObject { put("commentId", deleteId) }) { deleteId = 0 } },
-                enabled = !busy
+                onClick = {
+                    deleteIssue = null
+                    vm.submitReview(ReviewAction.DELETE, currentPostId, buildJsonObject { put("commentId", deleteId) },
+                        onFailure = { message, failure -> deleteIssue = message to failure }
+                    ) {
+                        commentSuccess = ReviewAction.DELETE.confirmation
+                        deleteId = 0
+                    }
+                },
+                enabled = !busy && !loading
             ) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = { deleteId = 0 }, enabled = !busy) { Text("Cancel") } }
