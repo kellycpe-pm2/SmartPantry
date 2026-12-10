@@ -26,8 +26,8 @@ interface RecipeDao {
     @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState = 'pending_update'")
     suspend fun getPendingUpdates(userId: String): List<RecipeEntity>
 
-    @Query("SELECT * FROM recipe WHERE userId = :userId AND syncState = 'pending_delete'")
-    suspend fun getPendingDeletes(userId: String): List<RecipeEntity>
+    @Query("UPDATE recipe SET syncState = 'synced' WHERE userId = :userId AND syncState = 'pending_delete'")
+    suspend fun cancelPendingDeletes(userId: String)
 
     @Query("SELECT MIN(id) FROM recipe WHERE id < 0")
     suspend fun getMinLocalId(): Long?

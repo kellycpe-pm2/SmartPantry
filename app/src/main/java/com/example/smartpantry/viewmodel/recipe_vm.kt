@@ -17,6 +17,7 @@ import com.example.smartpantry.storage.local.deleteLocalImage
 import com.example.smartpantry.storage.local.saveImageToInternalStorage
 import com.example.smartpantry.storage.local.toEntity
 import com.example.smartpantry.storage.local.toModel
+import com.example.smartpantry.storage.remote.getRecipeById
 import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.remote.createRecipe
 import com.example.smartpantry.storage.remote.createRecipeIngredient
@@ -251,16 +252,15 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
             _isLoading.value = true
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val uid = currentUserId()
-                    val localExisting = if (isEditingExisting && draft.recipeId != 0L) {
-                        dao.getById(draft.recipeId)
-                    } else {
-                        null
-                    }
-                    val ownsRecipe = localExisting != null &&
-                            (uid == null || localExisting.userId.isNullOrBlank() || isSameUser(localExisting.userId, uid))
-
-                    if (isEditingExisting && ownsRecipe) {
+                    if (isEditingExisting && draft.recipeId != 0L) {
+                        val uid = currentUserId() ?: error("Please sign in again.")
+                        if (dao.getById(draft.recipeId) == null && draft.recipeId > 0 && isDeviceOnline()) {
+                            val remote = getRecipeById(draft.recipeId)
+                            check(remote != null && isSameUser(remote.userId, uid)) {
+                                "This recipe is unavailable or does not belong to your account."
+                            }
+                            dao.insert(remote.toEntity())
+                        }
                         updateFromDraft(draft)
                     } else {
                         saveDraftNow(draft.copy(recipeId = 0L))
@@ -279,6 +279,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        if (draft.publish != draft.wasPublished) throw e
                         Log.w("RecipeSync", "Community sync deferred: ${e.message}")
                     }
                 } else {
@@ -302,14 +303,14 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
     fun deleteRecipeEverywhere(
         recipeId: Long,
-        onComplete: (pendingSync: Boolean) -> Unit = {},
+        onComplete: () -> Unit = {},
         onFailure: () -> Unit = {}
     ) {
         viewModelScope.launch {
             val previousLoading = _isLoading.value
             _isLoading.value = true
             try {
-                val pendingSync = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     require(recipeId != 0L) { "This recipe is unavailable." }
                     val uid = currentUserId() ?: error("Please sign in again.")
                     val existing = dao.getById(recipeId)
@@ -317,27 +318,20 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                         "This recipe does not belong to your account."
                     }
 
-                    if (recipeId > 0L) {
-                        if (!isDeviceOnline()) {
-                            check(existing != null) { "Connect to the internet to delete this recipe." }
-                            dao.updateSyncState(recipeId, "pending_delete")
-                            return@withContext true
-                        }
-                        deleteRecipeRemote(recipeId, uid)
-                    }
+                    check(isDeviceOnline()) { "Connect to the internet and try again." }
+                    if (recipeId > 0L) deleteRecipeRemote(recipeId, uid)
                     ingredientDao.deleteByRecipe(recipeId)
                     dao.deleteById(recipeId)
                     existing?.localRecipeImage?.let { deleteLocalImage(it) }
-                    false
                 }
-                onComplete(pendingSync)
+                onComplete()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Recipe deletion failed for $recipeId", e)
                 _uiState.update {
-                    it.copy(error = if (e.message == "Connect to the internet to delete this recipe.") {
-                        "Connect to the internet to delete this recipe."
+                    it.copy(error = if (e.message == "Connect to the internet and try again.") {
+                        "Connect to the internet and try again."
                     } else {
                         com.example.smartpantry.core.userMessage(e)
                     })
@@ -1312,12 +1306,10 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshRecipes(force: Boolean = false) {
-        if (!isDeviceOnline()) {
-            Log.d("RecipeSync", "Offline, skipping refreshRecipes.")
-            return
-        }
         viewModelScope.launch(Dispatchers.IO) {
             val uid = currentUserId() ?: return@launch
+            dao.cancelPendingDeletes(uid)
+            if (!isDeviceOnline()) return@launch
             _isLoading.value = true
             try {
                 dao.deleteOtherUsers(uid)
@@ -1376,29 +1368,8 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                val pendingDeletes = dao.getPendingDeletes(uid)
-                val failedDeleteIds = mutableSetOf<Long>()
-                for (row in pendingDeletes) {
-                    try {
-                        deleteRecipeRemote(row.id, uid)
-                        ingredientDao.deleteByRecipe(row.id)
-                        dao.deleteById(row.id)
-                        row.localRecipeImage?.let { deleteLocalImage(it) }
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) {
-                        failedDeleteIds.add(row.id)
-                        Log.w("RecipeSync", "Pending delete failed for ${row.id}", e)
-                    }
-                }
-
-                val remainingPendingCreateIds = dao.getPendingCreates(uid).map { it.id }.toSet()
-                val remainingPendingUpdateIds = dao.getPendingUpdates(uid).map { it.id }.toSet()
-                val remainingPendingDeleteIds = dao.getPendingDeletes(uid).map { it.id }.toSet()
-                val dirtyRecipeIds = remainingPendingCreateIds +
-                        remainingPendingUpdateIds +
-                        remainingPendingDeleteIds +
-                        failedUpdateIds +
-                        failedDeleteIds
+                val dirtyRecipeIds = dao.getPendingCreates(uid).map { it.id }.toSet() +
+                        dao.getPendingUpdates(uid).map { it.id } + failedUpdateIds
 
                 val remote = getRecipes()
                     .filter { isSameUser(it.userId, uid) }

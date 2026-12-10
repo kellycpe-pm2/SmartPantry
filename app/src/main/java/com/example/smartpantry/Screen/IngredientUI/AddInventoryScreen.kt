@@ -1447,518 +1447,548 @@ fun AddInventoryFlowScreen(
 
 
     configuringIngredient?.let { ingredient ->
-        val defaultQty = ingredient.weight
-            ?.takeIf { it > 0.0 }
-            ?.let { quantityText(it) } ?: "1"
+        PantryAddBatchSheet(
+            ingredient = ingredient,
+            currentUserId = currentUserId,
+            onCancel = { configuringIngredient = null },
+            onConfirm = { quantity, unit, location, expiry, cost ->
+                val id = ingredient.ingredientId
+                if (id == null) "Ingredient is unavailable." else {
+                    val error = vm.stageItem(id, quantity, unit, location, expiry, currentUserId, cost)
+                    if (error == null) {
+                        configuringIngredient = null
+                        successMessage = "Staged ${quantityText(quantity)} $unit of \"${ingredient.ingredientName}\" ($location)."
+                    }
+                    error
+                }
+            }
+        )
+    }
+}
 
-        var qty by remember(ingredient) {
-            mutableStateOf(defaultQty)
-        }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PantryAddBatchSheet(
+    ingredient: Ingredient,
+    currentUserId: String,
+    onCancel: () -> Unit,
+    initialQuantity: Double? = null,
+    initialUnit: String? = null,
+    initialTotalCost: Double? = null,
+    confirmLabel: String = "Confirm & add to batch list",
+    busy: Boolean = false,
+    submitError: String? = null,
+    showCancel: Boolean = false,
+    onConfirm: (Double, String, String, Long, Double?) -> String?
+) {
+    val cs = MaterialTheme.colorScheme
+    val palette = spSemanticPalette()
+    val context = LocalContext.current
+    val defaultQty = (initialQuantity ?: ingredient.weight)
+        ?.takeIf { it > 0.0 }
+        ?.let { quantityText(it) } ?: "1"
 
-        var unit by remember(ingredient) {
-            mutableStateOf(
-                ingredient.unit?.ifBlank { "pcs" } ?: "pcs"
+    var qty by remember(ingredient) {
+        mutableStateOf(defaultQty)
+    }
+
+    var unit by remember(ingredient) {
+        mutableStateOf(
+            (initialUnit ?: ingredient.unit)?.ifBlank { "pcs" } ?: "pcs"
+        )
+    }
+
+    val ingredientAiPriceSuggestion = remember(
+        ingredient,
+        currentUserId
+    ) {
+        ingredient.ingredientId?.let { id ->
+            IngredientAiPriceCache.get(
+                userId = currentUserId,
+                ingredientId = id
             )
         }
+    }
 
-        val ingredientAiPriceSuggestion = remember(
-            ingredient,
-            currentUserId
+    var ingredientUserPurchaseCost by remember(ingredient) {
+        mutableStateOf(initialTotalCost?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
+    }
+
+    var ingredientUserUnknownCost by remember(ingredient) {
+        mutableStateOf(false)
+    }
+
+    var ingredientUserCostManuallyEdited by remember(ingredient) {
+        mutableStateOf(initialTotalCost != null)
+    }
+
+    LaunchedEffect(
+        qty,
+        unit,
+        ingredientAiPriceSuggestion,
+        ingredientUserUnknownCost,
+        ingredientUserCostManuallyEdited
+    ) {
+        if (!ingredientUserCostManuallyEdited &&
+            !ingredientUserUnknownCost
         ) {
-            ingredient.ingredientId?.let { id ->
-                IngredientAiPriceCache.get(
-                    userId = currentUserId,
-                    ingredientId = id
-                )
-            }
-        }
+            val suggestion = ingredientAiPriceSuggestion
+            val enteredQty = qty.trim().toDoubleOrNull()
 
-        var ingredientUserPurchaseCost by remember(ingredient) {
-            mutableStateOf("")
-        }
+            ingredientUserPurchaseCost =
+                if (
+                    suggestion != null &&
+                    suggestion.estimatedPurchaseCost != null &&
+                    suggestion.unitQuantity.isFinite() &&
+                    suggestion.unitQuantity > 0.0 &&
+                    enteredQty != null &&
+                    enteredQty.isFinite() &&
+                    enteredQty > 0.0
+                ) {
+                    val convertedQty = UnitConversionHelper.convert(
+                        amount = enteredQty,
+                        fromUnit = unit,
+                        toUnit = suggestion.unit
+                    )
 
-        var ingredientUserUnknownCost by remember(ingredient) {
-            mutableStateOf(false)
-        }
+                    val estimatedCost = convertedQty?.let {
+                        suggestion.estimatedPurchaseCost *
+                                (it / suggestion.unitQuantity)
+                    }
 
-        var ingredientUserCostManuallyEdited by remember(ingredient) {
-            mutableStateOf(false)
-        }
-
-        LaunchedEffect(
-            qty,
-            unit,
-            ingredientAiPriceSuggestion,
-            ingredientUserUnknownCost,
-            ingredientUserCostManuallyEdited
-        ) {
-            if (!ingredientUserCostManuallyEdited &&
-                !ingredientUserUnknownCost
-            ) {
-                val suggestion = ingredientAiPriceSuggestion
-                val enteredQty = qty.trim().toDoubleOrNull()
-
-                ingredientUserPurchaseCost =
-                    if (
-                        suggestion != null &&
-                        suggestion.estimatedPurchaseCost != null &&
-                        suggestion.unitQuantity.isFinite() &&
-                        suggestion.unitQuantity > 0.0 &&
-                        enteredQty != null &&
-                        enteredQty.isFinite() &&
-                        enteredQty > 0.0
+                    if (estimatedCost != null &&
+                        estimatedCost.isFinite() &&
+                        estimatedCost >= 0.005
                     ) {
-                        val convertedQty = UnitConversionHelper.convert(
-                            amount = enteredQty,
-                            fromUnit = unit,
-                            toUnit = suggestion.unit
+                        String.format(
+                            Locale.US,
+                            "%.2f",
+                            estimatedCost
                         )
-
-                        val estimatedCost = convertedQty?.let {
-                            suggestion.estimatedPurchaseCost *
-                                    (it / suggestion.unitQuantity)
-                        }
-
-                        if (estimatedCost != null &&
-                            estimatedCost.isFinite() &&
-                            estimatedCost >= 0.005
-                        ) {
-                            String.format(
-                                Locale.US,
-                                "%.2f",
-                                estimatedCost
-                            )
-                        } else {
-                            ""
-                        }
                     } else {
                         ""
                     }
+                } else {
+                    ""
+                }
+        }
+    }
+
+
+    var location by remember(ingredient) {
+        mutableStateOf(
+            when (ingredient.category?.lowercase()) {
+                "meat", "meat & poultry", "seafood" -> "Freezer"
+                "vegetable", "vegetables", "fruit", "fruits", "dairy", "dairy & eggs" -> "Fridge"
+                else -> "Pantry"
             }
-        }
+        )
+    }
+    val initialDays = (ingredient.maxExpiredDuration ?: ingredient.minExpiredDuration)?.toInt()?.takeIf { it > 0 } ?: 7
+    var daysText by remember(ingredient) { mutableStateOf(initialDays.toString()) }
+    var expiryMillis by remember(ingredient) {
+        mutableLongStateOf(
+            Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, initialDays)
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+            }.timeInMillis
+        )
+    }
+    var fieldError by remember { mutableStateOf("") }
+    var conversionNote by remember(ingredient) { mutableStateOf("") }
+    val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
+    val allUnits = remember { listOf("g", "kg", "mL", "L", "pcs") }
 
-
-        var location by remember(ingredient) {
-            mutableStateOf(
-                when (ingredient.category?.lowercase()) {
-                    "meat", "meat & poultry", "seafood" -> "Freezer"
-                    "vegetable", "vegetables", "fruit", "fruits", "dairy", "dairy & eggs" -> "Fridge"
-                    else -> "Pantry"
-                }
-            )
-        }
-        val initialDays = (ingredient.maxExpiredDuration ?: ingredient.minExpiredDuration)?.toInt()?.takeIf { it > 0 } ?: 7
-        var daysText by remember(ingredient) { mutableStateOf(initialDays.toString()) }
-        var expiryMillis by remember(ingredient) {
-            mutableLongStateOf(
-                Calendar.getInstance().apply {
-                    add(Calendar.DAY_OF_YEAR, initialDays)
-                    set(Calendar.HOUR_OF_DAY, 23)
-                    set(Calendar.MINUTE, 59)
-                }.timeInMillis
-            )
-        }
-        var fieldError by remember { mutableStateOf("") }
-        var conversionNote by remember(ingredient) { mutableStateOf("") }
-        val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
-        val allUnits = remember { listOf("g", "kg", "mL", "L", "pcs") }
-
-        ModalBottomSheet(
-            onDismissRequest = { configuringIngredient = null },
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = cs.surface
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onCancel() },
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = cs.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Add batch · ${ingredient.ingredientName}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = cs.onSurface
-                )
+            Text(
+                text = "Add batch · ${ingredient.ingredientName}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = cs.onSurface
+            )
 
-                if (fieldError.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.dangerBg,
-                        border = BorderStroke(1.dp, palette.dangerFg.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
+            val visibleError = submitError ?: fieldError
+            if (visibleError.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.dangerBg,
+                    border = BorderStroke(1.dp, palette.dangerFg.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.ErrorOutline, null, tint = palette.dangerFg, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = fieldError,
-                                color = palette.dangerFg,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                ingredient.weight?.takeIf { it > 0.0 }?.let { w ->
-                    val u = ingredient.unit.orEmpty().ifBlank { "pcs" }
-                    Text(
-                        text = "Unit reference: 1 count/pack unit = ${quantityText(w)} $u",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cs.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                if (ingredient.minExpiredDuration != null || ingredient.maxExpiredDuration != null) {
-                    val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
-                    val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
-                    if (minD != null || maxD != null) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = cs.surfaceVariant,
-                            border = BorderStroke(1.dp, cs.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = when {
-                                        minD != null && maxD != null -> "Shelf life: $minD–${maxD}d"
-                                        maxD != null -> "Max shelf life: ${maxD}d"
-                                        else -> "Min shelf life: ${minD}d"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = cs.primary
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (minD != null) {
-                                        SpPillBadge(
-                                            text = "Min ${minD}d",
-                                            bg = if (daysText == minD.toString()) cs.primary else cs.surface,
-                                            fg = if (daysText == minD.toString()) cs.onPrimary else cs.primary,
-                                            modifier = Modifier.clickable {
-                                                daysText = minD.toString()
-                                                fieldError = ""
-                                                expiryMillis = Calendar.getInstance().apply {
-                                                    add(Calendar.DAY_OF_YEAR, minD)
-                                                    set(Calendar.HOUR_OF_DAY, 23)
-                                                    set(Calendar.MINUTE, 59)
-                                                }.timeInMillis
-                                            }
-                                        )
-                                    }
-                                    if (maxD != null) {
-                                        SpPillBadge(
-                                            text = "Max ${maxD}d",
-                                            bg = if (daysText == maxD.toString()) cs.primary else cs.surface,
-                                            fg = if (daysText == maxD.toString()) cs.onPrimary else cs.primary,
-                                            modifier = Modifier.clickable {
-                                                daysText = maxD.toString()
-                                                fieldError = ""
-                                                expiryMillis = Calendar.getInstance().apply {
-                                                    add(Calendar.DAY_OF_YEAR, maxD)
-                                                    set(Calendar.HOUR_OF_DAY, 23)
-                                                    set(Calendar.MINUTE, 59)
-                                                }.timeInMillis
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-                    OutlinedTextField(
-                        value = qty,
-                        onValueChange = { qty = it.take(12); fieldError = ""; conversionNote = "" },
-                        label = { Text("Quantity *") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    Box(Modifier.weight(1f)) {
-                        CompactDropdownField(
-                            label = "Unit",
-                            value = unit,
-                            options = allUnits,
-                            onSelected = { newUnit ->
-                                val rawAmount = qty.trim().toDoubleOrNull()
-                                if (rawAmount != null && rawAmount.isFinite() && rawAmount > 0.0) {
-                                    val converted = UnitConversionHelper.convert(
-                                        amount = rawAmount,
-                                        fromUnit = unit,
-                                        toUnit = newUnit,
-                                        unitWeight = ingredient.weight,
-                                        unitWeightUnit = ingredient.unit
-                                    )
-                                    if (converted != null && converted.isFinite()) {
-                                        qty = UnitConversionHelper.formatQuantity(converted)
-                                        conversionNote = ""
-                                    } else {
-                                        conversionNote = "No unit weight set for $newUnit; enter quantity directly."
-                                    }
-                                }
-                                unit = newUnit
-                                fieldError = ""
-                            }
+                        Icon(Icons.Default.ErrorOutline, null, tint = palette.dangerFg, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = visibleError,
+                            color = palette.dangerFg,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
+            }
 
-                if (conversionNote.isNotBlank()) {
-                    Text(
-                        text = conversionNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant
-                    )
+            ingredient.weight?.takeIf { it > 0.0 }?.let { w ->
+                val u = ingredient.unit.orEmpty().ifBlank { "pcs" }
+                Text(
+                    text = "Unit reference: 1 count/pack unit = ${quantityText(w)} $u",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cs.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (ingredient.minExpiredDuration != null || ingredient.maxExpiredDuration != null) {
+                val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
+                val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
+                if (minD != null || maxD != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.surfaceVariant,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    minD != null && maxD != null -> "Shelf life: $minD–${maxD}d"
+                                    maxD != null -> "Max shelf life: ${maxD}d"
+                                    else -> "Min shelf life: ${minD}d"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (minD != null) {
+                                    SpPillBadge(
+                                        text = "Min ${minD}d",
+                                        bg = if (daysText == minD.toString()) cs.primary else cs.surface,
+                                        fg = if (daysText == minD.toString()) cs.onPrimary else cs.primary,
+                                        modifier = Modifier.clickable {
+                                            daysText = minD.toString()
+                                            fieldError = ""
+                                            expiryMillis = Calendar.getInstance().apply {
+                                                add(Calendar.DAY_OF_YEAR, minD)
+                                                set(Calendar.HOUR_OF_DAY, 23)
+                                                set(Calendar.MINUTE, 59)
+                                            }.timeInMillis
+                                        }
+                                    )
+                                }
+                                if (maxD != null) {
+                                    SpPillBadge(
+                                        text = "Max ${maxD}d",
+                                        bg = if (daysText == maxD.toString()) cs.primary else cs.surface,
+                                        fg = if (daysText == maxD.toString()) cs.onPrimary else cs.primary,
+                                        modifier = Modifier.clickable {
+                                            daysText = maxD.toString()
+                                            fieldError = ""
+                                            expiryMillis = Calendar.getInstance().apply {
+                                                add(Calendar.DAY_OF_YEAR, maxD)
+                                                set(Calendar.HOUR_OF_DAY, 23)
+                                                set(Calendar.MINUTE, 59)
+                                            }.timeInMillis
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
+            }
 
-                val parsedQtyNum = qty.trim().toDoubleOrNull()
-                val equivalentLines = remember(qty, unit, ingredient.weight, ingredient.unit) {
-                    if (parsedQtyNum == null || !parsedQtyNum.isFinite() || parsedQtyNum <= 0.0) {
-                        emptyList()
-                    } else {
-                        allUnits
-                            .filterNot { it.equals(unit, ignoreCase = true) }
-                            .mapNotNull { target ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+                OutlinedTextField(
+                    value = qty,
+                    onValueChange = { qty = it.take(12); fieldError = ""; conversionNote = "" },
+                    label = { Text("Quantity *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Box(Modifier.weight(1f)) {
+                    CompactDropdownField(
+                        label = "Unit",
+                        value = unit,
+                        options = allUnits,
+                        onSelected = { newUnit ->
+                            val rawAmount = qty.trim().toDoubleOrNull()
+                            if (rawAmount != null && rawAmount.isFinite() && rawAmount > 0.0) {
                                 val converted = UnitConversionHelper.convert(
-                                    amount = parsedQtyNum,
+                                    amount = rawAmount,
                                     fromUnit = unit,
-                                    toUnit = target,
+                                    toUnit = newUnit,
                                     unitWeight = ingredient.weight,
                                     unitWeightUnit = ingredient.unit
                                 )
                                 if (converted != null && converted.isFinite()) {
-                                    "${UnitConversionHelper.formatQuantity(converted)} $target"
+                                    qty = UnitConversionHelper.formatQuantity(converted)
+                                    conversionNote = ""
                                 } else {
-                                    null
+                                    conversionNote = "No unit weight set for $newUnit; enter quantity directly."
                                 }
                             }
-                            .distinct()
-                            .take(3)
-                    }
-                }
-
-                if (equivalentLines.isNotEmpty() && parsedQtyNum != null) {
-                    Text(
-                        text = "${quantityText(parsedQtyNum)} $unit ≈ ${equivalentLines.joinToString(" · ")}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-
-                OutlinedTextField(
-                    value = ingredientUserPurchaseCost,
-                    onValueChange = {
-                        ingredientUserPurchaseCost = it
-                        ingredientUserCostManuallyEdited = true
-                        fieldError = ""
-                    },
-                    label = {
-                        Text("Total estimated purchase cost (RM) *")
-                    },
-                    placeholder = {
-                        Text("e.g. 12.50")
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal
-                    ),
-                    enabled = !ingredientUserUnknownCost,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    supportingText = {
-                        if (
-                            ingredientAiPriceSuggestion != null &&
-                            !ingredientUserCostManuallyEdited &&
-                            !ingredientUserUnknownCost &&
-                            ingredientUserPurchaseCost.isNotBlank()
-                        ) {
-                            Text(
-                                text = "AI-suggested estimate. Actual prices may vary.",
-                                color = cs.primary
-                            )
-                        } else {
-                            Text(
-                                "Enter the total cost for the quantity above."
-                            )
-                        }
-                    }
-                )
-
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Checkbox(
-                        checked = ingredientUserUnknownCost,
-                        onCheckedChange = {
-                            ingredientUserUnknownCost = it
+                            unit = newUnit
                             fieldError = ""
                         }
                     )
-
-                    Text(
-                        text = "I don't know the purchase cost",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
                 }
+            }
+
+            if (conversionNote.isNotBlank()) {
+                Text(
+                    text = conversionNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            }
+
+            val parsedQtyNum = qty.trim().toDoubleOrNull()
+            val equivalentLines = remember(qty, unit, ingredient.weight, ingredient.unit) {
+                if (parsedQtyNum == null || !parsedQtyNum.isFinite() || parsedQtyNum <= 0.0) {
+                    emptyList()
+                } else {
+                    allUnits
+                        .filterNot { it.equals(unit, ignoreCase = true) }
+                        .mapNotNull { target ->
+                            val converted = UnitConversionHelper.convert(
+                                amount = parsedQtyNum,
+                                fromUnit = unit,
+                                toUnit = target,
+                                unitWeight = ingredient.weight,
+                                unitWeightUnit = ingredient.unit
+                            )
+                            if (converted != null && converted.isFinite()) {
+                                "${UnitConversionHelper.formatQuantity(converted)} $target"
+                            } else {
+                                null
+                            }
+                        }
+                        .distinct()
+                        .take(3)
+                }
+            }
+
+            if (equivalentLines.isNotEmpty() && parsedQtyNum != null) {
+                Text(
+                    text = "${quantityText(parsedQtyNum)} $unit ≈ ${equivalentLines.joinToString(" · ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+
+            OutlinedTextField(
+                value = ingredientUserPurchaseCost,
+                onValueChange = {
+                    ingredientUserPurchaseCost = it
+                    ingredientUserCostManuallyEdited = true
+                    fieldError = ""
+                },
+                label = {
+                    Text("Total estimated purchase cost (RM) *")
+                },
+                placeholder = {
+                    Text("e.g. 12.50")
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal
+                ),
+                enabled = !ingredientUserUnknownCost,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                supportingText = {
+                    if (
+                        ingredientAiPriceSuggestion != null &&
+                        !ingredientUserCostManuallyEdited &&
+                        !ingredientUserUnknownCost &&
+                        ingredientUserPurchaseCost.isNotBlank()
+                    ) {
+                        Text(
+                            text = "AI-suggested estimate. Actual prices may vary.",
+                            color = cs.primary
+                        )
+                    } else {
+                        Text(
+                            "Enter the total cost for the quantity above."
+                        )
+                    }
+                }
+            )
+
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Checkbox(
+                    checked = ingredientUserUnknownCost,
+                    onCheckedChange = {
+                        ingredientUserUnknownCost = it
+                        fieldError = ""
+                    }
+                )
 
                 Text(
-                    text = "Storage location",
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurface
+                    text = "I don't know the purchase cost",
+                    style = MaterialTheme.typography.bodyMedium
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Fridge", "Freezer", "Pantry").forEach { spot ->
-                        val active = location.equals(spot, ignoreCase = true)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (active) palette.accentChipBg else cs.surfaceVariant,
-                            border = BorderStroke(1.dp, if (active) cs.primary else cs.outlineVariant),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { location = spot; fieldError = "" }
-                        ) {
-                            Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = spot,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (active) palette.accentChipFg else cs.onSurface
-                                )
-                            }
+            }
+
+            Text(
+                text = "Storage location",
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurface
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Fridge", "Freezer", "Pantry").forEach { spot ->
+                    val active = location.equals(spot, ignoreCase = true)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (active) palette.accentChipBg else cs.surfaceVariant,
+                        border = BorderStroke(1.dp, if (active) cs.primary else cs.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { location = spot; fieldError = "" }
+                    ) {
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = spot,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) palette.accentChipFg else cs.onSurface
+                            )
                         }
                     }
                 }
+            }
 
-                OutlinedTextField(
-                    value = daysText,
-                    onValueChange = { input ->
-                        val digits = input.filter(Char::isDigit).take(4)
-                        daysText = digits
-                        fieldError = ""
-                        val d = digits.toIntOrNull()
-                        if (d != null) {
-                            expiryMillis = Calendar.getInstance().apply {
-                                add(Calendar.DAY_OF_YEAR, d.coerceIn(0, 3650))
-                                set(Calendar.HOUR_OF_DAY, 23)
-                                set(Calendar.MINUTE, 59)
-                            }.timeInMillis
-                        } else {
-                            expiryMillis = 0L
-                        }
-                    },
-                    label = { Text("Expires in (days)") },
-                    supportingText = {
-                        Text(if (expiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(expiryMillis))}" else "Enter days or tap calendar")
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            val cal = Calendar.getInstance().apply {
-                                if (expiryMillis > 0L) timeInMillis = expiryMillis
-                            }
-                            DatePickerDialog(
-                                context,
-                                { _, y, m, d ->
-                                    val picked = Calendar.getInstance().apply { set(y, m, d, 23, 59, 0) }
-                                    expiryMillis = picked.timeInMillis
-                                    val diffDays = TimeUnit.MILLISECONDS.toDays(
-                                        (picked.timeInMillis - System.currentTimeMillis()).coerceAtLeast(0L)
-                                    ).toInt()
-                                    daysText = diffDays.toString()
-                                    fieldError = ""
-                                },
-                                cal.get(Calendar.YEAR),
-                                cal.get(Calendar.MONTH),
-                                cal.get(Calendar.DAY_OF_MONTH)
-                            ).apply {
-                                datePicker.minDate = System.currentTimeMillis() - 1000L
-                            }.show()
-                        }) {
-                            Icon(Icons.Default.Event, "Pick expiry date", tint = cs.primary)
-                        }
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                )
-
-                SpPrimaryGradientButton(
-                    text = "Confirm & add to batch list",
-                    icon = Icons.Default.Check,
-                    onClick = {
-                        val batchCheck = CommunityAlignedIngredientValidator.validate(
-                            rawName = ingredient.ingredientName,
-                            rawQuantity = qty,
-                            rawUnit = unit,
-                            rawDescription = ingredient.description.orEmpty(),
-                            allowZero = false
-                        )
-                        val parsedQty = batchCheck.quantityValue
-                        if (!batchCheck.isValid || parsedQty == null || parsedQty <= 0.0) {
-                            fieldError = batchCheck.quantityError ?: "Please enter a valid quantity greater than 0."
-                            return@SpPrimaryGradientButton
-                        }
-                        val targetId = ingredient.ingredientId ?: return@SpPrimaryGradientButton
-                        val cleanUnit = batchCheck.unit
-                        val cleanLoc = location.ifBlank { "Pantry" }
-                        val purchaseCost =
-                            if (ingredientUserUnknownCost) {
-                                null
-                            } else {
-                                ingredientUserPurchaseCost.trim().toDoubleOrNull()
-                            }
-
-                        if (!ingredientUserUnknownCost &&
-                            (purchaseCost == null ||
-                                    !purchaseCost.isFinite() ||
-                                    purchaseCost < 0.0)
-                        ) {
-                            fieldError =
-                                "Enter a valid purchase cost or select unknown cost."
-
-                            return@SpPrimaryGradientButton
-                        }
-                        val stageError = vm.stageItem(
-                            ingredientId = targetId,
-                            qty = parsedQty,
-                            unit = cleanUnit,
-                            location = cleanLoc,
-                            expiredDate = expiryMillis,
-                            userId = currentUserId,
-                            ingredientUserPurchaseCost = purchaseCost
-                        )
-
-                        if (stageError != null) {
-                            fieldError = stageError
-                            return@SpPrimaryGradientButton
-                        }
-                        configuringIngredient = null
-                        successMessage = "Staged ${batchCheck.quantityText} $cleanUnit of \"${ingredient.ingredientName}\" ($cleanLoc)."
+            OutlinedTextField(
+                value = daysText,
+                onValueChange = { input ->
+                    val digits = input.filter(Char::isDigit).take(4)
+                    daysText = digits
+                    fieldError = ""
+                    val d = digits.toIntOrNull()
+                    if (d != null) {
+                        expiryMillis = Calendar.getInstance().apply {
+                            add(Calendar.DAY_OF_YEAR, d.coerceIn(0, 3650))
+                            set(Calendar.HOUR_OF_DAY, 23)
+                            set(Calendar.MINUTE, 59)
+                        }.timeInMillis
+                    } else {
+                        expiryMillis = 0L
                     }
-                )
+                },
+                label = { Text("Expires in (days)") },
+                supportingText = {
+                    Text(if (expiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(expiryMillis))}" else "Enter days or tap calendar")
+                },
+                trailingIcon = {
+                    IconButton(onClick = {
+                        val cal = Calendar.getInstance().apply {
+                            if (expiryMillis > 0L) timeInMillis = expiryMillis
+                        }
+                        DatePickerDialog(
+                            context,
+                            { _, y, m, d ->
+                                val picked = Calendar.getInstance().apply { set(y, m, d, 23, 59, 0) }
+                                expiryMillis = picked.timeInMillis
+                                val diffDays = TimeUnit.MILLISECONDS.toDays(
+                                    (picked.timeInMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+                                ).toInt()
+                                daysText = diffDays.toString()
+                                fieldError = ""
+                            },
+                            cal.get(Calendar.YEAR),
+                            cal.get(Calendar.MONTH),
+                            cal.get(Calendar.DAY_OF_MONTH)
+                        ).apply {
+                            datePicker.minDate = System.currentTimeMillis() - 1000L
+                        }.show()
+                    }) {
+                        Icon(Icons.Default.Event, "Pick expiry date", tint = cs.primary)
+                    }
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+
+            SpPrimaryGradientButton(
+                text = confirmLabel,
+                enabled = !busy,
+                isLoading = busy,
+                icon = Icons.Default.Check,
+                onClick = {
+                    val batchCheck = CommunityAlignedIngredientValidator.validate(
+                        rawName = ingredient.ingredientName,
+                        rawQuantity = qty,
+                        rawUnit = unit,
+                        rawDescription = ingredient.description.orEmpty(),
+                        allowZero = false
+                    )
+                    val parsedQty = batchCheck.quantityValue
+                    if (!batchCheck.isValid || parsedQty == null || parsedQty <= 0.0) {
+                        fieldError = batchCheck.quantityError ?: "Please enter a valid quantity greater than 0."
+                        return@SpPrimaryGradientButton
+                    }
+                    val cleanUnit = batchCheck.unit
+                    val cleanLoc = location.ifBlank { "Pantry" }
+                    val purchaseCost =
+                        if (ingredientUserUnknownCost) {
+                            null
+                        } else {
+                            ingredientUserPurchaseCost.trim().toDoubleOrNull()
+                        }
+
+                    if (!ingredientUserUnknownCost &&
+                        (purchaseCost == null ||
+                                !purchaseCost.isFinite() ||
+                                purchaseCost < 0.0)
+                    ) {
+                        fieldError =
+                            "Enter a valid purchase cost or select unknown cost."
+
+                        return@SpPrimaryGradientButton
+                    }
+                    onConfirm(parsedQty, cleanUnit, cleanLoc, expiryMillis, purchaseCost)?.let {
+                        fieldError = it
+                    }
+                }
+            )
+            if (showCancel) {
+                OutlinedButton(onClick = onCancel, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Cancel")
+                }
             }
         }
     }

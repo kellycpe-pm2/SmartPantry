@@ -210,26 +210,49 @@ internal class ShoppingRepository(
         updateSyncNotification(pendingCount > 0)
         if(onlyId!=null && failed.isNotEmpty())throw IllegalStateException(syncStatus)
     }
-    /** Resolve and sync THIS item; unrelated pending rows must not prevent a transfer. */
-    suspend fun transfer(id:Long,name:String,quantity:Double,unit:String,purchaseDate:String,expiryDate:String,note:String,photo:String?,location:String="Pantry"):Long = withContext(Dispatchers.IO) {
+    /** Resolve only the selected item and carry its authoritative ingredient into the batch form. */
+    suspend fun prepareTransfer(id: Long): Pair<Long, Ingredient> = withContext(Dispatchers.IO) {
         checkOwner()
         mutex.withLock {
-            // A real server request is authoritative; a stale UI offline flag is not.
-            flushLocked(onlyId=id,force=true)
-            val serverId=if(id<0)cacheStore.resolvedId(id) else id
-            require(serverId>0) { "This item has not been uploaded yet. Check your connection and retry." }
-            require(cacheStore.pending().none{it.item.id==id || it.item.id==serverId}) { "This item's changes could not be synced. Edit it and retry." }
-            val row=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).firstOrNull{it.id==serverId}
+            flushLocked(onlyId = id, force = true)
+            val serverId = if (id < 0) cacheStore.resolvedId(id) else id
+            require(serverId > 0) { "This shopping item still needs to sync. Try again." }
+            val row = cacheStore.cached<List<RemoteShoppingItem>>("items", emptyList())
+                .firstOrNull { it.id == serverId }
                 ?: error("This shopping item is no longer available. Refresh your list.")
             require(row.isPurchased) { "Mark this item Purchased before adding it to the pantry." }
-            val uploaded=uploadPhoto(photo)
-            remote.rpc("transfer",buildJsonObject{put("id",serverId);put("name",name);put("quantity",quantity);put("unit",unit);put("purchase_date",purchaseDate);put("expiry_date",expiryDate);put("location",location);put("note",note);put("photo_path",uploaded?.let(::JsonPrimitive) ?: JsonNull)})
-            checkOwner()
-            cacheStore.store("stored",cacheStore.cached<Set<Long>>("stored",emptySet())+serverId)
-            offline=false
-            serverId
+            val ingredient = remote.catalog().firstOrNull { it.ingredientId == row.ingredientId }
+                ?: error("This ingredient is unavailable. Refresh your shopping list.")
+            serverId to ingredient
         }
     }
+
+    suspend fun transferPrepared(
+        id: Long,
+        quantity: Double,
+        unit: String,
+        location: String,
+        expiryMillis: Long,
+        totalCost: Double?
+    ) = withContext(Dispatchers.IO) {
+        checkOwner()
+        mutex.withLock {
+            val expiry = java.time.Instant.ofEpochMilli(expiryMillis)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            remote.transferBatch(buildJsonObject {
+                put("id", id)
+                put("quantity", quantity)
+                put("unit", unit)
+                put("location", location)
+                put("expiry_date", expiry.toString())
+                put("total_cost", totalCost?.let(::JsonPrimitive) ?: JsonNull)
+            })
+            checkOwner()
+            cacheStore.store("stored", cacheStore.cached<Set<Long>>("stored", emptySet()) + id)
+            offline = false
+        }
+    }
+
     private suspend fun uploadPhoto(path: String?): String? = remote.uploadPhoto(
         app, path, cacheStore.cached<List<Ingredient>>("catalog", emptyList()).mapNotNull { it.image }.toSet()
     )

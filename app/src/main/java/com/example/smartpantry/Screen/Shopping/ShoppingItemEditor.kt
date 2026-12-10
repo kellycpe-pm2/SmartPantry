@@ -51,7 +51,7 @@ internal fun ShoppingEditor(
     val price = priceText.trim().replace(',', '.').toDoubleOrNull()
     val priceValid = priceError == null
     ingredient?.let { selected ->
-        ShoppingPhotoEditor(selected) { ingredient = selected.copy(photoUri = it) }
+        ShoppingIngredientPhoto(catalog.firstOrNull { it.ingredientId == selected.ingredientId && it.ingredientId != null } ?: selected)
     }
     ShoppingIngredientPicker(
         catalog = catalog, selected = ingredient, reopen = reopenIngredientPicker,
@@ -92,7 +92,7 @@ internal fun ShoppingEditor(
                     ingredientId = selected.ingredientId,
                     legacyCustomIngredientId = selected.legacyCustomIngredientId,
                     imageRes = selected.imageRes,
-                    photoUri = selected.photoUri,
+                    photoUri = null,
                     unitPrice=if(priceText.isBlank())null else price,
                     handled=if(!item.name.trim().equals(selected.name.trim(),true) || item.quantity!=newQuantity || item.unit!=unit || item.ingredientId!=selected.ingredientId) false else item.handled
                 )
