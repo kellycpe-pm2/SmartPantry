@@ -313,6 +313,7 @@ fun CommunityScreen(
 
     var deleteConfirmTarget by remember { mutableStateOf<DeleteRecipeConfirmTarget?>(null) }
     var longPressedRecipe by remember { mutableStateOf<RecipeActionTarget?>(null) }
+    var offlineActionMessage by remember { mutableStateOf<String?>(null) }
     var hiddenRecipeIds by remember { mutableStateOf(setOf<Long>()) }
 
     var useRecipeTargetId by remember { mutableStateOf<Long?>(null) }
@@ -644,6 +645,10 @@ fun CommunityScreen(
                             }
                             IconButton(
                                 onClick = {
+                                    if (!isOnline) {
+                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                        return@IconButton
+                                    }
                                     vm.clearError()
                                     recipeVm.clearError()
                                     if (vm.draft.value.recipeId != detailDraft.recipeId || !vm.hasDraftChanges()) {
@@ -652,7 +657,7 @@ fun CommunityScreen(
                                     isEditingExisting = true
                                     screen = "editor"
                                 },
-                                enabled = !isBusy && isOnline
+                                enabled = !isBusy
                             ) {
                                 Icon(Icons.Default.Edit, "Edit recipe")
                             }
@@ -791,11 +796,19 @@ fun CommunityScreen(
                                     else -> "Private recipe"
                                 },
                                 onEdit = {
+                                    if (!isOnline) {
+                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                        return@LocalRecipeDetails
+                                    }
                                     if (vm.draft.value.recipeId != draft.recipeId || !vm.hasDraftChanges()) vm.setEditorDraft(draft)
                                     isEditingExisting = true
                                     screen = "editor"
                                 },
                                 onAddIngredient = {
+                                    if (!isOnline) {
+                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                        return@LocalRecipeDetails
+                                    }
                                     if (vm.draft.value.recipeId != draft.recipeId || !vm.hasDraftChanges()) vm.setEditorDraft(draft)
                                     isEditingExisting = true
                                     addIngredientOnOpen = true
@@ -878,6 +891,10 @@ fun CommunityScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     ingredients = localIngs,
                                     onEdit = {
+                                        if (!isOnline) {
+                                            offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                            return@LocalRecipeDetails
+                                        }
                                         vm.clearError()
                                         recipeVm.clearError()
                                         isEditingExisting = true
@@ -1019,6 +1036,20 @@ fun CommunityScreen(
         ) { CircularProgressIndicator() }
     }
 
+    offlineActionMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { offlineActionMessage = null },
+            icon = { Icon(Icons.Default.WifiOff, null) },
+            title = { Text("No internet connection") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { offlineActionMessage = null }) {
+                    Text("OK")
+                }
+            }
+        )
+    }
+
     useRecipeTargetId?.let { targetId ->
         AlertDialog(
             onDismissRequest = { if (!usingWholeRecipe) useRecipeTargetId = null },
@@ -1125,6 +1156,10 @@ fun CommunityScreen(
                     onClick = {
                         val editRecipeId = target.localRecipe?.recipeId ?: target.recipeId
                         longPressedRecipe = null
+                        if (!isOnline) {
+                            offlineActionMessage = "Please connect to the internet to edit this recipe."
+                            return@OutlinedButton
+                        }
                         if (editRecipeId > 0L) {
                             vm.clearError()
                             recipeVm.clearError()
@@ -1132,7 +1167,7 @@ fun CommunityScreen(
                             vm.openDraft(editRecipeId) { screen = "editor" }
                         }
                     },
-                    enabled = !isBusy && isOnline && ((target.localRecipe?.recipeId ?: target.recipeId) > 0L),
+                    enabled = !isBusy && ((target.localRecipe?.recipeId ?: target.recipeId) > 0L),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, scheme.outlineVariant)
@@ -1166,12 +1201,16 @@ fun CommunityScreen(
                     OutlinedButton(
                         onClick = {
                             longPressedRecipe = null
+                            if (!isOnline) {
+                                offlineActionMessage = "Please connect to the internet to delete this recipe."
+                                return@OutlinedButton
+                            }
                             deleteConfirmTarget = DeleteRecipeConfirmTarget(
                                 recipeId = target.localRecipe?.recipeId ?: target.recipeId,
                                 title = target.localRecipe?.recipeName ?: target.title
                             )
                         },
-                        enabled = !isBusy && isOnline,
+                        enabled = !isBusy,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.dangerFg),
                         border = BorderStroke(1.dp, palette.dangerBg),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -3019,9 +3058,9 @@ private fun RecipeEditor(
                             onCreateCustomIngredient(ingredientQuery.trim().take(50))
                         },
                         thumbnail = { choice ->
-                            val row = catalog.first { it.long("id").toString() == choice.key }
+                            val row = catalog.firstOrNull { it.long("id").toString() == choice.key }
                             RecipePhoto(
-                                row.str("image").ifBlank { choice.name.lowercase() },
+                                row?.str("image").orEmpty().ifBlank { choice.name.lowercase() },
                                 Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)),
                                 false
                             )
