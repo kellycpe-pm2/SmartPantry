@@ -3211,7 +3211,7 @@ private fun offlineVideoMessage(rawError: String? = null): String {
     }
 }
 
-private fun isDeviceOnline(context: android.content.Context): Boolean {
+internal fun isDeviceOnline(context: android.content.Context): Boolean {
     val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
             as? android.net.ConnectivityManager ?: return true
     val network = cm.activeNetwork ?: return false

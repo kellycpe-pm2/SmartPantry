@@ -174,9 +174,13 @@ class CommunityViewModel(
     val privateNeeds = _privateNeeds.asStateFlow()
     private var privateNeedsJob: Job? = null
 
-    fun loadPrivateNeeds(recipeId: Long, keepVisible: Boolean = false) {
+    internal fun clearPrivateNeeds() {
         privateNeedsJob?.cancel()
-        if (!keepVisible) _privateNeeds.value = emptyList()
+        _privateNeeds.value = emptyList()
+    }
+
+    fun loadPrivateNeeds(recipeId: Long, keepVisible: Boolean = false) {
+        if (keepVisible) privateNeedsJob?.cancel() else clearPrivateNeeds()
         privateNeedsJob = viewModelScope.launch {
             try {
                 if (!isDeviceOnline(getApplication<Application>())) {
@@ -734,6 +738,26 @@ class CommunityViewModel(
         loadRecommendations()
         _notice.value = "Recipe deleted, including its linked community post if it was published."
         done()
+    }
+
+    internal suspend fun saveVisibilityOnly(value: RecipeDraft): Boolean {
+        if (value.recipeId <= 0 || value.publish == value.wasPublished ||
+            hasDraftChanges(value.copy(publish = value.wasPublished))) return false
+        if (value.publish) {
+            repo.call("publish", buildJsonObject {
+                put("recipeId", value.recipeId)
+                put("requestId", value.requestId)
+            })
+        } else {
+            val postId = _mine.value.firstOrNull { it.long("id") == value.recipeId }
+                ?.long("postId")?.takeIf { it > 0 }
+                ?: repo.call("catalog").rows("recipes")
+                    .firstOrNull { it.long("id") == value.recipeId }?.long("postId")
+            check(postId != null && postId > 0) { "Couldn’t find the published post. Refresh and try again." }
+            repo.call("unpublish", buildJsonObject { put("postId", postId) })
+            forgetDeletedRecipe(value.recipeId, keepDraft = true)
+        }
+        return true
     }
 
     fun publish(recipeId: Long, done: (Long) -> Unit) = mutate {
