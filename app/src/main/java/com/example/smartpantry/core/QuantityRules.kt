@@ -18,7 +18,7 @@ internal fun numericInputProblem(
     if (value.startsWith('-') && decimal.matches(value.drop(1))) return rangeMessage
     if (!decimal.matches(value)) return "Enter a number with a decimal point if needed."
     val normalized = value.replace(',', '.')
-    val places = normalized.substringAfter('.', "").length
+    val places = if ('.' in normalized) normalized.substringAfter('.', "").length else 0
     val amount = normalized.toDoubleOrNull()
     if (amount == null || !amount.isFinite() || amount > maximum || (!allowZero && amount == 0.0)) {
         return rangeMessage
@@ -31,16 +31,25 @@ internal fun numericInputProblem(
 
 internal fun validShoppingQuantity(value: Double, unit: String): Boolean =
     value.isFinite() && value > 0 && value <= 999 &&
-        if (unit in measuredUnits) java.math.BigDecimal.valueOf(value).stripTrailingZeros().scale() <= 3
-        else unit == "pcs" && value % 1.0 == 0.0
+            (unit in measuredUnits || unit == "pcs") &&
+            java.math.BigDecimal.valueOf(value).stripTrailingZeros().scale() <= 3
 
-internal fun shoppingQuantityHint(unit: String): String = if (unit in measuredUnits)
+internal fun shoppingQuantityHint(unit: String): String =
     "More than 0, up to 999; up to 3 decimal places."
-else "Whole number from 1 to 999."
 
 internal fun quantityInputProblem(raw: String, unit: String, maximum: Double): String? {
     if (unit !in recipeUnits) return "Choose a supported unit."
-    val range = if (maximum == 999.0) shoppingQuantityHint(unit)
-        else "Enter a positive quantity up to 1,000,000."
-    return numericInputProblem(raw, if (unit in measuredUnits) 3 else 0, false, maximum, range, "Enter a quantity.")
+    val range = if (maximum == 999.0) {
+        shoppingQuantityHint(unit)
+    } else {
+        "Enter a positive quantity up to 1,000,000 (up to 3 decimal places)."
+    }
+    return numericInputProblem(
+        raw = raw,
+        decimalPlaces = 3,
+        allowZero = false,
+        maximum = maximum,
+        rangeMessage = range,
+        requiredMessage = "Enter a quantity."
+    )
 }

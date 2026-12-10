@@ -1293,7 +1293,7 @@ fun InventoryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(24f)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
                     .navigationBarsPadding()
             ) {
                 SpBottomToastBanner(
@@ -1308,7 +1308,7 @@ fun InventoryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(25f)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
                     .navigationBarsPadding()
             ) { data ->
                 SpRecipeStyleSnackbar(data = data, palette = palette)
@@ -1318,7 +1318,7 @@ fun InventoryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .zIndex(20f)
-                    .padding(end = 20.dp, bottom = if (hasActiveSnackbar) 220.dp else 148.dp)
+                    .padding(end = 20.dp, bottom = 84.dp)
                     .navigationBarsPadding(),
                 onIngredient = {
                     knownIngredientIds = allIngredients.mapNotNull { it.ingredientId }.filter { it != 0L }.toSet()
@@ -1973,3 +1973,4 @@ private fun SpEmptyPantryCard(
         }
     }
 }
+
