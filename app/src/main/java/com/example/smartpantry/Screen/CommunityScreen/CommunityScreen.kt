@@ -388,7 +388,9 @@ fun CommunityScreen(
         vm.bindUser()
         recipeVm.refreshRecipes()
         recipeVm.loadRecommendedRecipes()
-        vm.loadRecommendations()
+        if (!deviceOffline && isDeviceOnline(context)) {
+            vm.loadRecommendations()
+        }
         if (initialMine) vm.feed("feed", "", "All")
     }
     LaunchedEffect(activeFilter, search, category, screen, filterSettings, deviceOffline) {
@@ -403,12 +405,19 @@ fun CommunityScreen(
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, screen, activeFilter, search, category, filterSettings) {
+    DisposableEffect(lifecycle, screen, activeFilter, search, category, filterSettings, deviceOffline) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && screen == "home") {
                 recipeVm.loadRecommendedRecipes()
-                vm.loadRecommendations()
-                vm.feed(if (activeFilter == "saved") "saved" else "feed", search, category, keepVisible = true, filters = Json.parseToJsonElement(filterSettings).jsonObject)
+                if (!deviceOffline && isDeviceOnline(context) && !loading) {
+                    vm.feed(
+                        if (activeFilter == "saved") "saved" else "feed",
+                        search,
+                        category,
+                        keepVisible = true,
+                        filters = Json.parseToJsonElement(filterSettings).jsonObject
+                    )
+                }
             }
         }
         lifecycle.addObserver(observer)
@@ -475,6 +484,7 @@ fun CommunityScreen(
         personalDetailLoading = true
         try {
             val found = localPersonalRecipe
+            val catalogById = vm.catalog.value.associateBy { it.long("id") }
             personalDetailDraft = if (found != null) {
                 val ings = recipeVm.getIngredientsForRecipeOnce(recipeId)
                 RecipeDraft(
@@ -495,12 +505,19 @@ fun CommunityScreen(
                     image = found.localRecipeImage?.takeIf { File(it).exists() }
                         ?: found.recipeImage.orEmpty(),
                     ingredients = ings.map { ing ->
+                        val catRow = catalogById[ing.ingredientId]
+                        val resolvedName = recipeVm.resolveIngredientNameById(
+                            ingredientId = ing.ingredientId,
+                            catalogFallbackName = catRow?.str("name")
+                        )
                         DraftIngredient(
                             id = ing.ingredientId,
-                            name = "Ingredient #${ing.ingredientId}",
+                            name = resolvedName,
                             quantity = (ing.quantity ?: 1.0).toString(),
-                            unit = ing.unit.orEmpty().ifBlank { "pcs" },
-                            image = ""
+                            unit = ing.unit.orEmpty().ifBlank {
+                                catRow?.str("unit").orEmpty().ifBlank { "pcs" }
+                            },
+                            image = catRow?.str("image").orEmpty()
                         )
                     },
                     unresolved = emptyList()
@@ -527,7 +544,6 @@ fun CommunityScreen(
         } else {
             recipeVm.refreshRecipes(force = true)
             recipeVm.loadRecommendedRecipes()
-            vm.loadRecommendations()
             vm.feed(
                 if (activeFilter == "saved") "saved" else "feed",
                 search,
@@ -567,7 +583,6 @@ fun CommunityScreen(
                         useRecipeFeedbackIsError = false
                         recipeVm.refreshRecipes()
                         recipeVm.loadRecommendedRecipes()
-                        vm.loadRecommendations()
                         if (postId > 0L) vm.loadDetail(postId)
                         if (draft.recipeId > 0L) vm.loadPrivateNeeds(draft.recipeId)
                     },
@@ -651,9 +666,7 @@ fun CommunityScreen(
                                     }
                                     vm.clearError()
                                     recipeVm.clearError()
-                                    if (vm.draft.value.recipeId != detailDraft.recipeId || !vm.hasDraftChanges()) {
-                                        vm.setEditorDraft(detailDraft)
-                                    }
+                                    vm.setEditorDraft(detailDraft)
                                     isEditingExisting = true
                                     screen = "editor"
                                 },
@@ -800,7 +813,9 @@ fun CommunityScreen(
                                         offlineActionMessage = "Please connect to the internet to edit this recipe."
                                         return@LocalRecipeDetails
                                     }
-                                    if (vm.draft.value.recipeId != draft.recipeId || !vm.hasDraftChanges()) vm.setEditorDraft(draft)
+                                    vm.clearError()
+                                    recipeVm.clearError()
+                                    vm.setEditorDraft(draft)
                                     isEditingExisting = true
                                     screen = "editor"
                                 },
@@ -809,7 +824,9 @@ fun CommunityScreen(
                                         offlineActionMessage = "Please connect to the internet to edit this recipe."
                                         return@LocalRecipeDetails
                                     }
-                                    if (vm.draft.value.recipeId != draft.recipeId || !vm.hasDraftChanges()) vm.setEditorDraft(draft)
+                                    vm.clearError()
+                                    recipeVm.clearError()
+                                    vm.setEditorDraft(draft)
                                     isEditingExisting = true
                                     addIngredientOnOpen = true
                                     screen = "editor"
@@ -875,14 +892,42 @@ fun CommunityScreen(
                             localRec != null && current == null && deviceOffline -> {
                                 val match = matchByRecipeId[localRec.recipeId ?: -1L]
                                 val canUse = match != null && match.totalIngredients > 0 && match.missingIngredients.isEmpty()
-                                val localIngs = offlineDetailIngredients.map { ing ->
-                                    DraftIngredient(
-                                        id = ing.ingredientId,
-                                        name = "Ingredient #${ing.ingredientId}",
-                                        quantity = (ing.quantity ?: 1.0).toString(),
-                                        unit = ing.unit.orEmpty().ifBlank { "pcs" },
-                                        image = ""
+                                val catalogById = vm.catalog.value.associateBy { it.long("id") }
+                                var localIngs by remember(localRec.recipeId, offlineDetailIngredients) {
+                                    mutableStateOf(
+                                        offlineDetailIngredients.map { ing ->
+                                            val catRow = catalogById[ing.ingredientId]
+                                            DraftIngredient(
+                                                id = ing.ingredientId,
+                                                name = catRow?.str("name")?.takeIf { it.isNotBlank() }
+                                                    ?: "Ingredient #${ing.ingredientId}",
+                                                quantity = (ing.quantity ?: 1.0).toString(),
+                                                unit = ing.unit.orEmpty().ifBlank {
+                                                    catRow?.str("unit").orEmpty().ifBlank { "pcs" }
+                                                },
+                                                image = catRow?.str("image").orEmpty()
+                                            )
+                                        }
                                     )
+                                }
+                                LaunchedEffect(localRec.recipeId, offlineDetailIngredients) {
+                                    if (offlineDetailIngredients.isNotEmpty()) {
+                                        localIngs = offlineDetailIngredients.map { ing ->
+                                            val catRow = catalogById[ing.ingredientId]
+                                            DraftIngredient(
+                                                id = ing.ingredientId,
+                                                name = recipeVm.resolveIngredientNameById(
+                                                    ingredientId = ing.ingredientId,
+                                                    catalogFallbackName = catRow?.str("name")
+                                                ),
+                                                quantity = (ing.quantity ?: 1.0).toString(),
+                                                unit = ing.unit.orEmpty().ifBlank {
+                                                    catRow?.str("unit").orEmpty().ifBlank { "pcs" }
+                                                },
+                                                image = catRow?.str("image").orEmpty()
+                                            )
+                                        }
+                                    }
                                 }
                                 LocalRecipeDetails(
                                     recipe = localRec,
@@ -1359,7 +1404,9 @@ fun CommunityScreen(
                             screen = "home"
                             activeFilter = "post"
                             vm.feed("feed", search, category, filters = Json.parseToJsonElement(filterSettings).jsonObject)
-                            vm.loadRecommendations()
+                            if (!deviceOffline && isDeviceOnline(context)) {
+                                vm.loadRecommendations()
+                            }
                         }
                     },
                     enabled = !isBusy

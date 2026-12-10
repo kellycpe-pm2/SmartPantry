@@ -20,7 +20,7 @@ data class IngredientValidationOutput(
 
 object CommunityAlignedIngredientValidator {
     private val threeDecimalUnits = setOf("pcs", "bag", "carton", "bunch")
-    private val maxQuantity = BigDecimal("1000000")
+    private val maxQuantity = BigDecimal("2000000")
 
     fun sanitizeName(raw: String): String =
         cleanInput(raw, limit = 50, maxBreaks = 0).trimStart()
@@ -72,11 +72,13 @@ object CommunityAlignedIngredientValidator {
         }
 
         val quantityError = when {
-            processedDouble == null -> "Enter a valid number up to 1,000,000."
-            allowZero && (processedDouble < 0.0 || BigDecimal(java.lang.Double.toString(processedDouble)) > maxQuantity) ->
-                "Quantity must be between 0 and 1,000,000."
+            processedDouble == null -> "Enter a valid number."
+            allowZero && (processedDouble < 0.0) ->
+                "Must be > 0 "
+            allowZero && (BigDecimal(java.lang.Double.toString(processedDouble)) > maxQuantity)->
+                "Must be < 2000,000 "
             !allowZero && (processedDouble <= 0.0 || BigDecimal(java.lang.Double.toString(processedDouble)) > maxQuantity) ->
-                "Quantity must be greater than 0 and up to 1,000,000."
+                "Must be 1-2000,000."
             else -> null
         }
 

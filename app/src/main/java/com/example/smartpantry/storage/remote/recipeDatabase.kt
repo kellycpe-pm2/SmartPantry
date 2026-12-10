@@ -58,7 +58,6 @@ suspend fun getRecipeById(id: Long): Recipe? =
         }
     }
 
-/** Look up a recipe on Supabase by name + userId (used when the local id is not the server id). */
 suspend fun getRecipeByNameAndUser(name: String, userId: String?): Recipe? =
     withContext(Dispatchers.IO) {
         try {
@@ -67,7 +66,7 @@ suspend fun getRecipeByNameAndUser(name: String, userId: String?): Recipe? =
                 .select {
                     filter {
                         eq("recipeName", name.trim())
-                        ilike("userId", uid)
+                        eq("userId", uid)
                     }
                 }
                 .decodeSingleOrNull<Recipe>()
@@ -91,7 +90,7 @@ suspend fun updateRecipe(id: Long, recipe: Recipe): Recipe =
                 .update(recipe.copy(recipeId = id, userId = uid)) {
                     filter {
                         eq("recipeId", id)
-                        ilike("userId", uid)
+                        eq("userId", uid)
                     }
                     select()
                 }
@@ -112,7 +111,6 @@ suspend fun deleteRecipe(id: Long, userId: String? = null) =
         check(isSameUser(existing.userId, uid)) {
             "This recipe does not belong to your account."
         }
-        // The recipe's foreign keys cascade to its ingredients and Community post.
         val deleted = supabase.from(TABLE).delete {
             filter {
                 eq("recipeId", id)
