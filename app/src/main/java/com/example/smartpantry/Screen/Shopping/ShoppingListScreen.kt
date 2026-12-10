@@ -698,21 +698,19 @@ private fun ShoppingRow(
                     "${formatQuantity(item.quantity)} ${item.unit}",
                     style = MaterialTheme.typography.bodySmall
                 )
-
+                if (pendingPantry != null) {
+                    Text(
+                        if (pendingPantry.failed) "Sync failed" else "Pending sync",
+                        color = if (pendingPantry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    if (pendingPantry.failed) TextButton(onClick = onRetryPantrySync) { Text("Retry") }
+                }
             }
             if(!item.purchased && item.unitPrice!=null) Text(String.format(Locale.US,"RM %.2f",item.quantity*item.unitPrice),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            if (item.purchased) {
-                if (pendingPantry != null) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            if (pendingPantry.failed) "Sync failed" else "Pending sync",
-                            color = if (pendingPantry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        if (pendingPantry.failed) TextButton(onClick = onRetryPantrySync) { Text("Retry") }
-                    }
-                } else if (addedToPantry) {
-                    AssistChip(onClick={},enabled=false,label={Text("Added to Pantry")},leadingIcon={Icon(Icons.Default.CheckCircle,null,Modifier.size(16.dp))})
+            if (item.purchased && pendingPantry == null) {
+                if (addedToPantry) {
+                    AssistChip(onClick={},enabled=false,label={Text("Stored")},leadingIcon={Icon(Icons.Default.CheckCircle,null,Modifier.size(16.dp))})
                 } else {
                     FilledTonalIconButton(
                         onClick = onAddToPantry,
