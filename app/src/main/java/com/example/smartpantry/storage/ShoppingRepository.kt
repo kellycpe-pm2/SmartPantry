@@ -8,6 +8,10 @@ import com.example.smartpantry.model.ShoppingPending
 import com.example.smartpantry.storage.local.ShoppingLocalDataSource
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.toModel
+import com.example.smartpantry.storage.local.toEntity
+import kotlinx.coroutines.CancellationException
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.flow.map
 import com.example.smartpantry.model.Ingredient
 import io.github.jan.supabase.auth.auth
@@ -41,8 +45,22 @@ internal class ShoppingRepository(
         }
     }
 
+    private val batchDao by lazy { AppDatabase.get(app).ingredientUserDao() }
+
+    val shoppingBatches by lazy {
+        batchDao.observeByUser(owner).map { rows ->
+            rows.filter { it.sourceShoppingItemId != null }.map {
+                val source = requireNotNull(it.sourceShoppingItemId)
+                ShoppingBatchStatus(cacheStore.resolvedId(source), it.id < 0, it.syncState == "shopping_sync_failed")
+            }
+        }
+    }
+
     private val remote = ShoppingRemoteDataSource(owner, ::checkOwner)
-    companion object { private val mutex = Mutex() }
+    companion object {
+        private val mutex = Mutex()
+        private val transferQueueMutex = Mutex()
+    }
     var syncStatus: String? = null
         private set
     var feedbackIssue: FeedbackFailure? = null
@@ -111,9 +129,12 @@ internal class ShoppingRepository(
     suspend fun save(item: RemoteShoppingItem, name: String, requestId: String): RemoteShoppingItem = withContext(Dispatchers.IO) {
         checkOwner()
         mutex.withLock {
+            if (item.id != 0L) checkNoPendingTransfer(item.id)
             val queue=cacheStore.pending()
             val existing=queue.firstOrNull{it.item.id==item.id && item.id!=0L}
-            val localId=if(item.id==0L) minOf(-1L,((cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).map{it.id}+queue.map{it.item.id}).minOrNull() ?: 0L)-1) else item.id
+            val localId = if (item.id == 0L) {
+                cacheStore.nextLocalItemId(cacheStore.cached("items", emptyList()), queue)
+            } else item.id
             val local=item.copy(id=localId,displayName=name)
             // Persist before trying the network: process death cannot lose an accepted edit.
             val ingredientCreatedAt = local.ingredientId?.takeIf { it < 0L }?.let { id ->
@@ -210,31 +231,113 @@ internal class ShoppingRepository(
         updateSyncNotification(pendingCount > 0)
         if(onlyId!=null && failed.isNotEmpty())throw IllegalStateException(syncStatus)
     }
-    /** Resolve and sync THIS item; unrelated pending rows must not prevent a transfer. */
-    suspend fun transfer(id:Long,name:String,quantity:Double,unit:String,purchaseDate:String,expiryDate:String,note:String,photo:String?,location:String="Pantry"):Long = withContext(Dispatchers.IO) {
+    suspend fun prepareTransfer(id: Long): Ingredient = withContext(Dispatchers.IO) {
         checkOwner()
-        mutex.withLock {
-            // A real server request is authoritative; a stale UI offline flag is not.
-            flushLocked(onlyId=id,force=true)
-            val serverId=if(id<0)cacheStore.resolvedId(id) else id
-            require(serverId>0) { "This item has not been uploaded yet. Check your connection and retry." }
-            require(cacheStore.pending().none{it.item.id==id || it.item.id==serverId}) { "This item's changes could not be synced. Edit it and retry." }
-            val row=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList()).firstOrNull{it.id==serverId}
-                ?: error("This shopping item is no longer available. Refresh your list.")
-            require(row.isPurchased) { "Mark this item Purchased before adding it to the pantry." }
-            val uploaded=uploadPhoto(photo)
-            remote.rpc("transfer",buildJsonObject{put("id",serverId);put("name",name);put("quantity",quantity);put("unit",unit);put("purchase_date",purchaseDate);put("expiry_date",expiryDate);put("location",location);put("note",note);put("photo_path",uploaded?.let(::JsonPrimitive) ?: JsonNull)})
-            checkOwner()
-            cacheStore.store("stored",cacheStore.cached<Set<Long>>("stored",emptySet())+serverId)
-            offline=false
-            serverId
+        val row = findCachedItem(id)
+        val ingredientId = row.ingredientId ?: error("Select an ingredient for this shopping item first.")
+        ingredientDao.getById(ingredientId)?.toModel()?.takeIf {
+            it.userId == owner || (ingredientId > 0 && (it.userId == null || it.isPublish == true))
+        } ?: cacheStore.cached<List<Ingredient>>("catalog", emptyList())
+            .firstOrNull { it.ingredientId == ingredientId }
+            ?: error("This ingredient isn’t saved on this device. Refresh Shopping List and try again.")
+    }
+
+    private fun findCachedItem(id: Long): RemoteShoppingItem {
+        val resolved = cacheStore.resolvedId(id)
+        val rows = cacheStore.cached<List<RemoteShoppingItem>>("items", emptyList())
+        val row = (rows.firstOrNull { it.id == id } ?: rows.firstOrNull { it.id == resolved })
+            ?: error("This shopping item is no longer available. Refresh your list.")
+        require(row.isPurchased) { "Mark this item Purchased before adding it to Pantry." }
+        return row
+    }
+
+    suspend fun saveLocalTransfer(
+        id: Long,
+        quantity: Double,
+        unit: String,
+        location: String,
+        expiryMillis: Long,
+        totalCost: Double?
+    ) = withContext(Dispatchers.IO) {
+        checkOwner()
+        transferQueueMutex.withLock {
+            val item = findCachedItem(id)
+            val price = totalCost?.div(quantity)
+            require(quantity in 0.0001..999.0 && price?.isFinite() != false) {
+                "Enter a quantity greater than zero and no more than 999, and a valid cost."
+            }
+            val sourceId = item.id
+            if (sourceId in cacheStore.cached<Set<Long>>("stored", emptySet())) return@withLock
+            if (batchDao.getPendingShoppingTransfers(owner).any {
+                it.sourceShoppingItemId?.let(cacheStore::resolvedId) == cacheStore.resolvedId(sourceId)
+            }) return@withLock
+            val batch = IngredientUser(
+                quantity = quantity, quantityUnit = unit, locationStorage = location,
+                expiredDate = expiryMillis, userId = owner, ingredientId = item.ingredientId,
+                sourceShoppingItemId = sourceId, batchName = item.displayName,
+                ingredientUserUnitPrice = price, ingredientUserPriceUnit = unit.takeIf { price != null }
+            )
+            // Only one Room transaction creates the visible batch and its pending sync record.
+            batchDao.queueShoppingTransfer(batch.toEntity())
         }
     }
+
+    suspend fun syncTransfers() = withContext(Dispatchers.IO) {
+        checkOwner()
+        if (!connected()) return@withContext
+        mutex.withLock {
+            for (batch in batchDao.getPendingShoppingTransfers(owner)) {
+                val source = batch.sourceShoppingItemId ?: continue
+                try {
+                    val resolved = cacheStore.resolvedId(source)
+                    val queue = cacheStore.pending()
+                    if (queue.any { it.item.id == source || it.item.id == resolved }) {
+                        flushLocked(onlyId = queue.first { it.item.id == source || it.item.id == resolved }.item.id, force = true)
+                    }
+                    val serverId = cacheStore.resolvedId(source)
+                    if (serverId <= 0 || cacheStore.pending().any { it.item.id == source || it.item.id == serverId }) continue
+                    if (source != serverId) {
+                        transferQueueMutex.withLock { batchDao.updateShoppingSource(batch.id, owner, serverId) }
+                    }
+                    val expiry = Instant.ofEpochMilli(batch.expiredDate).atZone(ZoneId.systemDefault()).toLocalDate()
+                    val quantity = requireNotNull(batch.quantity)
+                    val result = remote.transferBatch(buildJsonObject {
+                        put("id", serverId)
+                        put("quantity", quantity)
+                        put("unit", batch.quantityUnit)
+                        put("location", batch.locationStorage)
+                        put("expiry_date", expiry.toString())
+                        put("total_cost", batch.ingredientUserUnitPrice?.times(quantity)?.let(::JsonPrimitive) ?: JsonNull)
+                    })
+                    checkOwner()
+                    check(result.id != null && result.sourceShoppingItemId == serverId)
+                    transferQueueMutex.withLock {
+                        batchDao.replaceLocalWithRemote(batch.id, result.toEntity())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ShoppingSync", "Pantry batch sync failed", e)
+                    if (isConnectionFailure(e)) break
+                    batchDao.updateSyncState(batch.id, "shopping_sync_failed")
+                }
+            }
+        }
+    }
+
+    private suspend fun checkNoPendingTransfer(id: Long) {
+        val resolved = cacheStore.resolvedId(id)
+        check(batchDao.getPendingShoppingTransfers(owner).none {
+            it.sourceShoppingItemId?.let(cacheStore::resolvedId) == resolved
+        }) { "Sync this pantry batch before changing the shopping item." }
+    }
+
     private suspend fun uploadPhoto(path: String?): String? = remote.uploadPhoto(
         app, path, cacheStore.cached<List<Ingredient>>("catalog", emptyList()).mapNotNull { it.image }.toSet()
     )
     suspend fun remove(id: Long) = withContext(Dispatchers.IO) {
         checkOwner(); mutex.withLock {
+        checkNoPendingTransfer(id)
         val rows=cacheStore.cached<List<RemoteShoppingItem>>("items",emptyList())
         val row=rows.firstOrNull{it.id==id} ?: return@withLock
         val queue=cacheStore.pending();val existing=queue.firstOrNull{it.item.id==id}
@@ -245,3 +348,4 @@ internal class ShoppingRepository(
     }
     }
 }
+internal data class ShoppingBatchStatus(val itemId: Long, val pending: Boolean, val failed: Boolean)

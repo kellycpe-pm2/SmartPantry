@@ -102,31 +102,25 @@ suspend fun updateRecipe(id: Long, recipe: Recipe): Recipe =
         }
     }
 
-suspend fun deleteRecipe(id: Long, userId: String? = null): Boolean =
+suspend fun deleteRecipe(id: Long, userId: String? = null) =
     withContext(Dispatchers.IO) {
         val uid = resolveUserId(userId)
-        try {
-            val existing = supabase.from(TABLE)
-                .select { filter { eq("recipeId", id) } }
-                .decodeSingleOrNull<Recipe>()
-            if (existing != null && !existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
-                throw IllegalStateException("Cannot delete recipe: user does not own this recipe")
-            }
-            val deleted = supabase.from(TABLE)
-                .delete {
-                    filter {
-                        eq("recipeId", id)
-                        ilike("userId", uid)
-                    }
-                    select()
-                }
-                .decodeList<Recipe>()
-            Log.d(TAG, "deleteRecipe id=$id userId=$uid → ${deleted.size} rows deleted")
-            deleted.isNotEmpty()
-        } catch (e: Exception) {
-            Log.e(TAG, "deleteRecipe failed", e)
-            throw e
+        val existing = supabase.from(TABLE)
+            .select { filter { eq("recipeId", id) } }
+            .decodeSingleOrNull<Recipe>()
+            ?: return@withContext
+        check(isSameUser(existing.userId, uid)) {
+            "This recipe does not belong to your account."
         }
+        // The recipe's foreign keys cascade to its ingredients and Community post.
+        val deleted = supabase.from(TABLE).delete {
+            filter {
+                eq("recipeId", id)
+                eq("userId", uid)
+            }
+            select()
+        }.decodeList<Recipe>()
+        check(deleted.isNotEmpty()) { "Permission denied deleting this recipe." }
     }
 
 suspend fun uploadRecipeImage(uri: Uri, context: Context): String? =

@@ -1,6 +1,7 @@
 package com.example.smartpantry.viewmodel
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -19,19 +20,18 @@ import com.example.smartpantry.model.rows
 import com.example.smartpantry.model.str
 import com.example.smartpantry.model.words
 import com.example.smartpantry.storage.local.AppDatabase
-import com.example.smartpantry.storage.local.toModel
 import com.example.smartpantry.storage.remote.CommunityRepository
 import com.example.smartpantry.storage.remote.createIngredient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
-import java.io.File
 import java.util.UUID
 
 class CommunityViewModel(
@@ -57,6 +57,7 @@ class CommunityViewModel(
 
     private val repo = CommunityRepository()
     private val codec = Json { ignoreUnknownKeys = true }
+    private val draftPreferences = application.getSharedPreferences("recipe_editor_drafts", android.content.Context.MODE_PRIVATE)
 
     private val _posts = MutableStateFlow<List<JsonObject>>(emptyList())
     val posts = _posts.asStateFlow()
@@ -303,17 +304,12 @@ class CommunityViewModel(
             _feedIssue.value = null
             _catalogIssue.value = null
             _offlineFeedMessage.value = null
+            var readingCatalog = false
             try {
                 if (isDeviceOffline(getApplication<Application>())) {
                     showOfflineFeed(mode, search, category, filters)
-                    try {
-                        loadCatalogFromLocalDb()
-                    } catch (t: Exception) {
-                        if (t is CancellationException) throw t
-                        if (owner == userId) {
-                            _catalogIssue.value = presentationFailure(t, "Recipe catalogue")
-                        }
-                    }
+                    readingCatalog = true
+                    loadCatalogFromLocalDb()
                     return@launch
                 }
                 val result = repo.call("feed", buildJsonObject {
@@ -334,22 +330,18 @@ class CommunityViewModel(
                 if (search.isBlank() && category == "All" && filters.isEmpty()) readCache.feeds[mode] = _posts.value
                 page = targetPage
                 _more.value = rows.size == 30
-
-                try {
-                    val data = repo.call("catalog")
-                    if (owner != userId) return@launch
-                    _catalog.value = data.rows("ingredients")
-                    _mine.value = data.rows("recipes")
-                } catch (t: Exception) {
-                    if (t is CancellationException) throw t
-                    if (owner != userId) return@launch
-                    _catalogIssue.value = presentationFailure(t, "Recipe catalogue")
-                }
+                readingCatalog = true
+                val data = repo.call("catalog")
+                if (owner != userId) return@launch
+                _catalog.value = data.rows("ingredients")
+                _mine.value = data.rows("recipes")
             } catch (t: Exception) {
                 if (t is CancellationException) throw t
                 if (owner != userId) return@launch
-                val issue = presentationFailure(t, "Community feed")
-                if (issue == FeedbackFailure.OFFLINE) {
+                val issue = presentationFailure(t, if (readingCatalog) "Recipe catalogue" else "Community feed")
+                if (readingCatalog) {
+                    _catalogIssue.value = issue
+                } else if (issue == FeedbackFailure.OFFLINE) {
                     showOfflineFeed(mode, search, category, filters)
                 } else {
                     _feedIssue.value = issue
@@ -416,32 +408,69 @@ class CommunityViewModel(
         }
     }
 
-    fun editDraft(value: RecipeDraft, keepRequest: Boolean = false) {
+    fun editDraft(value: RecipeDraft) {
         val sanitized = value.copy(
             description = cleanInput(value.description, 5000, 8),
             steps = value.steps.map { cleanInput(it, 500, 2) }
         )
-        val next = if (!keepRequest && sanitized != _draft.value && sanitized.requestId == _draft.value.requestId) {
+        val next = if (sanitized != _draft.value && sanitized.requestId == _draft.value.requestId) {
             sanitized.copy(requestId = UUID.randomUUID().toString())
         } else {
             sanitized
         }
+        val previous = _draft.value
         _draft.value = next
         saved["draft"] = codec.encodeToString(next)
+        if (userId.isNotBlank()) saved["draftOwner"] = userId
+        persistEditorDraft(previous)
+    }
+
+    private fun persistEditorDraft(previous: RecipeDraft) {
+        val owner = userId.takeIf { it.isNotBlank() } ?: return
+        val baseline = saved.get<String>("recipeDraftBaseline") ?: codec.encodeToString(RecipeDraft())
+        if (hasDraftChanges()) {
+            draftPreferences.edit()
+                .putString(owner, codec.encodeToString(_draft.value))
+                .putString("$owner.baseline", baseline)
+                .apply()
+        } else if (draftPreferences.getString(owner, null) == codec.encodeToString(previous)) {
+            draftPreferences.edit().remove(owner).remove("$owner.baseline").apply()
+        }
+    }
+
+    internal fun hasDraftChanges(value: RecipeDraft = _draft.value): Boolean {
+        val baseline = saved.get<String>("recipeDraftBaseline")?.let {
+            runCatching { codec.decodeFromString<RecipeDraft>(it) }.getOrNull()
+        } ?: RecipeDraft()
+        return value.copy(requestId = baseline.requestId) != baseline
+    }
+
+    internal fun setEditorDraft(value: RecipeDraft) {
+        val encoded = codec.encodeToString(value)
+        _draft.value = value
+        saved["draft"] = encoded
+        saved["recipeDraftBaseline"] = encoded
         if (userId.isNotBlank()) saved["draftOwner"] = userId
     }
 
     fun startNew(): Boolean {
         bindUser()
-        val current = _draft.value
-        return current.recipeId > 0L || current.title.isNotBlank() || current.ingredients.isNotEmpty()
+        val owner = userId
+        val encoded = draftPreferences.getString(owner, null) ?: return false
+        val value = runCatching { codec.decodeFromString<RecipeDraft>(encoded) }.getOrNull() ?: return false
+        _draft.value = value
+        saved["draft"] = encoded
+        saved["recipeDraftBaseline"] = draftPreferences.getString("$owner.baseline", null)
+        return hasDraftChanges()
     }
 
     fun resetDraft() {
         activePublishRecipeId = null
         activePublishRequestId = null
         _error.value = null
-        editDraft(RecipeDraft(requestId = UUID.randomUUID().toString()))
+        setEditorDraft(RecipeDraft(requestId = UUID.randomUUID().toString()))
+        val owner = userId
+        if (owner.isNotBlank()) draftPreferences.edit().remove(owner).remove("$owner.baseline").apply()
     }
 
     private fun mutate(block: suspend () -> Unit) {
@@ -598,8 +627,6 @@ class CommunityViewModel(
             repo.uploadImage(value.image)
         }
         value = value.copy(image = image)
-        editDraft(value, keepRequest = true)
-
         val result = repo.call("save_recipe", buildJsonObject {
             put("requestId", value.requestId)
             put("recipeId", value.recipeId)
@@ -630,12 +657,6 @@ class CommunityViewModel(
         val communityId = result.long("recipeId")
         check(communityId > 0) { "Recipe could not be saved to Community." }
 
-        editDraft(
-            value.copy(
-                recipeId = communityId,
-                requestId = UUID.randomUUID().toString()
-            )
-        )
         _notice.value = if (value.publish) {
             "Recipe saved and published to Community."
         } else {
@@ -655,97 +676,39 @@ class CommunityViewModel(
         loadRecommendations()
     }
 
-    private suspend fun buildLocalDraft(recipeId: Long): RecipeDraft? {
-        val ctx = getApplication<Application>()
-        val db = AppDatabase.get(ctx)
-        val row = withContext(Dispatchers.IO) { db.recipeDao().getById(recipeId) } ?: return null
-        val ings = withContext(Dispatchers.IO) { db.recipeIngredientDao().getIngredientsForRecipeOnce(recipeId) }
-        val uid = userId
-        val masters = withContext(Dispatchers.IO) {
-            val u = if (uid.isNotBlank()) db.ingredientDao().getAllForUser(uid) else emptyList()
-            (u.ifEmpty { db.ingredientDao().getAll() }).associateBy { it.ingredientId }
-        }
-        val model = row.toModel()
-        return RecipeDraft(
-            recipeId = recipeId,
-            title = model.recipeName,
-            category = model.recipeCategory.orEmpty().ifBlank { "Unspecified" },
-            description = cleanInput(model.description.orEmpty(), 5000),
-            videoUrl = model.cookingVideoUrl.orEmpty(),
-            mealTypes = model.mealTypes,
-            stepTimers = (model.stepTimers as? JsonArray)?.map { (it as? JsonPrimitive)?.intOrNull }.orEmpty(),
-            image = model.localRecipeImage?.takeIf { File(it).exists() } ?: model.recipeImage.orEmpty(),
-            vegan = model.isVegan ?: false,
-            cuisine = model.cuisine.orEmpty(),
-            dishType = model.dishType.orEmpty(),
-            dietary = model.dietaryPreference ?: if (model.isVegan == true) "Vegan" else "Unspecified",
-            publish = false,
-            wasPublished = false,
-            ingredients = ings.map { item ->
-                val m = masters[item.ingredientId]
-                DraftIngredient(
-                    id = item.ingredientId,
-                    name = m?.ingredientName ?: "Ingredient #${item.ingredientId}",
-                    quantity = quantityText(item.quantity ?: 1.0),
-                    unit = normalizedUnit(item.unit.orEmpty().ifBlank { "pcs" }),
-                    image = m?.image.orEmpty()
-                )
-            },
-            steps = model.cookingSteps.map { cleanInput(it, 500) }.ifEmpty { listOf("") }
-        )
+    fun openDraft(id: Long, ready: () -> Unit) = mutate {
+        setEditorDraft(fetchRecipeDraft(id))
+        ready()
     }
 
-    fun openDraft(id: Long, ready: () -> Unit) = mutate {
-        if (isDeviceOffline(getApplication<Application>())) {
-            val localDraft = buildLocalDraft(id)
-                ?: throw IllegalStateException("Connect to the internet to load this recipe.")
-            editDraft(localDraft)
-            ready()
-            return@mutate
-        }
-        val r = try {
-            repo.call("draft", buildJsonObject { put("recipeId", id) })
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            if (isDeviceOffline(getApplication<Application>())) {
-                val localDraft = buildLocalDraft(id)
-                if (localDraft != null) {
-                    editDraft(localDraft)
-                    ready()
-                    return@mutate
-                }
-            }
-            throw t
-        }
-        editDraft(
-            RecipeDraft(
-                recipeId = id,
-                title = r.str("title"),
-                category = r.str("category", "Malaysian"),
-                description = cleanInput(r.str("description"), 5000),
-                videoUrl = r.str("videoUrl"),
-                mealTypes = r.words("mealTypes"),
-                stepTimers = (r["stepTimers"] as? JsonArray)?.map { it.jsonPrimitive.intOrNull }.orEmpty(),
-                image = r.str("image"),
-                vegan = r.flag("vegan"),
-                cuisine = r.str("cuisine"),
-                dishType = r.str("dishType"),
-                dietary = r.str("dietary", "Unspecified"),
-                publish = r.flag("published"),
-                wasPublished = r.flag("published"),
-                ingredients = r.rows("ingredients").map {
-                    DraftIngredient(
-                        it.long("id"),
-                        it.str("name"),
-                        quantityText(it.number("quantity")),
-                        normalizedUnit(it.str("unit")),
-                        it.str("image")
-                    )
-                },
-                steps = r.words("steps").map { cleanInput(it, 500) }.ifEmpty { listOf("") }
-            )
+    internal suspend fun fetchRecipeDraft(id: Long): RecipeDraft {
+        val r = repo.call("draft", buildJsonObject { put("recipeId", id) })
+        return RecipeDraft(
+            recipeId = id,
+            title = r.str("title"),
+            category = r.str("category", "Malaysian"),
+            description = cleanInput(r.str("description"), 5000),
+            videoUrl = r.str("videoUrl"),
+            mealTypes = r.words("mealTypes"),
+            stepTimers = (r["stepTimers"] as? JsonArray)?.map { it.jsonPrimitive.intOrNull }.orEmpty(),
+            image = r.str("image"),
+            vegan = r.flag("vegan"),
+            cuisine = r.str("cuisine"),
+            dishType = r.str("dishType"),
+            dietary = r.str("dietary", "Unspecified"),
+            publish = r.flag("published"),
+            wasPublished = r.flag("published"),
+            ingredients = r.rows("ingredients").map {
+                DraftIngredient(
+                    it.long("id"),
+                    it.str("name"),
+                    quantityText(it.number("quantity")),
+                    normalizedUnit(it.str("unit")),
+                    it.str("image")
+                )
+            },
+            steps = r.words("steps").map { cleanInput(it, 500) }.ifEmpty { listOf("") }
         )
-        ready()
     }
 
     fun ingredientPhoto(uri: android.net.Uri, done: (String) -> Unit) = mutate {
@@ -812,9 +775,22 @@ class CommunityViewModel(
         } catch (t: Throwable) {
             _catalogIssue.value = presentationFailure(t, "Refresh recipes after publishing")
         }
-        if (_draft.value.recipeId == recipeId) resetDraft()
         _notice.value = "Recipe published to the community."
         done(result.long("postId"))
+    }
+
+    internal fun forgetDeletedRecipe(recipeId: Long, keepDraft: Boolean = false) {
+        _mine.update { rows -> rows.filterNot { it.long("id") == recipeId } }
+        _posts.update { rows -> rows.filterNot { it.long("recipeId") == recipeId } }
+        readCache.feeds.replaceAll { _, rows -> rows.filterNot { it.long("recipeId") == recipeId } }
+        readCache.lastFeeds.replaceAll { _, rows -> rows.filterNot { it.long("recipeId") == recipeId } }
+        readCache.details.entries.removeAll { (_, data) ->
+            (data["post"] as? JsonObject)?.long("recipeId") == recipeId
+        }
+        if ((_detail.value?.get("post") as? JsonObject)?.long("recipeId") == recipeId) {
+            _detail.value = null
+        }
+        if (!keepDraft && _draft.value.recipeId == recipeId) resetDraft()
     }
 
     fun unpublish(postId: Long, done: () -> Unit) = mutate {

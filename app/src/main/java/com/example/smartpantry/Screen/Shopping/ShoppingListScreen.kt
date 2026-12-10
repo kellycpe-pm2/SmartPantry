@@ -2,10 +2,6 @@ package com.example.smartpantry.Screen.Shopping
 
 
 
-import com.example.smartpantry.core.PurchaseReviewRules
-import com.example.smartpantry.core.validShoppingQuantity
-import com.example.smartpantry.core.shoppingQuantityHint
-import com.example.smartpantry.core.measuredUnits
 import com.example.smartpantry.core.userMessage
 import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.core.feedbackFailure
@@ -20,66 +16,45 @@ import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.ui.layout.ContentScale
-import coil.compose.AsyncImage
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.util.UUID
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
 import java.util.Locale
-import android.content.Intent
-import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import com.example.smartpantry.Screen.CommunityScreen.cleanDisplay
-import com.example.smartpantry.Screen.CommunityScreen.cleanInput
-import com.example.smartpantry.storage.remote.CommunityRepository
+import com.example.smartpantry.Screen.InventoryUI.PantryAddBatchSheet
+import com.example.smartpantry.model.Ingredient
+import com.example.smartpantry.storage.remote.supabase
+import io.github.jan.supabase.auth.auth
 import com.example.smartpantry.model.RemoteShoppingItem
 import com.example.smartpantry.storage.ShoppingRepository
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
-private enum class ShoppingPage { LIST, REVIEW, PANTRY }
+private enum class ShoppingPage { LIST, REVIEW }
 
 private val shopShape = RoundedCornerShape(20.dp)
 
@@ -114,10 +89,6 @@ private fun normalizedUnit(unit: String?): String? = when (unit?.trim()?.lowerca
 
 
 @RequiresApi(Build.VERSION_CODES.O)
-private fun parseDate(value: String): LocalDate? =
-    runCatching { LocalDate.parse(value) }.getOrNull()
-
-@RequiresApi(Build.VERSION_CODES.O)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShoppingListScreen(
@@ -130,6 +101,8 @@ internal fun ShoppingListScreen(
     val context = LocalContext.current
     val repository = remember(context) { ShoppingRepository(context) }
     var storedIds by remember { mutableStateOf(emptySet<Long>()) }
+    val localShoppingBatches by repository.shoppingBatches.collectAsState(initial = emptyList())
+    val batchStatusByItem = localShoppingBatches.associateBy { it.itemId }
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(emptyList<ListItem>()) }
     var catalog by remember { mutableStateOf(emptyList<ListItem>()) }
@@ -141,7 +114,7 @@ internal fun ShoppingListScreen(
                 id = 0, name = ingredient.ingredientName, quantity = 1.0,
                 unit = normalizedUnit(ingredient.unit).orEmpty(),
                 ingredientId = id, imageRes = ingredientImage(ingredient.ingredientName, id),
-                photoUri = ingredient.image ?: ingredient.localImagePath
+                photoUri = ingredient.localImagePath?.takeIf { java.io.File(it).exists() } ?: ingredient.image
             )
         }
         val localIds = local.mapNotNull { it.ingredientId }.toSet()
@@ -202,14 +175,15 @@ internal fun ShoppingListScreen(
         if(!cacheOnly) pantryReadFailed=false
         try {
             if(!cacheOnly) { repository.beginRefresh(); repository.syncPending(force=forceSync) }
-            val system = repository.catalog(cacheOnly).mapNotNull { ingredient ->
+            val ingredients = (repository.catalog(cacheOnly) + localIngredients).associateBy { it.ingredientId }
+            val system = ingredients.values.mapNotNull { ingredient ->
                 val id = ingredient.ingredientId ?: return@mapNotNull null
                 val unit = normalizedUnit(ingredient.unit)
                 ListItem(0, ingredient.ingredientName, 1.0, unit.orEmpty(),
-                    imageRes = ingredientImage(ingredient.ingredientName,id), ingredientId = id, photoUri=ingredient.image?.takeIf{it.isNotBlank()})
+                    imageRes = ingredientImage(ingredient.ingredientName,id), ingredientId = id, photoUri=ingredient.localImagePath?.takeIf { java.io.File(it).exists() } ?: ingredient.image?.takeIf { it.isNotBlank() })
             }
             val localCustom=repository.localIngredients().map { row -> ListItem(0,row.displayName.orEmpty(),1.0,row.unit,
-                ingredientId=row.ingredientId,legacyCustomIngredientId=row.legacyCustomIngredientId,photoUri=row.photoPath,
+                ingredientId=row.ingredientId,legacyCustomIngredientId=row.legacyCustomIngredientId,
                 imageRes=ingredientImage(row.displayName.orEmpty(),row.ingredientId)) }
             val bySystemId = system.associateBy { it.ingredientId }
             val remoteItems = repository.items(cacheOnly).map { row ->
@@ -218,8 +192,8 @@ internal fun ShoppingListScreen(
                     id = row.id, name=row.displayName ?: entry?.name ?: "Unavailable ingredient", quantity = row.purchaseQuantity, unit = row.unit,
                     purchased = row.isPurchased, ingredientId = row.ingredientId, legacyCustomIngredientId=row.legacyCustomIngredientId,
                     plannedQuantity = row.plannedQuantity,
-                    unitPrice=row.unitPrice,handled=row.reviewHandled,photoUri=row.photoPath ?: entry?.photoUri,
-                    imageRes=if(row.photoPath=="")null else ingredientImage(row.displayName ?: entry?.name.orEmpty(),row.ingredientId)
+                    unitPrice=row.unitPrice,handled=row.reviewHandled,photoUri=entry?.photoUri,
+                    imageRes=ingredientImage(row.displayName ?: entry?.name.orEmpty(),row.ingredientId)
                 )
             }
             catalog = system.sortedWith(compareBy({ it.ingredientId !in catalogImages.keys }, { it.name })) +
@@ -275,10 +249,25 @@ internal fun ShoppingListScreen(
     var page by rememberSaveable { mutableStateOf(ShoppingPage.LIST) }
     val itemSaver = Saver<ListItem?, String>(save={Json.encodeToString(it)},restore={Json.decodeFromString<ListItem?>(it)})
     var editingItem by rememberSaveable(stateSaver=itemSaver) { mutableStateOf<ListItem?>(null) }
-    var selectedItem by rememberSaveable(stateSaver=itemSaver) { mutableStateOf<ListItem?>(null) }
+    var batchTransferItem by remember { mutableStateOf<ListItem?>(null) }
+    var batchTransferIngredient by remember { mutableStateOf<Ingredient?>(null) }
+    var transferError by remember { mutableStateOf<String?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+    var batchStatusMessage by remember { mutableStateOf<String?>(null) }
+    var batchStatusIsError by remember { mutableStateOf(false) }
+    LaunchedEffect(batchStatusMessage) {
+        if (batchStatusMessage != null) {
+            delay(3500)
+            batchStatusMessage = null
+        }
+    }
 
-    val toBuy = items.filterNot { it.purchased }
-    val purchased = items.filter { it.purchased }
+    val visibleItems = items.map { item ->
+        val ingredient = pickerCatalog.firstOrNull { it.ingredientId == item.ingredientId && it.ingredientId != null }
+        if (ingredient == null) item else item.copy(photoUri = ingredient.photoUri, imageRes = ingredient.imageRes)
+    }
+    val toBuy = visibleItems.filterNot { it.purchased }
+    val purchased = visibleItems.filter { it.purchased }
 
     val suggestions = buildReviewSuggestions(toBuy, batches)
     val reviewedIds = remember(suggestions,reviewVersion) {
@@ -292,7 +281,7 @@ internal fun ShoppingListScreen(
                 onBack()
                 ShoppingPage.LIST
             }
-            ShoppingPage.REVIEW, ShoppingPage.PANTRY -> ShoppingPage.LIST
+            ShoppingPage.REVIEW -> ShoppingPage.LIST
         }
     }
 
@@ -300,12 +289,12 @@ internal fun ShoppingListScreen(
         val photo = item.photoUri
         val saved = repository.save(RemoteShoppingItem(
             item.id,item.ingredientId,item.legacyCustomIngredientId,item.plannedQuantity,
-            item.quantity,item.unit,item.purchased,item.unitPrice,photo,item.handled
+            item.quantity,item.unit,item.purchased,item.unitPrice,null,item.handled
         ),item.name,item.requestId)
         val updated=item.copy(id=saved.id,ingredientId=saved.ingredientId,legacyCustomIngredientId=saved.legacyCustomIngredientId,
             name=saved.displayName ?: item.name,quantity=saved.purchaseQuantity,plannedQuantity=saved.plannedQuantity,
             unit=saved.unit,purchased=saved.isPurchased,unitPrice=saved.unitPrice,handled=saved.reviewHandled,
-            photoUri=saved.photoPath ?: photo)
+            photoUri=pickerCatalog.firstOrNull { it.ingredientId == saved.ingredientId && it.ingredientId != null }?.photoUri ?: photo)
         items=(items.filterNot{it.id==item.id || it.id==updated.id}+updated).sortedBy{it.id}
         offline=repository.offline;pendingCount=repository.pendingCount
         // New private ingredients are immediately searchable next time.
@@ -325,7 +314,6 @@ internal fun ShoppingListScreen(
     val title = when (page) {
         ShoppingPage.LIST -> "Shopping list"
         ShoppingPage.REVIEW -> "Purchase Review"
-        ShoppingPage.PANTRY -> "Add to pantry"
     }
 
     Surface(
@@ -365,8 +353,9 @@ internal fun ShoppingListScreen(
                                 val unavailable = if (hasPending) "Shopping sync is unavailable" else "Shopping list is unavailable"
                                 if (failure != null || hasPending) {
                                     FeedbackBanner(
-                                        title = failure?.title(fallback, unavailable) ?: "Changes waiting to sync",
+                                        title = issueTitle ?: failure?.title(fallback, unavailable) ?: "Changes waiting to sync",
                                         detail = when {
+                                            issueTitle == "Couldn’t open Add Batch" -> message
                                             hasPending && failure == FeedbackFailure.OFFLINE -> "Reconnect to sync $changes."
                                             hasPending -> if (pendingCount == 1) "1 change saved on this device." else "$changes saved on this device."
                                             issueTitle == null && repository.hasCache -> "Showing your saved shopping list."
@@ -430,7 +419,21 @@ internal fun ShoppingListScreen(
                                             if (index > 0) HorizontalDivider()
                                             ShoppingRow(
                                                 item = item,
-                                                addedToPantry = item.id in storedIds,
+                                                addedToPantry = item.id in storedIds || batchStatusByItem[item.id]?.pending == false,
+                                                pendingPantry = batchStatusByItem[item.id]?.takeIf { it.pending },
+                                                onRetryPantrySync = {
+                                                    scope.launch {
+                                                        try {
+                                                            repository.syncTransfers()
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            android.util.Log.w("ShoppingSync", "Manual batch retry failed", e)
+                                                            batchStatusIsError = true
+                                                            batchStatusMessage = "Couldn’t sync this batch. Try again."
+                                                        }
+                                                    }
+                                                },
                                                 onToggle = {
                                                     mutate { saveItem(item.copy(purchased = it)) }
                                                 },
@@ -448,15 +451,45 @@ internal fun ShoppingListScreen(
                                             if (index > 0) HorizontalDivider()
                                             ShoppingRow(
                                                 item = item,
-                                                addedToPantry = item.id in storedIds,
+                                                addedToPantry = item.id in storedIds || batchStatusByItem[item.id]?.pending == false,
+                                                pendingPantry = batchStatusByItem[item.id]?.takeIf { it.pending },
+                                                onRetryPantrySync = {
+                                                    scope.launch {
+                                                        try {
+                                                            repository.syncTransfers()
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            android.util.Log.w("ShoppingSync", "Manual batch retry failed", e)
+                                                            batchStatusIsError = true
+                                                            batchStatusMessage = "Couldn’t sync this batch. Try again."
+                                                        }
+                                                    }
+                                                },
                                                 onToggle = {
                                                     mutate { saveItem(item.copy(purchased = it)) }
                                                 },
                                                 onEdit = { editingItem = item },
                                                 onRemove = { removeItem(item) },
                                                 onAddToPantry = {
-                                                    selectedItem = item
-                                                    page = ShoppingPage.PANTRY
+                                                    if (!batchBusy) {
+                                                        batchBusy = true
+                                                        transferError = null
+                                                        scope.launch {
+                                                            try {
+                                                                batchTransferIngredient = repository.prepareTransfer(item.id)
+                                                                batchTransferItem = item
+                                                            } catch (e: CancellationException) {
+                                                                throw e
+                                                            } catch (e: Exception) {
+                                                                android.util.Log.w("ShoppingList", "Could not open Add Batch", e)
+                                                                batchStatusIsError = true
+                                                                batchStatusMessage = "Couldn’t open Add Batch. Refresh and try again."
+                                                            } finally {
+                                                                batchBusy = false
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             )
                                         }
@@ -482,22 +515,6 @@ internal fun ShoppingListScreen(
                                     onRemove = { item -> removeItem(item) }
                                 )
 
-                                ShoppingPage.PANTRY -> selectedItem?.let { item ->
-
-                                    PantryEditor(
-                                        item = item,
-                                        onCancel = ::goBack,
-                                        busy=busy,
-                                        onConfirm = { batch -> mutate(actionFailure = "Couldn’t add to pantry") {
-                                            val storedItemId=repository.transfer(item.id,batch.name,batch.quantity,batch.unit,
-                                                batch.purchasedOn!!.toString(),batch.expiry.toString(),cleanDisplay(batch.note),batch.photoUri,batch.location)
-                                            storedIds=storedIds+storedItemId
-                                            page=ShoppingPage.LIST
-                                            onInventoryChanged()
-                                            load(true)
-                                        } }
-                                    )
-                                }
                             }
                         }
                         if (visibleShoppingPage == ShoppingPage.REVIEW) {
@@ -512,8 +529,67 @@ internal fun ShoppingListScreen(
                 }
             }
         }
-        if(page==ShoppingPage.LIST)FloatingActionButton(onClick={if(ready&&!busy)editingItem=ListItem(0,"",1.0,"pcs")},modifier=Modifier.align(Alignment.BottomEnd).padding(end=20.dp,bottom=104.dp),containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,shape=androidx.compose.foundation.shape.CircleShape){Icon(Icons.Default.Add,"Add shopping item")}
+        if (page == ShoppingPage.LIST) {
+            batchStatusMessage?.let { text ->
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    val stack = maxWidth < 340.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
+                    com.example.smartpantry.Screen.CommunityScreen.SpRecipeToastBanner(
+                        message = text,
+                        isError = batchStatusIsError,
+                        onDismiss = { batchStatusMessage = null },
+                        modifier = Modifier.navigationBarsPadding().padding(
+                            start = 16.dp, end = if (stack) 16.dp else 88.dp,
+                            bottom = if (stack) 76.dp else 12.dp
+                        )
+                    )
+                }
+            }
         }
+        if(page==ShoppingPage.LIST)FloatingActionButton(onClick={if(ready&&!busy)editingItem=ListItem(0,"",1.0,"pcs")},modifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=20.dp,bottom=12.dp),containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,shape=androidx.compose.foundation.shape.CircleShape){Icon(Icons.Default.Add,"Add shopping item")}
+        }
+    }
+    batchTransferIngredient?.let { ingredient ->
+        val item = batchTransferItem
+        if (item != null) PantryAddBatchSheet(
+            ingredient = ingredient,
+            currentUserId = supabase.auth.currentUserOrNull()?.id.orEmpty(),
+            onCancel = {
+                batchTransferItem = null
+                batchTransferIngredient = null
+                transferError = null
+            },
+            initialQuantity = item.quantity.takeIf { item.unit in listOf("g", "kg", "mL", "L", "pcs") },
+            initialUnit = item.unit.takeIf { it in listOf("g", "kg", "mL", "L", "pcs") },
+            initialTotalCost = item.unitPrice?.times(item.quantity)?.takeIf {
+                item.unit in listOf("g", "kg", "mL", "L", "pcs")
+            },
+            confirmLabel = "Save batch",
+            busy = batchBusy,
+            submitError = transferError,
+            showCancel = true,
+            onConfirm = { quantity, unit, location, expiry, cost ->
+                if (batchBusy) return@PantryAddBatchSheet null
+                transferError = null
+                batchBusy = true
+                scope.launch {
+                    try {
+                        repository.saveLocalTransfer(item.id, quantity, unit, location, expiry, cost)
+                        batchTransferItem = null
+                        batchTransferIngredient = null
+                        batchStatusIsError = false
+                        batchStatusMessage = "Saved to Pantry on this device."
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        android.util.Log.e("ShoppingList", "Pantry transfer failed", e)
+                        transferError = "Couldn’t save the batch. ${userMessage(e)}"
+                    } finally {
+                        batchBusy = false
+                    }
+                }
+                null
+            }
+        )
     }
     editingItem?.let { item ->
         ModalBottomSheet(
@@ -595,6 +671,8 @@ internal fun ShoppingPanel(
 private fun ShoppingRow(
     item: ListItem,
     addedToPantry: Boolean,
+    pendingPantry: com.example.smartpantry.storage.ShoppingBatchStatus?,
+    onRetryPantrySync: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
@@ -608,7 +686,7 @@ private fun ShoppingRow(
             Checkbox(
                 checked = item.purchased,
                 onCheckedChange = onToggle,
-                enabled = !addedToPantry,
+                enabled = !addedToPantry && pendingPantry == null,
                 modifier = Modifier.semantics {
                     contentDescription = "Purchased status for ${item.name}"
                 }
@@ -620,10 +698,17 @@ private fun ShoppingRow(
                     "${formatQuantity(item.quantity)} ${item.unit}",
                     style = MaterialTheme.typography.bodySmall
                 )
-
+                if (pendingPantry != null) {
+                    Text(
+                        if (pendingPantry.failed) "Sync failed" else "Pending sync",
+                        color = if (pendingPantry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    if (pendingPantry.failed) TextButton(onClick = onRetryPantrySync) { Text("Retry") }
+                }
             }
             if(!item.purchased && item.unitPrice!=null) Text(String.format(Locale.US,"RM %.2f",item.quantity*item.unitPrice),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            if (item.purchased) {
+            if (item.purchased && pendingPantry == null) {
                 if (addedToPantry) {
                     AssistChip(onClick={},enabled=false,label={Text("Stored")},leadingIcon={Icon(Icons.Default.CheckCircle,null,Modifier.size(16.dp))})
                 } else {
@@ -636,7 +721,7 @@ private fun ShoppingRow(
             var menu by remember(item.id) { mutableStateOf(false) }
             var confirm by remember(item.id) { mutableStateOf(false) }
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.semantics {
+                IconButton(onClick = { menu = true }, enabled = pendingPantry == null, modifier = Modifier.semantics {
                     contentDescription = "Item options"
                 }) { Text("⋮") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -665,130 +750,4 @@ private fun ShoppingRow(
         }
 
     }
-}
-
-@RequiresApi(Build.VERSION_CODES.O)
-@Composable
-private fun PantryEditor(
-    item: ListItem,
-    onCancel: () -> Unit,
-    busy: Boolean = false,
-    onConfirm: (PantryBatch) -> Unit
-) {
-    var name by rememberSaveable { mutableStateOf(item.name) }
-    var photo by rememberSaveable { mutableStateOf(item.photoUri) }
-    var quantityText by rememberSaveable { mutableStateOf(formatQuantity(item.quantity)) }
-    var unit by rememberSaveable { mutableStateOf(item.unit) }
-    var purchasedOnText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
-    var location by rememberSaveable { mutableStateOf("Pantry") }
-    var expiryText by rememberSaveable { mutableStateOf("") }
-    var note by rememberSaveable { mutableStateOf("") }
-
-    val quantity = parseQuantity(quantityText, unit)
-    val purchasedOn = parseDate(purchasedOnText)
-    val expiry = parseDate(expiryText)
-    val validPurchaseDate = purchasedOn != null && !purchasedOn.isAfter(LocalDate.now())
-    val validExpiry = expiry != null && purchasedOn != null && !expiry.isBefore(purchasedOn)
-    val valid = name.isNotBlank() && quantity != null &&
-            validPurchaseDate && validExpiry
-
-    ShoppingPhotoEditor(item.copy(name = name, photoUri = photo)) { photo = it }
-    OutlinedTextField(
-        value = name,
-        onValueChange = { input ->
-            if (input.length <= 50 && input.none { it == '\n' || it == '\r' }) name = input
-        },
-        label = { Text("Ingredient") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    ShoppingPanel {
-        ShoppingQuantityRow(quantityText, unit, { quantityText = it }, { unit = it })
-        ShoppingCalendar("Purchase date", purchasedOn, latest = LocalDate.now()) {
-            purchasedOnText = it.toString()
-            if (expiry?.isBefore(it) == true) expiryText = ""
-        }
-        ShoppingCalendar("Expiry date", expiry, earliest = purchasedOn) {
-            expiryText = it.toString()
-        }
-        StorageLocationField(location) { location=it }
-        OutlinedTextField(
-            value = note,
-            onValueChange = { input ->
-                var breaks=0
-                val normalized=cleanInput(input,150).map{character->if(character=='\n' && ++breaks>2)' ' else character}.joinToString("")
-                if (normalized.length <= 150 && normalized.count { it == '\n' } <= 2) {
-                    note = normalized
-                }
-            },
-            label = { Text("Note (optional)") },
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 3,
-            supportingText = { Text("${note.length} / 150 · Max 3 lines") }
-        )
-    }
-
-    Button(
-        modifier = Modifier.fillMaxWidth(),
-        enabled = valid && !busy,
-        onClick = {
-            if (quantity != null && purchasedOn != null && expiry != null) {
-                onConfirm(
-                    PantryBatch(
-                        name = name.trim(),
-                        quantity = quantity,
-                        unit = unit,
-                        expiry = expiry,
-                        purchasedOn = purchasedOn,
-                        note = note.trim(),
-                        location = location,
-                        sourceItemId = item.id,
-                        imageRes = item.imageRes,
-                        photoUri = photo
-                    )
-                )
-            }
-        }
-    ) {
-        Text(if(busy) "Adding…" else "Confirm & add")
-    }
-    OutlinedButton(onClick = onCancel, enabled=!busy, modifier = Modifier.fillMaxWidth()) {
-        Text("Cancel")
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ShoppingCalendar(label:String,date:LocalDate?,earliest:LocalDate?=null,latest:LocalDate?=null,onDate:(LocalDate)->Unit) {
-    var calendarOpen by rememberSaveable { mutableStateOf(false) }
-    fun utc(day:LocalDate)=day.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
-    fun day(value:Long)=Instant.ofEpochMilli(value).atZone(java.time.ZoneOffset.UTC).toLocalDate()
-    Column {
-        Text(label,style=MaterialTheme.typography.labelLarge)
-        OutlinedButton(onClick={calendarOpen=true},modifier=Modifier.fillMaxWidth().heightIn(min=54.dp),shape=RoundedCornerShape(12.dp)) {
-            Icon(Icons.Default.CalendarMonth,null,Modifier.size(20.dp));Spacer(Modifier.width(10.dp))
-            Text(date?.format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy",Locale.ENGLISH)) ?: "Select date",Modifier.weight(1f))
-            ShoppingActionIcon(expanded=calendarOpen)
-        }
-    }
-    if(calendarOpen)com.example.smartpantry.ui.theme.SmartPantryDateDialog(label,date?:LocalDate.now(),earliest,latest,onDismiss={calendarOpen=false},onDate=onDate)
-
-}
-
-@Composable
-private fun ShoppingCustomPhoto(photoUri: String?, modifier: Modifier) {
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant,RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center) {
-        Icon(Icons.Default.Eco,null,tint=MaterialTheme.colorScheme.primary,modifier=Modifier.size(24.dp))
-        if(!photoUri.isNullOrBlank()) AsyncImage(model=photoUri,contentDescription=null,contentScale=ContentScale.Fit,modifier=Modifier.fillMaxSize())
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun StorageLocationField(value:String,onChange:(String)->Unit) {
- var expanded by remember { mutableStateOf(false) }
- ExposedDropdownMenuBox(expanded=expanded,onExpandedChange={expanded=it}) {
-  OutlinedTextField(value,{},Modifier.menuAnchor(type = androidx.compose.material3.ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),readOnly=true,label={Text("Storage location")},trailingIcon={ExposedDropdownMenuDefaults.TrailingIcon(expanded=expanded)})
-  ExposedDropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {listOf("Pantry","Fridge","Freezer").forEach { location->DropdownMenuItem(text={Text(location)},onClick={onChange(location);expanded=false})} }
- }
 }

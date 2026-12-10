@@ -20,7 +20,21 @@ internal class ShoppingRemoteDataSource(private val owner: String, private val c
     private val uploadedPhotos = mutableMapOf<String, String>()
     suspend fun rpc(action:String,payload:JsonObject=buildJsonObject{}):JsonObject = withContext(Dispatchers.IO) {
         checkOwner()
-        Json.parseToJsonElement(supabase.postgrest.rpc(if(action=="transfer")"shopping_v5" else "shopping_ingredients_v2",buildJsonObject{put("p_action",action);put("p_payload",buildJsonObject{payload.forEach{(k,v)->put(k,v)};put("owner_id",owner)})}).data).jsonObject
+        Json.parseToJsonElement(supabase.postgrest.rpc("shopping_ingredients_v2",buildJsonObject{put("p_action",action);put("p_payload",buildJsonObject{payload.forEach{(k,v)->put(k,v)};put("owner_id",owner)})}).data).jsonObject
+    }
+
+    suspend fun transferBatch(payload: JsonObject) = withContext(Dispatchers.IO) {
+        checkOwner()
+        val result = Json.parseToJsonElement(supabase.postgrest.rpc(
+            "shopping_add_batch_v1",
+            buildJsonObject { put("p_payload", payload) }
+        ).data).jsonObject
+        val id = result["batchId"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }
+            ?: error("Couldn’t confirm the batch was saved. Try again.")
+        checkOwner()
+        supabase.from("Ingredient_User").select {
+            filter { eq("IngredientUser_Id", id); eq("user_id", owner) }
+        }.decodeSingle<IngredientUser>()
     }
 
     suspend fun items(): List<RemoteShoppingItem> =

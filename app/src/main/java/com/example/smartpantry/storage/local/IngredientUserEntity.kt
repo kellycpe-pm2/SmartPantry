@@ -28,6 +28,9 @@ data class IngredientUserEntity(
     @ColumnInfo(name = "syncState", defaultValue = "synced") val syncState: String = "synced" // 新增
 )
 
+internal val IngredientUserEntity.isPendingShoppingTransfer: Boolean
+    get() = id < 0 && sourceShoppingItemId != null
+
 fun IngredientUserEntity.toModel() = IngredientUser(
     id = id,
     createdAt = createdAt,

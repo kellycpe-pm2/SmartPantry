@@ -234,6 +234,7 @@ internal fun CommunityHub(
     listState: LazyListState,
     onLongPressPersonal: ((Long, String) -> Unit)? = null,
     hiddenRecipeIds: Set<Long> = emptySet(),
+    addButtonBottomPadding: androidx.compose.ui.unit.Dp = 148.dp,
     toastMessage: String? = null,
     toastIsError: Boolean = false,
     onDismissToast: () -> Unit = {}
@@ -728,7 +729,7 @@ internal fun CommunityHub(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .zIndex(20f)
-                .padding(end = 20.dp, bottom = 148.dp)
+                .padding(end = 20.dp, bottom = addButtonBottomPadding)
                 .navigationBarsPadding(),
             containerColor = c.primary,
             contentColor = c.onPrimary,

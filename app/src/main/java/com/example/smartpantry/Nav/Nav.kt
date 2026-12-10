@@ -202,11 +202,29 @@ fun AppNavHost(
             ingredientVm.refreshIngredients(force = true)
         }
     }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val pantryBatches by ingredientUserVm.inventory.collectAsState()
+    val hasPendingPantryTransfers = pantryBatches.any { (it.id ?: 0) < 0 && it.sourceShoppingItemId != null }
+    LaunchedEffect(owner, connection.validated, hasPendingPantryTransfers) {
+        if (owner == null || !connection.validated || !hasPendingPantryTransfers) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            ingredientVm.refreshIngredients(force = true)
+            while (true) {
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(30_000) { ingredientUserVm.syncShoppingTransfers() }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (problem: Exception) {
+                    android.util.Log.w("PantrySync", "Could not sync the pending pantry batch", problem)
+                }
+                kotlinx.coroutines.delay(20_000)
+            }
+        }
+    }
     LaunchedEffect(owner,sessionStatus){
         if(sessionStatus is SessionStatus.Authenticated || sessionStatus is SessionStatus.NotAuthenticated)
             com.example.smartpantry.timers.RecipeTimers.bindOwner(appContext,owner.orEmpty())
     }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(owner, lifecycle) {
         NotificationBadge.count.value = 0
         if (owner != null) {
@@ -389,6 +407,7 @@ fun AppNavHost(
                     onIngredientPickerReopened = { entry.savedStateHandle[INGREDIENT_PICKER_RETURN] = false },
                     onBack = goHome,
                     onRootChanged = { communityRoot = it },
+                    bottomNavigationOnHome = true,
                     onPersonalRecipes = { navController.navigate("personal_recipes") },
                     onShoppingList = { navController.navigate("shopping_list") },
                     onCreateCustomIngredient = openCreateIngredient,

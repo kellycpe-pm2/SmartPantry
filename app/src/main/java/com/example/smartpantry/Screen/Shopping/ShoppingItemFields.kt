@@ -1,9 +1,6 @@
 package com.example.smartpantry.Screen.Shopping
 
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -19,7 +16,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -29,9 +25,6 @@ import coil.compose.AsyncImage
 import com.example.smartpantry.core.quantityInputProblem
 import com.example.smartpantry.model.recipeUnits
 import com.example.smartpantry.core.validShoppingQuantity
-import com.example.smartpantry.storage.remote.CommunityRepository
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 internal val shoppingUnits = recipeUnits
 
@@ -97,36 +90,12 @@ internal fun ShoppingQuantityRow(
 }
 
 @Composable
-internal fun ShoppingPhotoEditor(item: ListItem, onPhotoChange: (String?) -> Unit) {
-    val context = LocalContext.current
-    var failed by remember { mutableStateOf(false) }
-    val photoScope=rememberCoroutineScope()
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null)photoScope.launch {
-            try {
-                val path= CommunityRepository().importImage(context,uri)
-                onPhotoChange(Uri.fromFile(java.io.File(path)).toString());failed=false
-            } catch(cancelled:CancellationException){throw cancelled} catch(error:Exception){failed=true}
-        }
-    }
+internal fun ShoppingIngredientPhoto(item: ListItem) {
     ShoppingPanel(tinted = true) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FoodThumbnail(item, 56)
-            Column(Modifier.weight(1f)) {
-                Text(item.name, fontWeight = FontWeight.Bold)
-                Text("Photo (optional)", style = MaterialTheme.typography.bodySmall)
-            }
-            TextButton(onClick = { picker.launch(arrayOf("image/*")) }) {
-                Icon(Icons.Default.PhotoLibrary,null,Modifier.size(20.dp));Spacer(Modifier.width(6.dp))
-                Text(if (item.photoUri == null && item.imageRes == null) "Add photo" else "Change")
-            }
+            Text(item.name, fontWeight = FontWeight.Bold)
         }
-        if (item.photoUri != null || item.imageRes != null) {
-            TextButton(onClick = { failed = false; onPhotoChange("") }) {
-                Icon(Icons.Default.DeleteOutline,null,Modifier.size(20.dp));Spacer(Modifier.width(6.dp));Text("Remove photo")
-            }
-        }
-        if (failed) Text("Could not keep access to this photo.", color = MaterialTheme.colorScheme.error)
     }
 }
 
