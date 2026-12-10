@@ -965,6 +965,9 @@ fun InventoryScreen(
                                                                                 style = MaterialTheme.typography.labelSmall,
                                                                                 color = cs.onSurfaceVariant
                                                                             )
+                                                                            if ((batch.id ?: 0) < 0 && batch.sourceShoppingItemId != null) {
+                                                                                SpPillBadge("Pending sync", palette.warnBg, palette.warnFg)
+                                                                            }
                                                                         }
                                                                     }
                                                                     Row(
@@ -1226,7 +1229,11 @@ fun InventoryScreen(
                                                             modifier = Modifier.weight(1f)
                                                         )
                                                         Spacer(Modifier.width(6.dp))
-                                                        SpPillBadge(text = fresh.label, bg = fresh.badgeBg, fg = fresh.badgeFg)
+                                                        if ((batch.id ?: 0) < 0 && batch.sourceShoppingItemId != null) {
+                                                            SpPillBadge("Pending sync", palette.warnBg, palette.warnFg)
+                                                        } else {
+                                                            SpPillBadge(text = fresh.label, bg = fresh.badgeBg, fg = fresh.badgeFg)
+                                                        }
                                                     }
 
                                                     Text(
@@ -1371,6 +1378,7 @@ fun InventoryScreen(
     longPressedPantryBatch?.let { batch ->
         val ingId = batch.ingredientId ?: 0L
         val ing = ingredientMap[ingId]
+        val pendingTransfer = (batch.id ?: 0) < 0 && batch.sourceShoppingItemId != null
         val batchLocation = batch.locationStorage?.takeIf(String::isNotBlank) ?: "Pantry"
         ModalBottomSheet(
             onDismissRequest = { longPressedPantryBatch = null },
@@ -1408,7 +1416,13 @@ fun InventoryScreen(
                     Spacer(Modifier.width(8.dp))
                     Text("View Ingredient Details", color = cs.onSurface, fontWeight = FontWeight.Bold)
                 }
+                if (pendingTransfer) Text(
+                    "Sync this batch before editing or removing it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
                 OutlinedButton(
+                    enabled = !pendingTransfer,
                     onClick = {
                         longPressedPantryBatch = null
                         batch.id?.let(onEditClick)
@@ -1434,6 +1448,7 @@ fun InventoryScreen(
                     }
                 )
                 OutlinedButton(
+                    enabled = !pendingTransfer,
                     onClick = {
                         val targetIng = ing ?: Ingredient(
                             ingredientId = ingId,
@@ -1463,6 +1478,7 @@ fun InventoryScreen(
     deleteConfirmBatch?.let { (ing, itemBatches) ->
         val ingName = ing.ingredientName.takeIf(String::isNotBlank) ?: "this item"
         val isSingle = itemBatches.size == 1
+        val hasPendingTransfer = itemBatches.any { (it.id ?: 0) < 0 && it.sourceShoppingItemId != null }
         val qtySummary = itemBatches
             .groupBy { it.quantityUnit.orEmpty().trim() }
             .entries
@@ -1481,7 +1497,9 @@ fun InventoryScreen(
             },
             text = {
                 Text(
-                    text = if (isSingle) {
+                    text = if (hasPendingTransfer) {
+                        "Sync the pending Pantry batch before removing it."
+                    } else if (isSingle) {
                         "Remove $qtySummary of \"$ingName\"? You can undo right after removing."
                     } else {
                         "This will remove all ${itemBatches.size} batches ($qtySummary) of \"$ingName\" from your inventory. You can undo right after removing."
@@ -1489,7 +1507,7 @@ fun InventoryScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !hasPendingTransfer, onClick = {
                     val removedBatches = itemBatches.toList()
                     deleteConfirmBatch = null
                     removedBatches.mapNotNull { it.id }.forEach { vm.deleteInventoryItem(it) }

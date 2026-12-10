@@ -12,6 +12,7 @@ import com.example.smartpantry.model.DraftIngredient
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.model.RecipeDraft
 import com.example.smartpantry.model.RecipeIngredient
+import com.example.smartpantry.storage.local.isPendingShoppingTransfer
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.deleteLocalImage
 import com.example.smartpantry.storage.local.saveImageToInternalStorage
@@ -304,7 +305,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
     fun deleteRecipeEverywhere(
         recipeId: Long,
         onComplete: () -> Unit = {},
-        onFailure: () -> Unit = {}
+        onFailure: ((String) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val previousLoading = _isLoading.value
@@ -318,7 +319,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                         "This recipe does not belong to your account."
                     }
 
-                    check(isDeviceOnline()) { "Connect to the internet and try again." }
+                    check(isDeviceOnline()) { "Go online to delete this recipe." }
                     if (recipeId > 0L) deleteRecipeRemote(recipeId, uid)
                     ingredientDao.deleteByRecipe(recipeId)
                     dao.deleteById(recipeId)
@@ -329,14 +330,12 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 Log.e("RecipeSync", "Recipe deletion failed for $recipeId", e)
-                _uiState.update {
-                    it.copy(error = if (e.message == "Connect to the internet and try again.") {
-                        "Connect to the internet and try again."
-                    } else {
-                        com.example.smartpantry.core.userMessage(e)
-                    })
+                val message = when {
+                    !isDeviceOnline() -> "Go online to delete this recipe."
+                    else -> "Couldn’t delete this recipe. Try again."
                 }
-                onFailure()
+                if (onFailure != null) onFailure(message)
+                else _uiState.update { it.copy(error = message) }
             } finally {
                 _isLoading.value = previousLoading
             }
@@ -627,7 +626,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
 
         val batches = ingredientUserDao.getAllByUser(uid)
             .filter { batch ->
-                batch.ingredientId == ingredientId &&
+                !batch.isPendingShoppingTransfer && batch.ingredientId == ingredientId &&
                         (batch.quantity ?: 0.0) > 0.0 &&
                         isBatchValidAndNotExpired(batch.expiredDate, zone, today)
             }
@@ -803,7 +802,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
         }
         val userMasters = masterIngredientDao.getAllForUser(uid)
         val masterMap = (masterIngredientDao.getAll() + userMasters).associateBy { it.ingredientId }
-        val allBatches = ingredientUserDao.getAllByUser(uid)
+        val allBatches = ingredientUserDao.getAllByUser(uid).filterNot { it.isPendingShoppingTransfer }
         val zone = java.time.ZoneId.of("Asia/Kuala_Lumpur")
         val today = java.time.LocalDate.now(zone)
         val plannedUpdates = mutableMapOf<Long, Double>()

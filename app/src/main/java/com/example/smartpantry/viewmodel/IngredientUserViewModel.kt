@@ -8,6 +8,7 @@ import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.hardware.NotificationHelper
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
+import com.example.smartpantry.storage.local.isPendingShoppingTransfer
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.toEntity
 import com.example.smartpantry.storage.local.toModel
@@ -175,30 +176,13 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshAfterShoppingTransfer() {
-        if (!isDeviceOnline(getApplication())) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val uid = currentUserId() ?: return@launch
-            try {
-                dao.deleteOtherUsers(uid)
-                ingredientDao.deleteOtherUsersPrivate(uid)
-                val ingredients = getIngredients()
-                if (ingredients.isNotEmpty()) {
-                    ingredientDao.insertAll(ingredients.map { it.toEntity().copy(syncState = "synced") })
-                }
-                val batches = getIngredientUsers().filter {
-                    isSameUser(it.userId, uid) && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON
-                }
-                if (batches.isNotEmpty()) {
-                    dao.insertAll(batches.map { it.toEntity().copy(syncState = "synced") })
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (problem: Exception) {
-                Log.e("Inventory", "Shopping transfer refresh failed", problem)
-            }
-        }
+    internal suspend fun syncShoppingTransfers() {
+        val uid = currentUserId() ?: return
+        val repository = com.example.smartpantry.storage.ShoppingRepository(getApplication())
+        if (currentUserId() == uid) repository.syncTransfers()
     }
+
+    fun refreshAfterShoppingTransfer() = refreshInventory(force = true)
 
     fun refreshInventory(force: Boolean = false) {
         if (!isDeviceOnline(getApplication())) {
@@ -210,6 +194,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
             val uid = currentUserId() ?: return@launch
             try {
                 dao.deleteOtherUsers(uid)
+                syncShoppingTransfers()
 
                 val pendingCreates = dao.getPendingCreates(uid)
                 for (row in pendingCreates) {
@@ -357,10 +342,8 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 NotificationHelper.triggerImmediateCheck(getApplication())
 
                 for (item in scopedItems) {
-                    val tempId = dao.getMinLocalId()?.let { if (it >= 0L) -1L else it - 1L } ?: -1L
+                    val tempId = dao.insertLocalBatch(item.toEntity())
                     val draft = item.copy(id = tempId)
-
-                    dao.insert(draft.toEntity().copy(syncState = "pending_create"))
 
                     if (isDeviceOnline(getApplication())) {
                         try {
@@ -442,6 +425,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val uid = currentUserId() ?: return@launch
             try {
+                if (dao.getById(id)?.isPendingShoppingTransfer == true) return@launch
                 val cleanQty = normalizeQty(item.quantity ?: 0.0)
                 if (cleanQty <= BATCH_DONE_EPSILON) {
                     deleteInventoryItem(id)
@@ -526,6 +510,10 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 val latestEntity = dao.getById(itemId)
+                if (latestEntity?.isPendingShoppingTransfer == true || (itemId < 0 && item.sourceShoppingItemId != null)) {
+                    withContext(Dispatchers.Main) { onResult("Sync this batch before using it.", false) }
+                    return@launch
+                }
                 val baseItem = latestEntity?.toModel() ?: item
                 val currentQuantity = baseItem.quantity ?: 0.0
                 val batchUnit = baseItem.quantityUnit.orEmpty().ifBlank { "pcs" }
@@ -705,6 +693,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     Log.w("Inventory", "deleteInventoryItem($id): row not found in Room")
                     return@launch
                 }
+                if (existing.isPendingShoppingTransfer) return@launch
                 if (!existing.userId.isNullOrBlank() && !isSameUser(existing.userId, uid)) {
                     Log.w("Inventory", "deleteInventoryItem($id): userId mismatch (${existing.userId} != $uid)")
                     return@launch
@@ -795,9 +784,8 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     NotificationHelper.triggerImmediateCheck(getApplication())
                     withContext(Dispatchers.Main) { onResult("Combined +$quantity $unit.", true) }
                 } else {
-                    val tempId = dao.getMinLocalId()?.let { if (it >= 0L) -1L else it - 1L } ?: -1L
                     val newItem = IngredientUser(
-                        id = tempId,
+                        id = null,
                         ingredientId = ingredientId,
                         quantity = quantity,
                         quantityUnit = unit.trim(),
@@ -809,7 +797,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                     )
 
 
-                    dao.insert(newItem.toEntity().copy(syncState = "pending_create"))
+                    val tempId = dao.insertLocalBatch(newItem.toEntity())
 
                     if (isDeviceOnline(getApplication())) {
                         try {
@@ -854,6 +842,10 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         if (uid.isNullOrBlank()) { onResult("Please sign in again.", false); return }
         val batchId = batch.id
         if (batchId == null) { onResult("Invalid pantry batch.", false); return }
+        if (batchId < 0 && batch.sourceShoppingItemId != null) {
+            onResult("Sync this batch before editing it.", false)
+            return
+        }
         if (!newQuantity.isFinite() || newQuantity <= BATCH_DONE_EPSILON) { onResult("Enter an amount greater than 0.", false); return }
 
         viewModelScope.launch(Dispatchers.IO) {

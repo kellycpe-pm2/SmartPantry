@@ -101,6 +101,8 @@ internal fun ShoppingListScreen(
     val context = LocalContext.current
     val repository = remember(context) { ShoppingRepository(context) }
     var storedIds by remember { mutableStateOf(emptySet<Long>()) }
+    val localShoppingBatches by repository.shoppingBatches.collectAsState(initial = emptyList())
+    val batchStatusByItem = localShoppingBatches.associateBy { it.itemId }
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(emptyList<ListItem>()) }
     var catalog by remember { mutableStateOf(emptyList<ListItem>()) }
@@ -249,9 +251,16 @@ internal fun ShoppingListScreen(
     var editingItem by rememberSaveable(stateSaver=itemSaver) { mutableStateOf<ListItem?>(null) }
     var batchTransferItem by remember { mutableStateOf<ListItem?>(null) }
     var batchTransferIngredient by remember { mutableStateOf<Ingredient?>(null) }
-    var syncingTransfer by remember { mutableStateOf(false) }
     var transferError by remember { mutableStateOf<String?>(null) }
-    var transferSucceeded by remember { mutableStateOf(false) }
+    var batchBusy by remember { mutableStateOf(false) }
+    var batchStatusMessage by remember { mutableStateOf<String?>(null) }
+    var batchStatusIsError by remember { mutableStateOf(false) }
+    LaunchedEffect(batchStatusMessage) {
+        if (batchStatusMessage != null) {
+            delay(3500)
+            batchStatusMessage = null
+        }
+    }
 
     val visibleItems = items.map { item ->
         val ingredient = pickerCatalog.firstOrNull { it.ingredientId == item.ingredientId && it.ingredientId != null }
@@ -328,8 +337,6 @@ internal fun ShoppingListScreen(
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                            if (syncingTransfer) FeedbackBanner("Syncing this shopping item…")
-                            if (transferSucceeded) FeedbackBanner("Added to Pantry", success = true)
                             if (editingItem == null) {
                                 val failure = issue ?: if (offline) {
                                     if (isDeviceOffline(context)) FeedbackFailure.OFFLINE else FeedbackFailure.CONNECTION
@@ -348,11 +355,7 @@ internal fun ShoppingListScreen(
                                     FeedbackBanner(
                                         title = issueTitle ?: failure?.title(fallback, unavailable) ?: "Changes waiting to sync",
                                         detail = when {
-                                            issueTitle == "Couldn’t sync this shopping item" && failure == FeedbackFailure.OFFLINE ->
-                                                "Connect to the internet and tap Add to Pantry again."
-                                            issueTitle == "Couldn’t sync this shopping item" && failure != FeedbackFailure.OTHER ->
-                                                "Tap Add to Pantry to try again."
-                                            issueTitle == "Couldn’t sync this shopping item" -> message
+                                            issueTitle == "Couldn’t open Add Batch" -> message
                                             hasPending && failure == FeedbackFailure.OFFLINE -> "Reconnect to sync $changes."
                                             hasPending -> if (pendingCount == 1) "1 change saved on this device." else "$changes saved on this device."
                                             issueTitle == null && repository.hasCache -> "Showing your saved shopping list."
@@ -416,7 +419,21 @@ internal fun ShoppingListScreen(
                                             if (index > 0) HorizontalDivider()
                                             ShoppingRow(
                                                 item = item,
-                                                addedToPantry = item.id in storedIds,
+                                                addedToPantry = item.id in storedIds || batchStatusByItem[item.id]?.pending == false,
+                                                pendingPantry = batchStatusByItem[item.id]?.takeIf { it.pending },
+                                                onRetryPantrySync = {
+                                                    scope.launch {
+                                                        try {
+                                                            repository.syncTransfers()
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            android.util.Log.w("ShoppingSync", "Manual batch retry failed", e)
+                                                            batchStatusIsError = true
+                                                            batchStatusMessage = "Couldn’t sync this batch. Try again."
+                                                        }
+                                                    }
+                                                },
                                                 onToggle = {
                                                     mutate { saveItem(item.copy(purchased = it)) }
                                                 },
@@ -434,24 +451,42 @@ internal fun ShoppingListScreen(
                                             if (index > 0) HorizontalDivider()
                                             ShoppingRow(
                                                 item = item,
-                                                addedToPantry = item.id in storedIds,
+                                                addedToPantry = item.id in storedIds || batchStatusByItem[item.id]?.pending == false,
+                                                pendingPantry = batchStatusByItem[item.id]?.takeIf { it.pending },
+                                                onRetryPantrySync = {
+                                                    scope.launch {
+                                                        try {
+                                                            repository.syncTransfers()
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            android.util.Log.w("ShoppingSync", "Manual batch retry failed", e)
+                                                            batchStatusIsError = true
+                                                            batchStatusMessage = "Couldn’t sync this batch. Try again."
+                                                        }
+                                                    }
+                                                },
                                                 onToggle = {
                                                     mutate { saveItem(item.copy(purchased = it)) }
                                                 },
                                                 onEdit = { editingItem = item },
                                                 onRemove = { removeItem(item) },
                                                 onAddToPantry = {
-                                                    if (!busy) {
-                                                        transferSucceeded = false
+                                                    if (!batchBusy) {
+                                                        batchBusy = true
                                                         transferError = null
-                                                        syncingTransfer = true
-                                                        mutate(actionFailure = "Couldn’t sync this shopping item") {
+                                                        scope.launch {
                                                             try {
-                                                                val (serverId, ingredient) = repository.prepareTransfer(item.id)
-                                                                batchTransferItem = item.copy(id = serverId)
-                                                                batchTransferIngredient = ingredient
+                                                                batchTransferIngredient = repository.prepareTransfer(item.id)
+                                                                batchTransferItem = item
+                                                            } catch (e: CancellationException) {
+                                                                throw e
+                                                            } catch (e: Exception) {
+                                                                android.util.Log.w("ShoppingList", "Could not open Add Batch", e)
+                                                                batchStatusIsError = true
+                                                                batchStatusMessage = "Couldn’t open Add Batch. Refresh and try again."
                                                             } finally {
-                                                                syncingTransfer = false
+                                                                batchBusy = false
                                                             }
                                                         }
                                                     }
@@ -494,7 +529,23 @@ internal fun ShoppingListScreen(
                 }
             }
         }
-        if(page==ShoppingPage.LIST)FloatingActionButton(onClick={if(ready&&!busy)editingItem=ListItem(0,"",1.0,"pcs")},modifier=Modifier.align(Alignment.BottomEnd).padding(end=20.dp,bottom=104.dp),containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,shape=androidx.compose.foundation.shape.CircleShape){Icon(Icons.Default.Add,"Add shopping item")}
+        if (page == ShoppingPage.LIST) {
+            batchStatusMessage?.let { text ->
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    val stack = maxWidth < 340.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
+                    com.example.smartpantry.Screen.CommunityScreen.SpRecipeToastBanner(
+                        message = text,
+                        isError = batchStatusIsError,
+                        onDismiss = { batchStatusMessage = null },
+                        modifier = Modifier.navigationBarsPadding().padding(
+                            start = 16.dp, end = if (stack) 16.dp else 88.dp,
+                            bottom = if (stack) 76.dp else 12.dp
+                        )
+                    )
+                }
+            }
+        }
+        if(page==ShoppingPage.LIST)FloatingActionButton(onClick={if(ready&&!busy)editingItem=ListItem(0,"",1.0,"pcs")},modifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=20.dp,bottom=12.dp),containerColor=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,shape=androidx.compose.foundation.shape.CircleShape){Icon(Icons.Default.Add,"Add shopping item")}
         }
     }
     batchTransferIngredient?.let { ingredient ->
@@ -513,25 +564,27 @@ internal fun ShoppingListScreen(
                 item.unit in listOf("g", "kg", "mL", "L", "pcs")
             },
             confirmLabel = "Save batch",
-            busy = busy,
+            busy = batchBusy,
             submitError = transferError,
             showCancel = true,
             onConfirm = { quantity, unit, location, expiry, cost ->
+                if (batchBusy) return@PantryAddBatchSheet null
                 transferError = null
-                mutate(actionFailure = "Couldn’t save the batch") {
+                batchBusy = true
+                scope.launch {
                     try {
-                        repository.transferPrepared(item.id, quantity, unit, location, expiry, cost)
-                        storedIds = storedIds + item.id
+                        repository.saveLocalTransfer(item.id, quantity, unit, location, expiry, cost)
                         batchTransferItem = null
                         batchTransferIngredient = null
-                        transferSucceeded = true
-                        onInventoryChanged()
-                        load(true)
+                        batchStatusIsError = false
+                        batchStatusMessage = "Saved to Pantry on this device."
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         android.util.Log.e("ShoppingList", "Pantry transfer failed", e)
                         transferError = "Couldn’t save the batch. ${userMessage(e)}"
+                    } finally {
+                        batchBusy = false
                     }
                 }
                 null
@@ -618,6 +671,8 @@ internal fun ShoppingPanel(
 private fun ShoppingRow(
     item: ListItem,
     addedToPantry: Boolean,
+    pendingPantry: com.example.smartpantry.storage.ShoppingBatchStatus?,
+    onRetryPantrySync: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
@@ -631,7 +686,7 @@ private fun ShoppingRow(
             Checkbox(
                 checked = item.purchased,
                 onCheckedChange = onToggle,
-                enabled = !addedToPantry,
+                enabled = !addedToPantry && pendingPantry == null,
                 modifier = Modifier.semantics {
                     contentDescription = "Purchased status for ${item.name}"
                 }
@@ -647,8 +702,17 @@ private fun ShoppingRow(
             }
             if(!item.purchased && item.unitPrice!=null) Text(String.format(Locale.US,"RM %.2f",item.quantity*item.unitPrice),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             if (item.purchased) {
-                if (addedToPantry) {
-                    AssistChip(onClick={},enabled=false,label={Text("Stored")},leadingIcon={Icon(Icons.Default.CheckCircle,null,Modifier.size(16.dp))})
+                if (pendingPantry != null) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            if (pendingPantry.failed) "Sync failed" else "Pending sync",
+                            color = if (pendingPantry.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        if (pendingPantry.failed) TextButton(onClick = onRetryPantrySync) { Text("Retry") }
+                    }
+                } else if (addedToPantry) {
+                    AssistChip(onClick={},enabled=false,label={Text("Added to Pantry")},leadingIcon={Icon(Icons.Default.CheckCircle,null,Modifier.size(16.dp))})
                 } else {
                     FilledTonalIconButton(
                         onClick = onAddToPantry,
@@ -659,7 +723,7 @@ private fun ShoppingRow(
             var menu by remember(item.id) { mutableStateOf(false) }
             var confirm by remember(item.id) { mutableStateOf(false) }
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.semantics {
+                IconButton(onClick = { menu = true }, enabled = pendingPantry == null, modifier = Modifier.semantics {
                     contentDescription = "Item options"
                 }) { Text("⋮") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

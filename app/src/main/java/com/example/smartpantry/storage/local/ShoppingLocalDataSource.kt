@@ -18,6 +18,12 @@ internal class ShoppingLocalDataSource(context: Context, owner: String) {
         check(prefs.edit().putString("review_$id", fingerprint).commit()) { "Could not save your review decision. Please retry." }
     }
     fun resolvedId(id: Long): Long = prefs.getLong("resolved_$id", id)
+    fun nextLocalItemId(rows: List<RemoteShoppingItem>, queue: List<ShoppingPending>): Long {
+        val used = rows.map { it.id } + queue.map { it.item.id } +
+            prefs.all.keys.mapNotNull { key -> key.removePrefix("resolved_").takeIf { key.startsWith("resolved_") }?.toLongOrNull() }
+        return (used.minOrNull()?.coerceAtMost(0L) ?: 0L) - 1L
+    }
+
     inline fun <reified T> cached(key: String, fallback: T): T =
         prefs.getString(key, null)?.let { codec.decodeFromJsonElement<T>(upgradeShoppingCache(Json.parseToJsonElement(it), legacyMappings(), legacyNames())) } ?: fallback
     inline fun <reified T> store(key: String, value: T) {

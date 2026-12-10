@@ -234,7 +234,8 @@ fun CommunityScreen(
     recipeVm: recipe_vm = viewModel(),
     onCreateCustomIngredient: (String) -> Unit = {},
     ingredientPickerReturned: Boolean = false,
-    onIngredientPickerReopened: () -> Unit = {}
+    onIngredientPickerReopened: () -> Unit = {},
+    bottomNavigationOnHome: Boolean = false
 ) {
     val vm: CommunityViewModel = viewModel(
         key = "androidx.lifecycle.ViewModelProvider.DefaultKey:com.example.smartpantry.viewmodel.CommunityViewModel"
@@ -318,6 +319,13 @@ fun CommunityScreen(
     var useRecipeFeedback by remember { mutableStateOf<String?>(null) }
     var useRecipeFeedbackIsError by remember { mutableStateOf(false) }
     var successMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteStatus by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(deleteStatus) {
+        if (deleteStatus != null) {
+            delay(4000L)
+            deleteStatus = null
+        }
+    }
 
     var dialogId by rememberSaveable { mutableLongStateOf(0L) }
     var dialogTitle by rememberSaveable { mutableStateOf("") }
@@ -360,11 +368,7 @@ fun CommunityScreen(
                     if ((initialPostId != 0L && screen in setOf("detail", "personal_detail")) || (startCreate && screen == "editor")) {
                         onBack?.invoke()
                     } else {
-                        postId = 0L
-                        selectedLocalRecipeId = 0L
-                        offlineDetailRecipe = null
-                        offlineDetailIngredients = emptyList()
-                        useRecipeFeedback = null
+                        // The previous page still needs its selection during the exit animation.
                         isEditingExisting = false
                         screen = "home"
                     }
@@ -534,7 +538,8 @@ fun CommunityScreen(
         hiddenRecipeIds = hiddenRecipeIds + recipeId
         vm.forgetDeletedRecipe(recipeId)
         refreshAllRecipes()
-        scope.launch { snackbarHostState.showSnackbar("Recipe deleted.") }
+        deleteStatus = null
+        successMessage = "Recipe deleted."
     }
 
     val publish: (Long, String) -> Unit = { id, title ->
@@ -579,7 +584,9 @@ fun CommunityScreen(
 
     val scheme = MaterialTheme.colorScheme
 
-    Box(Modifier.fillMaxSize().background(scheme.background)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(scheme.background)) {
+        val footerSpace = if (root && bottomNavigationOnHome) 84.dp else 12.dp
+        val stackAboveAdd = root && (maxWidth < 340.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f)
         Column(Modifier.fillMaxSize()) {
             SmartPantrySectionHeader(
                 title = when (screen) {
@@ -711,7 +718,8 @@ fun CommunityScreen(
                                 matchInfo = matchByRecipeId[id]
                             )
                         },
-                        hiddenRecipeIds = hiddenRecipeIds
+                        hiddenRecipeIds = hiddenRecipeIds,
+                        addButtonBottomPadding = if (bottomNavigationOnHome) 84.dp else 12.dp
                     )
 
                     "personal_detail" -> {
@@ -807,7 +815,8 @@ fun CommunityScreen(
                             ingredientPickerReturned = ingredientPickerReturned,
                             onIngredientPickerReopened = onIngredientPickerReopened,
                             modifier = Modifier.fillMaxSize(),
-                            onDeleted = { id ->
+                            onDeleteStatus = { deleteStatus = it },
+                        onDeleted = { id ->
                                 isEditingExisting = false
                                 activeFilter = "personal"
                                 search = ""
@@ -817,7 +826,7 @@ fun CommunityScreen(
                             onSaved = { _ ->
                                 vm.resetDraft()
                                 isEditingExisting = false
-                                successMessage = if (wasCreatingNew) "success" else "Recipe saved."
+                                successMessage = if (wasCreatingNew) "Recipe created." else "Recipe saved."
                                 activeFilter = "personal"
                                 search = ""
                                 screen = "home"
@@ -931,22 +940,27 @@ fun CommunityScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                .padding(
+                    start = 16.dp,
+                    end = if (root && !stackAboveAdd) 88.dp else 16.dp,
+                    bottom = footerSpace + if (stackAboveAdd) 64.dp else 0.dp
+                )
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (currentSnackbar == null && !successMessage.isNullOrBlank()) {
-                SpRecipeStyleSnackbar(
-                    message = successMessage.orEmpty(),
-                    palette = palette,
-                    onDismiss = { successMessage = null }
-                )
-            }
-            if (currentSnackbar == null && !notice.isNullOrBlank()) {
-                SpRecipeStyleSnackbar(
-                    message = notice.orEmpty(),
-                    palette = palette,
-                    onDismiss = vm::clearNotice
+            val status = deleteStatus ?: successMessage ?: notice
+            if (currentSnackbar == null && !status.isNullOrBlank()) {
+                SpRecipeToastBanner(
+                    message = status,
+                    isError = deleteStatus != null,
+                    icon = if (deleteStatus == "Go online to delete this recipe.") Icons.Default.CloudOff else null,
+                    onDismiss = {
+                        when {
+                            deleteStatus != null -> deleteStatus = null
+                            successMessage != null -> successMessage = null
+                            else -> vm.clearNotice()
+                        }
+                    }
                 )
             }
             SnackbarHost(
@@ -1158,14 +1172,18 @@ fun CommunityScreen(
                     onClick = {
                         deleteConfirmTarget = null
                         if (!isDeviceOnline(context)) {
-                            scope.launch { snackbarHostState.showSnackbar("Connect to the internet and try again.") }
+                            deleteStatus = "Go online to delete this recipe."
                             return@TextButton
                         }
                         vm.clearError()
                         recipeVm.clearError()
                         recipeVm.deleteRecipeEverywhere(
                             recipeId = target.recipeId,
-                            onComplete = { onRecipeDeleted(target.recipeId) }
+                            onComplete = { onRecipeDeleted(target.recipeId) },
+                            onFailure = { message ->
+                                recipeVm.clearError()
+                                deleteStatus = message
+                            }
                         )
                     }
                 ) {
@@ -1499,12 +1517,17 @@ internal fun RecipePhoto(url: String, modifier: Modifier, recipeFallback: Boolea
 
 @Composable
 private fun RecipeDetailFeedback(issue: FeedbackFailure?, retry: () -> Unit) {
-    FeedbackBanner(
-        title = "Couldn’t load this recipe.",
-        failure = issue,
-        actionLabel = "Retry",
-        onAction = retry
-    )
+    Box(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        FeedbackBanner(
+            title = "Couldn’t load this recipe.",
+            failure = issue,
+            actionLabel = "Retry",
+            onAction = retry
+        )
+    }
 }
 
 @Composable
@@ -1738,6 +1761,7 @@ private fun RecipeEditor(
     ingredientPickerReturned: Boolean,
     onIngredientPickerReopened: () -> Unit,
     onSaved: (Long) -> Unit,
+    onDeleteStatus: (String) -> Unit,
     onDeleted: (Long) -> Unit,
     isEditingExisting: Boolean,
     fallbackRecipeId: Long = 0L
@@ -2750,7 +2774,7 @@ private fun RecipeEditor(
                     if (vmBusy || recipeBusy || localSubmitting) return@TextButton
                     confirmDelete = false
                     if (!isDeviceOnline(context)) {
-                        formSectionError = "Connect to the internet and try again."
+                        onDeleteStatus("Go online to delete this recipe.")
                         return@TextButton
                     }
                     localSubmitting = true
@@ -2761,7 +2785,11 @@ private fun RecipeEditor(
                             localSubmitting = false
                             onDeleted(idToDelete)
                         },
-                        onFailure = { localSubmitting = false }
+                        onFailure = { message ->
+                            localSubmitting = false
+                            recipeVm.clearError()
+                            onDeleteStatus(message)
+                        }
                     )
                 }
             ) { Text("Delete", color = c.error) }

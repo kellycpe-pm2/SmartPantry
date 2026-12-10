@@ -29,9 +29,12 @@ internal class ShoppingRemoteDataSource(private val owner: String, private val c
             "shopping_add_batch_v1",
             buildJsonObject { put("p_payload", payload) }
         ).data).jsonObject
-        check(result["batchId"]?.jsonPrimitive?.longOrNull?.let { it > 0 } == true) {
-            "Couldn’t confirm the batch was saved. Try again."
-        }
+        val id = result["batchId"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 }
+            ?: error("Couldn’t confirm the batch was saved. Try again.")
+        checkOwner()
+        supabase.from("Ingredient_User").select {
+            filter { eq("IngredientUser_Id", id); eq("user_id", owner) }
+        }.decodeSingle<IngredientUser>()
     }
 
     suspend fun items(): List<RemoteShoppingItem> =
