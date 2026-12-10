@@ -288,8 +288,10 @@ class IngredientViewModel(app: Application) : AndroidViewModel(app) {
 
         val weight: Double? = if (s.quantityText.isNotBlank()) {
             val parsed = s.quantityText.trim().toDoubleOrNull()
-            if (parsed == null || !parsed.isFinite() || parsed <= 0.0) {
-                _uiState.update { it.copy(error = "Quantity must be a number greater than 0.") }; return
+            if (parsed == null || !parsed.isFinite() || parsed <= 0.0  ) {
+                _uiState.update { it.copy(error = "Qty must be > 0.") }; return
+            }else if(parsed >2000000){
+                _uiState.update { it.copy(error = "Qty must be < 2000000.") }; return
             }
             parsed
         } else null
