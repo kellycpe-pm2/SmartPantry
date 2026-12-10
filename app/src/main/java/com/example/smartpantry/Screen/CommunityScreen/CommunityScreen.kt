@@ -82,7 +82,6 @@ private data class RecipeActionTarget(
 
 private data class DeleteRecipeConfirmTarget(
     val recipeId: Long,
-    val postId: Long,
     val title: String
 )
 
@@ -515,33 +514,17 @@ fun CommunityScreen(
         }
     }
 
-    val deletePersonalWithFeedback: (Long, Long, () -> Unit) -> Unit = { targetId, pubPostId, onDone ->
-        if (targetId != 0L || pubPostId > 0L) {
-            vm.clearError()
-            recipeVm.clearError()
-            if (targetId != 0L) {
-                hiddenRecipeIds = hiddenRecipeIds + targetId
-            }
-            val synced = mine.firstOrNull {
-                (targetId != 0L && (it.long("recipeId") == targetId || it.long("id") == targetId)) ||
-                        (pubPostId > 0L && it.long("id") == pubPostId)
-            }
-            val communityId = pubPostId.takeIf { it > 0L }
-                ?: synced?.long("id")?.takeIf { it > 0L }
-                ?: targetId.takeIf { it > 0L }
-                ?: 0L
-            recipeVm.deleteRecipeEverywhere(
-                recipeId = targetId,
-                communityRecipeId = communityId,
-                communityVm = vm
-            ) {
-                if (isDeviceOnline(context)) {
-                    refreshAllRecipes()
-                }
-                onDone()
-            }
-        } else {
-            onDone()
+    fun onRecipeDeleted(recipeId: Long, pendingSync: Boolean) {
+        hiddenRecipeIds = hiddenRecipeIds + recipeId
+        if (!pendingSync) {
+            vm.forgetDeletedRecipe(recipeId)
+            if (!deviceOffline) refreshAllRecipes()
+        }
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (pendingSync) "Removed on this device. Deletion will sync when you're online."
+                else "Recipe deleted."
+            )
         }
     }
 
@@ -692,7 +675,6 @@ fun CommunityScreen(
                             val targetTitle = localRecipes.firstOrNull { (it.recipeId ?: 0L) == id }?.recipeName ?: "Recipe"
                             deleteConfirmTarget = DeleteRecipeConfirmTarget(
                                 recipeId = id,
-                                postId = 0L,
                                 title = targetTitle
                             )
                         },
@@ -819,6 +801,13 @@ fun CommunityScreen(
                             ingredientPickerReturned = ingredientPickerReturned,
                             onIngredientPickerReopened = onIngredientPickerReopened,
                             modifier = Modifier.fillMaxSize(),
+                            onDeleted = { id, pendingSync ->
+                                isEditingExisting = false
+                                activeFilter = "personal"
+                                search = ""
+                                screen = "home"
+                                onRecipeDeleted(id, pendingSync)
+                            },
                             onSaved = { _ ->
                                 isEditingExisting = false
                                 successMessage = if (wasCreatingNew) "success" else "Recipe saved."
@@ -1112,7 +1101,6 @@ fun CommunityScreen(
                             longPressedRecipe = null
                             deleteConfirmTarget = DeleteRecipeConfirmTarget(
                                 recipeId = target.localRecipe?.recipeId ?: target.recipeId,
-                                postId = if (target.isPublished) target.postId else 0L,
                                 title = target.localRecipe?.recipeName ?: target.title
                             )
                         },
@@ -1156,53 +1144,17 @@ fun CommunityScreen(
         AlertDialog(
             onDismissRequest = { deleteConfirmTarget = null },
             title = { Text("Delete recipe?", fontWeight = FontWeight.Bold) },
-            text = { Text("Delete \"${target.title}\" permanently from your personal recipes and community? You can undo right after removing.") },
+            text = { Text("Delete \"${target.title}\" and its linked Community post permanently?") },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val confirm = target
                         deleteConfirmTarget = null
-                        val snapshot = localRecipes.firstOrNull { (it.recipeId ?: 0L) == confirm.recipeId }
-                            ?: Recipe(
-                                recipeId = confirm.recipeId,
-                                recipeName = confirm.title,
-                                cookingSteps = emptyList()
-                            )
-                        scope.launch {
-                            val savedIngredients = if (confirm.recipeId != 0L) {
-                                recipeVm.getIngredientsForRecipeOnce(confirm.recipeId)
-                            } else {
-                                emptyList()
-                            }
-                            deletePersonalWithFeedback(confirm.recipeId, confirm.postId) {
-                                scope.launch {
-                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                    val action = snackbarHostState.showSnackbar(
-                                        message = "Deleted \"${confirm.title}\"",
-                                        actionLabel = "Undo",
-                                        withDismissAction = true,
-                                        duration = SnackbarDuration.Long
-                                    )
-                                    if (action == SnackbarResult.ActionPerformed) {
-                                        recipeVm.restoreDeletedRecipe(snapshot, savedIngredients) {
-                                            hiddenRecipeIds = hiddenRecipeIds - confirm.recipeId
-                                            refreshAllRecipes()
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(
-                                                    message = "Restored \"${snapshot.recipeName}\"",
-                                                    duration = SnackbarDuration.Short
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        snackbarHostState.showSnackbar(
-                                            message = "Recipe is deleted",
-                                            duration = SnackbarDuration.Short
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        vm.clearError()
+                        recipeVm.clearError()
+                        recipeVm.deleteRecipeEverywhere(
+                            recipeId = target.recipeId,
+                            onComplete = { pendingSync -> onRecipeDeleted(target.recipeId, pendingSync) }
+                        )
                     }
                 ) {
                     Text("Delete", color = palette.dangerFg, fontWeight = FontWeight.Bold)
@@ -1773,6 +1725,7 @@ private fun RecipeEditor(
     ingredientPickerReturned: Boolean,
     onIngredientPickerReopened: () -> Unit,
     onSaved: (Long) -> Unit,
+    onDeleted: (Long, Boolean) -> Unit,
     isEditingExisting: Boolean,
     fallbackRecipeId: Long = 0L
 ) {
@@ -2764,12 +2717,12 @@ private fun RecipeEditor(
                     val idToDelete = if (draft.recipeId != 0L) draft.recipeId else fallbackRecipeId
                     recipeVm.deleteRecipeEverywhere(
                         recipeId = idToDelete,
-                        communityRecipeId = idToDelete,
-                        communityVm = vm
-                    ) {
-                        localSubmitting = false
-                        onSaved(0)
-                    }
+                        onComplete = { pendingSync ->
+                            localSubmitting = false
+                            onDeleted(idToDelete, pendingSync)
+                        },
+                        onFailure = { localSubmitting = false }
+                    )
                 }
             ) { Text("Delete", color = c.error) }
         },

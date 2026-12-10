@@ -24,6 +24,7 @@ import com.example.smartpantry.storage.remote.createIngredient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -744,6 +745,20 @@ class CommunityViewModel(
         if (_draft.value.recipeId == recipeId) resetDraft()
         _notice.value = "Recipe published to the community."
         done(result.long("postId"))
+    }
+
+    internal fun forgetDeletedRecipe(recipeId: Long) {
+        _mine.update { rows -> rows.filterNot { it.long("id") == recipeId } }
+        _posts.update { rows -> rows.filterNot { it.long("recipeId") == recipeId } }
+        readCache.feeds.replaceAll { _, rows -> rows.filterNot { it.long("recipeId") == recipeId } }
+        readCache.lastFeeds.replaceAll { _, rows -> rows.filterNot { it.long("recipeId") == recipeId } }
+        readCache.details.entries.removeAll { (_, data) ->
+            (data["post"] as? JsonObject)?.long("recipeId") == recipeId
+        }
+        if ((_detail.value?.get("post") as? JsonObject)?.long("recipeId") == recipeId) {
+            _detail.value = null
+        }
+        if (_draft.value.recipeId == recipeId) resetDraft()
     }
 
     fun unpublish(postId: Long, done: () -> Unit) = mutate {
