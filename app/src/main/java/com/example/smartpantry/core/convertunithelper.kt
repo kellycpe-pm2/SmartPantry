@@ -1,4 +1,4 @@
-package com.example.smartpantry.Screen.CommunityScreen
+package com.example.smartpantry.core
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull

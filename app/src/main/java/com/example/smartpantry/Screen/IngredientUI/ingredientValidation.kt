@@ -1,6 +1,6 @@
 package com.example.smartpantry.Screen.IngredientUI
 
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import java.math.BigDecimal

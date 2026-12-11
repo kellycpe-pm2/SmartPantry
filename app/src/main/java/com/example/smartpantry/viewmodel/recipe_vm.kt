@@ -5,7 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.ingredientProblem
 import com.example.smartpantry.Screen.CommunityScreen.stepProblem
 import com.example.smartpantry.model.DraftIngredient
