@@ -66,6 +66,8 @@ import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.viewmodel.CommunityViewModel
 import com.example.smartpantry.viewmodel.RecommendedRecipeResult
 import com.example.smartpantry.viewmodel.recipe_vm
+import com.example.smartpantry.storage.remote.supabase
+import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
@@ -3450,6 +3452,13 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
     var commentRequest by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var deleteId by rememberSaveable { mutableLongStateOf(0) }
     val myRating = data.long("myRating").toInt()
+    val reportScope = rememberCoroutineScope()
+    var reportId by remember(currentPostId) { mutableLongStateOf(0L) }
+    var reportReason by remember { mutableStateOf("Spam") }
+    var reportDescription by remember { mutableStateOf("") }
+    var reporting by remember { mutableStateOf(false) }
+    var reportError by remember { mutableStateOf<String?>(null) }
+    var reportSuccess by remember { mutableStateOf(false) }
     val reviewScroll = rememberLazyListState()
     LaunchedEffect(focusCommentId, data) {
         val index = data.rows("comments").indexOfFirst { it.long("id") == focusCommentId }
@@ -3603,25 +3612,35 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                             Spacer(Modifier.width(6.dp))
                             Text("${row.long("likes")}")
                         }
-                        if (row.str("owner") == vm.userId) Box {
+                        if (vm.userId.isNotBlank()) Box {
                             IconButton(onClick = { menuOpen = true }, enabled = !busy) {
                                 Icon(Icons.Default.MoreVert, "Comment options", Modifier.size(20.dp))
                             }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(text = { Text("Edit") }, onClick = {
-                                    menuOpen = false
-                                    commentId = row.long("id")
-                                    commentIssue = null
-                                    commentSuccess = null
-                                    text = row.str("text")
-                                    commentLimitReached = text.length >= 1000
-                                    editor = true
-                                })
-                                DropdownMenuItem(text = { Text("Delete") }, onClick = {
-                                    menuOpen = false
-                                    deleteIssue = null
-                                    deleteId = row.long("id")
-                                })
+                                if (row.str("owner") == vm.userId) {
+                                    DropdownMenuItem(text = { Text("Edit") }, onClick = {
+                                        menuOpen = false
+                                        commentId = row.long("id")
+                                        commentIssue = null
+                                        commentSuccess = null
+                                        text = row.str("text")
+                                        commentLimitReached = text.length >= 1000
+                                        editor = true
+                                    })
+                                    DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                                        menuOpen = false
+                                        deleteIssue = null
+                                        deleteId = row.long("id")
+                                    })
+                                } else {
+                                    DropdownMenuItem(text = { Text("Report review") }, enabled = !offline && !reporting, onClick = {
+                                        menuOpen = false
+                                        reportId = row.long("id")
+                                        reportReason = "Spam"
+                                        reportDescription = ""
+                                        reportError = null
+                                    })
+                                }
                             }
                         }
                     }
@@ -3633,6 +3652,34 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
             }
         }
     }
+    if (reportSuccess) AlertDialog(onDismissRequest = { reportSuccess = false }, title = { Text("Report submitted") }, text = { Text("An administrator will review your report.") }, confirmButton = { TextButton(onClick = { reportSuccess = false }) { Text("OK") } })
+    if (reportId != 0L) AlertDialog(
+        onDismissRequest = { if (!reporting) reportId = 0L },
+        title = { Text("Report review") },
+        text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            listOf("Spam", "Offensive language", "Harassment", "Misleading information", "Other").forEach { reason ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = reportReason == reason, onClick = { reportReason = reason }, enabled = !reporting)
+                    Text(reason)
+                }
+            }
+            OutlinedTextField(reportDescription, { if (it.length <= 500) reportDescription = it }, label = { Text("Explanation (optional except Other)") }, enabled = !reporting)
+            reportError?.let { Text(it, color = c.error) }
+            if (reporting) LinearProgressIndicator(Modifier.fillMaxWidth())
+        } },
+        dismissButton = { TextButton(onClick = { reportId = 0L }, enabled = !reporting) { Text("Cancel") } },
+        confirmButton = { TextButton(enabled = !reporting && !offline && (reportReason != "Other" || reportDescription.isNotBlank()), onClick = {
+            reporting = true; reportError = null
+            reportScope.launch {
+                try {
+                    supabase.postgrest.rpc("report_recipe_review", buildJsonObject { put("target", reportId); put("reason", reportReason); put("description", reportDescription.trim()) })
+                    reportId = 0L; reportSuccess = true
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { reportError = if (e.message.orEmpty().contains("already reported", true)) "You already reported this review." else "Could not submit report. Please try again." }
+                finally { reporting = false }
+            }
+        }) { Text("Submit report") } }
+    )
     if (editor) ModalBottomSheet(onDismissRequest = { if (!busy) editor = false }) {
         Column(
             Modifier

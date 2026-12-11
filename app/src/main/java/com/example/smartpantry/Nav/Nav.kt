@@ -52,6 +52,8 @@ import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import com.example.smartpantry.Screen.Admin.AdminEmptyPage
 import com.example.smartpantry.Screen.Admin.AdminScreen
+import com.example.smartpantry.Screen.Admin.AdminUserDetailScreen
+import com.example.smartpantry.Screen.Admin.AdminModerationScreen
 import com.example.smartpantry.Screen.Auth.CreateAccountScreen
 import com.example.smartpantry.Screen.Auth.LoginScreen
 import com.example.smartpantry.Screen.Auth.ResetPasswordScreen
@@ -138,7 +140,7 @@ fun AppNavHost(
     val adminItems = listOf(
         BottomNavItem("admin_dashboard", "Dashboard", "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z"),
         BottomNavItem("admin_allUser", "Users", "M10 8 A3 3 0 1 1 4 8 A3 3 0 1 1 10 8 M2 20 C2 13 12 13 12 20 M20 9 A2.5 2.5 0 1 1 15 9 A2.5 2.5 0 1 1 20 9 M14 15 C19 14 22 16 22 20"),
-        BottomNavItem("admin_catalog", "Catalog", "M5 9 H19 L17.5 20 H6.5 Z M9 9 L12 4 L15 9"),
+        BottomNavItem("admin_catalog", "Reviews", "M5 9 H19 L17.5 20 H6.5 Z M9 9 L12 4 L15 9"),
         BottomNavItem("admin_profile", "Profile", "M16 8 A4 4 0 1 1 8 8 A4 4 0 1 1 16 8 M4 21 C4 13 20 13 20 21")
     )
     val adminRoutes = listOf("admin_dashboard", "admin_allUser", "admin_catalog", "admin_profile")
@@ -357,8 +359,8 @@ fun AppNavHost(
             }
         }
     }
-    LaunchedEffect(externalLink,sessionStatus){
-        if(externalLink.isNotBlank() && sessionStatus is SessionStatus.Authenticated){
+    LaunchedEffect(externalLink,sessionStatus,accountVerified){
+        if(externalLink.isNotBlank() && accountVerified && sessionStatus is SessionStatus.Authenticated){
             val uri=android.net.Uri.parse(externalLink)
             val linkOwner = uri.getQueryParameter("timerOwner") ?: uri.getQueryParameter("notificationOwner")
             if (linkOwner != null && linkOwner != owner) { onLinkHandled(); return@LaunchedEffect }
@@ -631,21 +633,86 @@ fun AppNavHost(
             }
             composable("admin_allUser") {
                 if (profile?.role == "admin") {
-                    AdminScreen(vm = adminVm, onLogout = adminLogout)
+                    AdminScreen(
+                        vm = adminVm,
+                        onLogout = adminLogout,
+                        onUserClick = { userId ->
+                            navController.navigate("admin_user_detail/$userId")
+                        }
+                    )
                 } else {
-                    LaunchedEffect(Unit) { navController.navigate("home") { popUpTo(0) } }
+                    LaunchedEffect(Unit) {
+                        navController.navigate("home") { popUpTo(0) }
+                    }
                 }
             }
             composable("admin_dashboard") {
                 Box(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
-                    AdminEmptyPage("Dashboard", Icons.Default.Dashboard, "No stats yet",
-                        "Total users, recipes and food waste summary will appear here.")
+                    if (profile?.role == "admin") com.example.smartpantry.Screen.Admin.AdminDashboard(
+                        onUsers = { filter ->
+                            adminVm.query = ""
+                            adminVm.filter = filter
+                            adminVm.search()
+                            navController.navigate("admin_allUser") { launchSingleTop = true; popUpTo("admin_dashboard") }
+                        },
+                        onReviews = { navController.navigate("admin_catalog") { launchSingleTop = true; popUpTo("admin_dashboard") } }
+                    )
                 }
             }
             composable("admin_catalog") {
-                Box(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
-                    AdminEmptyPage("Catalog", Icons.Default.Category, "No catalog items yet",
-                        "Public ingredients and preset recipes will appear here.")
+                if (profile?.role == "admin") AdminModerationScreen("reviews", "", { navController.popBackStack() }) { navController.navigate("admin_review/$it") }
+            }
+            composable("admin_recipes/{target}") { entry ->
+                if (profile?.role == "admin") AdminModerationScreen("recipes", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() }) { navController.navigate("admin_edit/$it") }
+            }
+            composable("admin_edit/{target}") { entry ->
+                if (profile?.role == "admin") AdminModerationScreen("edit", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() })
+            }
+            composable("admin_review/{target}") { entry ->
+                if (profile?.role == "admin") AdminModerationScreen("review", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() })
+            }
+
+            composable(
+                route = "admin_user_detail/{userId}",
+                arguments = listOf(
+                    navArgument("userId") {
+                        type = NavType.StringType
+                    }
+                )
+            ) { entry ->
+                val userId = entry.arguments
+                    ?.getString("userId").orEmpty()
+
+                when {
+                    profile == null -> {
+                        LoadingBox()
+                    }
+
+                    profile?.role != "admin" -> {
+                        LaunchedEffect(Unit) {
+                            navController.navigate("home") {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    }
+
+                    userId.isBlank() -> {
+                        LaunchedEffect(Unit) {
+                            navController.popBackStack()
+                        }
+                    }
+
+                    else -> {
+                        AdminUserDetailScreen(
+                            userId = userId,
+                            vm = adminVm,
+                            onRecipes = { navController.navigate("admin_recipes/$userId") },
+                            onBack = {
+                                adminVm.close()
+                                navController.popBackStack()
+                            }
+                        )
+                    }
                 }
             }
             composable("admin_profile") {
@@ -659,7 +726,9 @@ fun AppNavHost(
                         onAccountSecurity = {},
                         onMyFavourite = {},
                         onShoppingList = {},
-                        onLogout = { showAdminLogout = true }
+                        onLogout = { showAdminLogout = true },
+                        refreshing = profileViewModel.refreshing.collectAsState().value,
+                        onRetry = profileViewModel::refresh
                     )
                 }
             }
@@ -709,9 +778,7 @@ fun AppNavHost(
                 LaunchedEffect(owner, connection.validated) {
                     if (owner != null && !connection.offline) profileViewModel.refresh()
                 }
-                if (visibleProfile == null && issue == null) {
-                    LoadingBox()
-                } else {
+                run {
                     ProfileScreen(
                         profile = visibleProfile,
                         onChangePassword = { navController.navigate("change_password") },
@@ -721,7 +788,8 @@ fun AppNavHost(
                         onLogout = { profileViewModel.logout() },
                         onNotifications = { navController.navigate("notifications") },
                         onMyRecipes = { navController.navigate("my_recipes") },
-                        allowAccountChanges = liveProfile != null,
+                        allowAccountChanges = liveProfile != null && !connection.offline,
+                        refreshing = profileViewModel.refreshing.collectAsState().value,
                         loadIssue = issue,
                         onRetry = profileViewModel::refresh,
                     )

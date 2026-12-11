@@ -24,6 +24,7 @@ import android.net.Uri
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import com.example.smartpantry.hardware.rememberCameraCapture
@@ -31,7 +32,7 @@ import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.ui.theme.ImageInput
 
 
-private enum class Field { NAME, HOUSEHOLD, DOB, PHONE, EMAIL }
+private enum class Field { NAME, HOUSEHOLD, DOB, EMAIL }
 private data class FieldRow(val label: String, val value: String, val field: Field?)
 
 private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
@@ -72,7 +73,6 @@ fun AccountSecurityScreen(
     )
 
     val securityRows = listOf(
-        FieldRow("Phone", current.phoneNo, Field.PHONE),
         FieldRow("Email", current.email, Field.EMAIL)
     )
 
@@ -96,33 +96,38 @@ fun AccountSecurityScreen(
                         TextButton(onClick = { showSource = true }) { Text("Change photo") }
                     }
                 }
-                item { SectionTitle("Profile") }
-                items(profileRows, key = { it.label }) { row ->
-                    SettingRow(row.label, row.value, clickable = row.field != null) {
-                        editing = row.field
-                    }
-                    HorizontalDivider()
-                }
-
-                item { SectionTitle("Security", topPadding = 56.dp) }
-                items(securityRows, key = { it.label }) { row ->
-                    SettingRow(row.label, row.value, clickable = row.field != null) {
-                        editing = row.field
-                    }
-                    HorizontalDivider()
-                }
+                item { SectionTitle("Personal Information") }
                 item {
-                    SettingRow("Change Password", onClick = onChangePassword)
-                    HorizontalDivider()
-                }
-                item {
-                    DeactivateRow {
-                        deactivationPassword = ""
-                        deactivationPasswordVisible = false
-                        onClearDeactivationError()
-                        showDeactivateConfirm = true
+                    SettingsCard {
+                        profileRows.forEachIndexed { index, row ->
+                            SettingRow(row.label, row.value) { editing = row.field }
+                            if (index < profileRows.lastIndex) HorizontalDivider()
+                        }
                     }
-                    HorizontalDivider()
+                    Text("Optional date of birth is used for demographic statistics.", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+                item { SectionTitle("Security") }
+                item {
+                    SettingsCard {
+                        securityRows.forEach { row ->
+                            SettingRow(row.label, row.value) { editing = row.field }
+                            HorizontalDivider()
+                        }
+                        SettingRow("Change Password", onClick = onChangePassword)
+                    }
+                }
+                item { SectionTitle("Account Management") }
+                item {
+                    SettingsCard {
+                        DeactivateRow {
+                            deactivationPassword = ""
+                            deactivationPasswordVisible = false
+                            onClearDeactivationError()
+                            showDeactivateConfirm = true
+                        }
+                        Text("Access is disabled until an administrator reactivates your account.", Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }
@@ -135,15 +140,6 @@ fun AccountSecurityScreen(
             validate = { if (it.trim().length !in 3..20) "Name must be 3 to 20 characters" else null },
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(displayName = it.trim())) }
-        )
-
-        Field.PHONE -> TextFieldDialog(
-            title = "Phone",
-            initial = current.phoneNo,
-            keyboardType = KeyboardType.Phone,
-            validate = { if (!it.matches(Regex("\\d{9,11}"))) "Phone must be 9 to 11 digits" else null },
-            onDismiss = { editing = null },
-            onConfirm = { save(current.copy(phoneNo = it)) }
         )
 
         Field.EMAIL -> TextFieldDialog(
@@ -160,20 +156,13 @@ fun AccountSecurityScreen(
             }
         )
 
-        Field.DOB -> TextFieldDialog(
-            title = "Date of birth",
-            initial = current.dateOfBirth ?: "",
-            hint = "yyyy-MM-dd",
-            validate = ::dobError,
-            onDismiss = { editing = null },
-            onConfirm = { save(current.copy(dateOfBirth = it.ifBlank { null })) }
-        )
+        Field.DOB -> BirthDateDialog(current.dateOfBirth, { editing = null }) { save(current.copy(dateOfBirth = it)) }
 
         Field.HOUSEHOLD -> TextFieldDialog(
             title = "Household size",
             initial = current.householdSize.toString(),
             keyboardType = KeyboardType.Number,
-            validate = { if (it.isNotBlank() && it.toIntOrNull() !in 1..20) "Enter a number from 1 to 20" else null },
+            validate = { if (it.toIntOrNull() !in 1..20) "Enter a number from 1 to 20" else null },
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(householdSize = it.toInt())) }
         )
@@ -391,7 +380,9 @@ private fun TextFieldDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var text by remember { mutableStateOf(initial) }
+    var text by rememberSaveable {
+        mutableStateOf(initial)
+    }
     val error = validate(text)
 
     AlertDialog(
@@ -427,4 +418,23 @@ private fun dobError(input: String): String? {
     val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
     val date = runCatching { format.parse(input) }.getOrNull() ?: return "Not a valid date"
     return if (date.after(Date())) "Date cannot be in the future" else null
+}
+
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) { Column(content = content) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BirthDateDialog(initial: String?, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
+    val format = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC"); isLenient = false } }
+    val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val maxDate = format.parse(today)!!.time
+    val state = rememberDatePickerState(initialSelectedDateMillis = initial?.let { runCatching { format.parse(it)?.time }.getOrNull() }?.takeIf { it <= maxDate }, yearRange = 1900..today.take(4).toInt(), selectableDates = object : SelectableDates {
+        override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= maxDate
+    })
+    DatePickerDialog(onDismissRequest = onDismiss, confirmButton = {
+        TextButton(enabled = state.selectedDateMillis != null, onClick = { onSave(state.selectedDateMillis?.let { format.format(Date(it)) }) }) { Text("Save") }
+    }, dismissButton = { Row { TextButton(onClick = { onSave(null) }) { Text("Clear") }; TextButton(onClick = onDismiss) { Text("Cancel") } } }) { DatePicker(state = state) }
 }

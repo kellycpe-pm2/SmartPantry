@@ -22,14 +22,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.example.smartpantry.ui.theme.SmartPantryTheme
 import com.example.smartpantry.viewmodel.AdminViewModel
 
 @Composable
-fun AdminScreen(vm: AdminViewModel,
-                onLogout: () -> Unit
+fun AdminScreen(
+    vm: AdminViewModel,
+    onLogout: () -> Unit,
+    onUserClick: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
 
@@ -55,7 +55,8 @@ fun AdminScreen(vm: AdminViewModel,
         }
 
         OutlinedTextField(
-            value = vm.query, onValueChange = { vm.query = it },
+            value = vm.query,
+            onValueChange = vm::updateQuery,
             placeholder = { Text("Search users") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
@@ -86,19 +87,53 @@ fun AdminScreen(vm: AdminViewModel,
         vm.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (vm.searched && vm.users.isEmpty() && !vm.isLoading)
-            AdminEmptyState(Icons.Default.Search, "No users found", "Try another name or change the filter.")
+        if (vm.searched &&
+            vm.users.isEmpty() &&
+            !vm.isLoading &&
+            vm.error == null
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                AdminEmptyState(
+                    Icons.Default.Search,
+                    "No users found",
+                    "Try another name or change the filter."
+                )
+            }
+        }
 
-        LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)) {
-            items(vm.users, key = { it.userId }) { row -> UserCard(row) { vm.open(row) } }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(if (vm.searched &&
+                    vm.users.isEmpty() &&
+                    !vm.isLoading &&
+                    vm.error == null
+                ) 0.001f else 1f),
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 16.dp)
+        ) {
+            items(vm.users, key = { it.userId }) { row ->
+                UserCard(row) {
+                    onUserClick(row.userId)
+                }
+            }
+
             if (vm.isLoading) item {
-                Box(Modifier.fillMaxWidth().padding(8.dp), Alignment.Center) { CircularProgressIndicator() }
+                Box(
+                    Modifier.fillMaxWidth().padding(8.dp),
+                    Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
             }
         }
     }
-
-    vm.selected?.let { UserDetailDialog(it, onClose = vm::close, onSetActive = vm::setActive) }
 }
 
 @Composable
@@ -154,45 +189,3 @@ private fun StatusChip(active: Boolean) {
         )
     }
 }
-
-// Temporary dialog. It becomes a full screen in your profile layout in the next step.
-@Composable
-private fun UserDetailDialog(
-    user: AdminUserDetail,
-    onClose: () -> Unit,
-    onSetActive: (Boolean) -> Unit
-) {
-    var confirm by remember { mutableStateOf(false) }
-    val newStatus = !user.isActive
-    val verb = if (user.isActive) "Deactivate" else "Reactivate"
-
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(user.displayName) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("User code: ${user.userCode}")
-                Text("Email: ${user.email}")
-                Text("Household size: ${user.householdSize ?: "-"}")
-                Text("Date of birth: ${user.dateOfBirth ?: "-"}")
-                Text("Member since: ${user.createdAt?.take(10) ?: "-"}")
-                Text("Status: ${if (user.isActive) "Active" else "Inactive"}")
-            }
-        },
-        confirmButton = { TextButton(onClick = { confirm = true }) { Text(verb) } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Close") } }
-    )
-
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("$verb this user?") },
-            text = { Text("${user.displayName}'s data is kept.") },
-            confirmButton = {
-                TextButton(onClick = { confirm = false; onSetActive(newStatus) }) { Text(verb) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
-        )
-    }
-}
-

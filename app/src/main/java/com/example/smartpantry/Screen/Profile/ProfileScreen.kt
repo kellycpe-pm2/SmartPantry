@@ -30,6 +30,7 @@ import com.example.smartpantry.ui.theme.FeedbackBanner
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ProfileScreen(
     profile: User?,
@@ -43,9 +44,11 @@ internal fun ProfileScreen(
     allowAccountChanges: Boolean = true,
     loadIssue: FeedbackFailure? = null,
     onRetry: () -> Unit = {},
+    refreshing: Boolean = false,
 ) {
     val isAdmin = profile?.role == "admin"
 
+    var help by remember { mutableStateOf<String?>(null) }
     val menu = buildList {
         if (isAdmin) {
             add(MenuItem(Icons.Filled.Lock, "Change Password", onChangePassword, allowAccountChanges))
@@ -55,6 +58,8 @@ internal fun ProfileScreen(
             add(MenuItem(Icons.Filled.Star, "Favourites", onMyFavourite))
             add(MenuItem(Icons.Filled.ShoppingCart, "Shopping List", onShoppingList))
         }
+        add(MenuItem(Icons.Filled.Star, "Frequently Asked Questions", { help = "FAQ" }))
+        add(MenuItem(Icons.Filled.Star, "About SmartPantry", { help = "About SmartPantry" }))
         add(MenuItem(Icons.AutoMirrored.Filled.ExitToApp, "Log Out", onLogout))
     }
 
@@ -68,40 +73,48 @@ internal fun ProfileScreen(
                 if (!isAdmin) IconButton(onClick = onNotifications) { BadgedBox(badge = { if (unread > 0) Badge { Text(if (unread > 99) "99+" else unread.toString()) } }) { Icon(Icons.Filled.NotificationsNone, "Notifications") } }
             }
 
-            LazyColumn(Modifier.weight(1f)) {
-                if (loadIssue != null) {
-                    item {
-                        FeedbackBanner(
-                            title = loadIssue.title("Couldn’t load your profile.", "Profile unavailable"),
-                            detail = when {
-                                profile != null && !allowAccountChanges ->
-                                    "Showing saved details. Connect to the internet to edit."
-                                profile != null -> "Showing previously loaded details."
-                                loadIssue == FeedbackFailure.OFFLINE ->
-                                    "Connect to the internet to load your profile details."
-                                else -> null
-                            },
-                            failure = loadIssue,
-                            actionLabel = if (loadIssue.canRetry) "Retry" else null,
-                            onAction = onRetry,
-                        )
+            if (refreshing && profile == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = refreshing && profile != null, onRefresh = onRetry, modifier = Modifier.weight(1f)) {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    if (loadIssue != null) {
+                        item {
+                            FeedbackBanner(
+                                title = loadIssue.title("Couldn’t load your profile.", "Profile unavailable"),
+                                detail = when {
+                                    profile != null && !allowAccountChanges ->
+                                        "Showing saved details. Connect to the internet to edit."
+                                    profile != null -> "Showing previously loaded details."
+                                    loadIssue == FeedbackFailure.OFFLINE ->
+                                        "Connect to the internet to load your profile details."
+                                    else -> null
+                                },
+                                failure = loadIssue,
+                                actionLabel = if (loadIssue.canRetry) "Retry" else null,
+                                onAction = onRetry,
+                            )
+                        }
+                    }
+                    if (profile != null) {
+                        item { Header(profile) }
+                        item { DetailsCard(profile) }
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                    items(menu, key = { it.title }) {
+                        when (it.title) {
+                            "Account & Security", "Change Password" -> Text("Account", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary)
+                            "My recipes" -> Text("My Activity", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary)
+                            "Frequently Asked Questions" -> Text("Help & Information", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary)
+                        }
+                        MenuRow(it); HorizontalDivider()
                     }
                 }
-                if (profile != null) {
-                    item { Header(profile) }
-                    item { DetailsCard(profile) }
-                }
-                item { Spacer(Modifier.height(16.dp)) }
-                items(menu, key = { it.title }) { MenuRow(it); HorizontalDivider() }
             }
-
-            Text(
-                "App version 1.0.0",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
         }
+    }
+    help?.let { title ->
+        AlertDialog(onDismissRequest = { help = null }, title = { Text(title) }, text = {
+            Text(if (title == "FAQ") "How do I manage ingredients? Open Pantry to add or update ingredients.\n\nHow do I report a review? Open the comment menu and select Report review.\n\nHow do I reactivate my account? Contact an administrator." else "SmartPantry helps households manage ingredients, discover recipes and track food consumption and waste.\n\nVersion 1.0.0")
+        }, confirmButton = { TextButton(onClick = { help = null }) { Text("Close") } })
     }
 }
 
@@ -160,7 +173,6 @@ private fun DetailsCard(profile: User) {
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (isAdmin) "Admin details" else "Personal details", fontWeight = FontWeight.Bold)
-            InfoRow("Phone", profile.phoneNo)
             if (isAdmin) {
                 InfoRow("Role", "Admin")
             } else {

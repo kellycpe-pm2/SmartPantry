@@ -29,7 +29,11 @@ data class AdminUserDetail(
     @SerialName("household_size") val householdSize: Int? = null,
     @SerialName("date_of_birth") val dateOfBirth: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("is_active") val isActive: Boolean
+    @SerialName("is_active") val isActive: Boolean,
+    @SerialName("profile_image_url") val avatar: String? = null,
+    @SerialName("food_count") val foodCount: Long = 0,
+    @SerialName("recipe_count") val recipeCount: Long = 0,
+    @SerialName("review_count") val reviewCount: Long = 0
 )
 
 object AdminRepository {

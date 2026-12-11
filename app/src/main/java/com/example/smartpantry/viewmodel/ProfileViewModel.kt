@@ -51,6 +51,8 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _loadIssue = MutableStateFlow<FeedbackFailure?>(null)
     internal val loadIssue: StateFlow<FeedbackFailure?> = _loadIssue
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing: StateFlow<Boolean> = _refreshing
     private var refreshJob: Job? = null
     private var profileOwner: String? = null
 
@@ -64,6 +66,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         if (refreshJob?.isActive == true) return
         _loadIssue.value = null
         refreshJob = viewModelScope.launch {
+            _refreshing.value = true
             try {
                 val loaded = withTimeoutOrNull(15_000) { ProfileRepository.loadMyProfile() }
                 if (owner != supabase.auth.currentUserOrNull()?.id) return@launch
@@ -76,6 +79,8 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 Log.e("ProfileViewModel", "Could not load profile", e)
                 _loadIssue.value = feedbackFailure(e, confirmedOffline = false)
                 _error.value = "Could not load your profile."
+            } finally {
+                _refreshing.value = false
             }
         }
     }
