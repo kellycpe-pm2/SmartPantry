@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.hardware.NotificationHelper
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
@@ -27,7 +27,6 @@ import com.example.smartpantry.storage.remote.updateIngredientUser
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.postgrest.postgrest
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow

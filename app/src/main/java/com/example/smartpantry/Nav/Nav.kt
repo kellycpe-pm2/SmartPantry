@@ -63,7 +63,6 @@ import com.example.smartpantry.Screen.FoodLog.WasteLogScreen
 import com.example.smartpantry.Screen.Home.UserDashboardScreen
 import com.example.smartpantry.Screen.IngredientUI.CreateIngredientScreen
 import com.example.smartpantry.Screen.IngredientUI.EditIngredientScreen
-import com.example.smartpantry.Screen.IngredientUI.EditInventoryScreen
 import com.example.smartpantry.Screen.IngredientUI.IngredientDetailScreen
 import com.example.smartpantry.Screen.IngredientUI.InventoryScreen
 import com.example.smartpantry.Screen.InventoryUI.AddInventoryFlowScreen
@@ -71,7 +70,6 @@ import com.example.smartpantry.Screen.Notifications.NotificationScreen
 import com.example.smartpantry.Screen.Profile.AccountSecurityScreen
 import com.example.smartpantry.Screen.Profile.ProfileScreen
 import com.example.smartpantry.Screen.RecipeUI.CreateRecipeScreen
-import com.example.smartpantry.Screen.RecipeUI.EditRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeDetailScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeScreen
 import com.example.smartpantry.Screen.Shopping.ShoppingListScreen
@@ -408,13 +406,7 @@ fun AppNavHost(
                 )
             }
 
-            composable("edit_inventory/{itemId}") { backStackEntry ->
-                val itemId = backStackEntry.arguments?.getString("itemId")?.toLongOrNull() ?: 0L
-                EditInventoryScreen(
-                    itemId = itemId,
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
+
 
             val openCreateIngredient: (String) -> Unit = { suggestedName ->
                 val encoded = android.net.Uri.encode(suggestedName.trim().take(50))
@@ -496,15 +488,7 @@ fun AppNavHost(
                 )
             }
 
-            composable(
-                route = "editRecipe/{id}",
-                arguments = listOf(navArgument("id") { type = NavType.LongType })
-            ) { entry ->
-                EditRecipeScreen(
-                    recipeId = entry.arguments!!.getLong("id"),
-                    onBackClick = { navController.popBackStack() }
-                )
-            }
+
 
             composable(
                 route = "records?week={week}",

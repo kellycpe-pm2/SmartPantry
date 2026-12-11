@@ -44,7 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Ai.IngredientAiPriceCache
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.Screen.IngredientUI.CommunityAlignedIngredientValidator
 import com.example.smartpantry.Screen.IngredientUI.SpBottomToastBanner
 import com.example.smartpantry.Screen.IngredientUI.SpPillBadge

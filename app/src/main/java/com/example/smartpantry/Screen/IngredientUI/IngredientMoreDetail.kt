@@ -86,8 +86,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
-import com.example.smartpantry.Screen.CommunityScreen.convertQuantityWithUnitWeight
+import com.example.smartpantry.core.UnitConversionHelper
+import com.example.smartpantry.core.convertQuantityWithUnitWeight
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.model.IngredientUser
 import com.example.smartpantry.model.Recipe

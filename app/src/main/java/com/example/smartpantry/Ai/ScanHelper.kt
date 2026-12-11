@@ -11,7 +11,7 @@ import android.net.Uri
 import android.util.Base64
 import androidx.core.net.toUri
 import com.example.smartpantry.BuildConfig
-import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
+import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.Screen.CommunityScreen.cleanInput
 import com.example.smartpantry.model.DraftIngredient
 import com.example.smartpantry.model.RecipeDraft
