@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.smartpantry.Screen.Profile.ProfileRepository
+import com.example.smartpantry.storage.remote.supabase
+import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -39,6 +41,13 @@ class AuthViewModel : ViewModel() {
 
     fun clearError() {
         _error.value = null
+    }
+
+    fun showInactiveAccountError() {
+        loginPassword = ""
+        _error.value =
+            "Your account has been deactivated. " +
+                    "Please contact the administrator to reactivate your account."
     }
 
     /** Start a fresh registration (clears everything typed before). */
@@ -75,7 +84,14 @@ class AuthViewModel : ViewModel() {
             runCatching {
                 ProfileRepository.signIn(email, loginPassword)
                 if (!ProfileRepository.loadMyProfile().isActive) {
-                    ProfileRepository.signOut()
+                    try {
+                        ProfileRepository.signOut()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        supabase.auth.clearSession()
+                    }
+
                     throw InactiveAccount()
                 }
             }.onSuccess {
@@ -205,7 +221,7 @@ class AuthViewModel : ViewModel() {
         val t = e.text()
         return when {
             e is InactiveAccount ->
-                "Your account has been deactivated. Please contact the administrator."
+                "Your account has been deactivated. Please contact the administrator to reactivate your account."
             e.isNetwork() -> NO_INTERNET
             e.isRateLimited() -> TOO_MANY
             "email not confirmed" in t ->

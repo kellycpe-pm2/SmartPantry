@@ -68,6 +68,7 @@ import com.example.smartpantry.Screen.IngredientUI.InventoryScreen
 import com.example.smartpantry.Screen.InventoryUI.AddInventoryFlowScreen
 import com.example.smartpantry.Screen.Notifications.NotificationScreen
 import com.example.smartpantry.Screen.Profile.AccountSecurityScreen
+import com.example.smartpantry.Screen.Profile.ProfileRepository
 import com.example.smartpantry.Screen.Profile.ProfileScreen
 import com.example.smartpantry.Screen.RecipeUI.CreateRecipeScreen
 import com.example.smartpantry.Screen.RecipeUI.RecipeDetailScreen
@@ -193,6 +194,13 @@ fun AppNavHost(
     val appContext=LocalContext.current
     val owner=supabase.auth.currentUserOrNull()?.id
     val connection = rememberDeviceConnectivity()
+    var accountVerified by remember(owner, connection.validated) {
+        mutableStateOf(false)
+    }
+
+    var inactiveAccountDetected by remember {
+        mutableStateOf(false)
+    }
     var editorEntryMessage by remember(currentRoute) { mutableStateOf<String?>(null) }
     fun navigateToRecipeEditor(route: String, editing: Boolean = false) {
         if (isDeviceOnline(appContext)) navController.navigate(route)
@@ -206,36 +214,129 @@ fun AppNavHost(
         }
     }
     var wasOffline by remember(owner) { mutableStateOf(!connection.validated) }
-    LaunchedEffect(owner, connection.validated) {
-        if (owner != null && connection.validated) {
+    LaunchedEffect(owner, connection.validated, accountVerified) {
+        if (owner != null &&
+            connection.validated &&
+            accountVerified
+        ) {
             ingredientUserVm.refreshInventory()
             foodLogVm.loadMonth()
         }
     }
     val shoppingOpen = currentRoute == "shopping_list"
-    LaunchedEffect(owner, connection.validated, shoppingOpen) {
+
+    LaunchedEffect(
+        owner,
+        connection.validated,
+        shoppingOpen,
+        accountVerified
+    ) {
         if (owner == null) return@LaunchedEffect
-        if (!connection.validated) wasOffline = true
-        else if (wasOffline && shoppingOpen) {
+
+        if (!connection.validated) {
+            wasOffline = true
+        } else if (accountVerified && wasOffline && shoppingOpen) {
             wasOffline = false
             ingredientVm.refreshIngredients(force = true)
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val pantryBatches by ingredientUserVm.inventory.collectAsState()
-    val hasPendingPantryTransfers = pantryBatches.any { (it.id ?: 0) < 0 && it.sourceShoppingItemId != null }
-    LaunchedEffect(owner, connection.validated, hasPendingPantryTransfers) {
-        if (owner == null || !connection.validated || !hasPendingPantryTransfers) return@LaunchedEffect
+    LaunchedEffect(owner, connection.validated, lifecycle, currentRoute) {
+        accountVerified = false
+
+        if (owner == null || !connection.validated) {
+            return@LaunchedEffect
+        }
+
+        if (currentRoute == null ||
+            currentRoute in listOf(
+                "login",
+                "register",
+                "forgot_password"
+            )
+        ) {
+            return@LaunchedEffect
+        }
+
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            ingredientVm.refreshIngredients(force = true)
+            accountVerified = false
+
             while (true) {
                 try {
-                    kotlinx.coroutines.withTimeoutOrNull(30_000) { ingredientUserVm.syncShoppingTransfers() }
+                    val currentProfile =
+                        ProfileRepository.loadMyProfile()
+
+                    if (!currentProfile.isActive) {
+                        accountVerified = false
+                        inactiveAccountDetected = true
+
+                        try {
+                            ProfileRepository.signOut()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            supabase.auth.clearSession()
+                        }
+
+                        navController.navigate("login") {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+
+                        break
+                    }
+
+                    accountVerified = true
+
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+
+                } catch (e: Exception) {
+                    accountVerified = false
+
+                    android.util.Log.w(
+                        "AccountStatus",
+                        "Could not verify account status",
+                        e
+                    )
+                }
+
+                delay(30_000)
+            }
+        }
+    }
+    val pantryBatches by ingredientUserVm.inventory.collectAsState()
+    val hasPendingPantryTransfers = pantryBatches.any { (it.id ?: 0) < 0 && it.sourceShoppingItemId != null }
+    LaunchedEffect(
+        owner,
+        connection.validated,
+        hasPendingPantryTransfers,
+        accountVerified
+    ) {
+        if (owner == null ||
+            !connection.validated ||
+            !hasPendingPantryTransfers ||
+            !accountVerified
+        ) return@LaunchedEffect
+
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            ingredientVm.refreshIngredients(force = true)
+
+            while (true) {
+                try {
+                    kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                        ingredientUserVm.syncShoppingTransfers()
+                    }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (problem: Exception) {
-                    android.util.Log.w("PantrySync", "Could not sync the pending pantry batch", problem)
+                    android.util.Log.w(
+                        "PantrySync",
+                        "Could not sync the pending pantry batch",
+                        problem
+                    )
                 }
+
                 kotlinx.coroutines.delay(20_000)
             }
         }
@@ -291,7 +392,14 @@ fun AppNavHost(
             popExitTransition = { slideOutHorizontally(tween(220)){it} + fadeOut(tween(220)) }
         ) {
             composable("login") {
-                LaunchedEffect(Unit) { authViewModel.clearError() }
+                LaunchedEffect(Unit) {
+                    if (inactiveAccountDetected) {
+                        authViewModel.showInactiveAccountError()
+                        inactiveAccountDetected = false
+                    } else {
+                        authViewModel.clearError()
+                    }
+                }
                 LaunchedEffect(authViewModel.needsVerification) {
                     if (authViewModel.needsVerification) {
                         authViewModel.needsVerification = false
