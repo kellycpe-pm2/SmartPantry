@@ -2074,7 +2074,7 @@ private fun RecipeEditor(
                         val cleanName = cleanInput(ing.name, 50, 0).trim()
                         if (cleanName.isBlank()) return@mapNotNull null
                         val qty = ing.quantity.trim().toDoubleOrNull()
-                            ?.takeIf { it.isFinite() && it > 0.0 && it <= 1_000_000.0 }
+                            ?.takeIf { it.isFinite() && it > 0.0 && it <= 2_000_000.0 }
                             ?: 1.0
                         val safeUnit = GeminiScanHelper.sanitizeAllowedUnit(ing.unit)
                         ing.copy(
@@ -3150,7 +3150,7 @@ private fun RecipeEditor(
                         label = { Text("Quantity") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        isError = quantityInputProblem(ingredientQuantity, ingredientUnit, 1_000_000.0) != null,
+                        isError = quantityInputProblem(ingredientQuantity, ingredientUnit, 2_000_000.0) != null,
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 56.dp),
@@ -3213,7 +3213,7 @@ private fun RecipeEditor(
                         }
                     }
                 }
-                val quantityError = quantityInputProblem(ingredientQuantity, ingredientUnit, 1_000_000.0)
+                val quantityError = quantityInputProblem(ingredientQuantity, ingredientUnit, 2_000_000.0)
                 (quantityError ?: fieldError.takeIf { it.isNotBlank() })?.let {
                     Text(it, color = c.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -3253,7 +3253,7 @@ private fun RecipeEditor(
                             validEditIndex < 0 && duplicate != null && validResolveIndex < 0 ->
                                 "Already in this recipe. Edit its existing quantity."
                             combined != null ->
-                                quantityInputProblem(combined.stripTrailingZeros().toPlainString(), duplicate?.unit ?: canonicalPickedUnit, 1_000_000.0).orEmpty()
+                                quantityInputProblem(combined.stripTrailingZeros().toPlainString(), duplicate?.unit ?: canonicalPickedUnit, 2_000_000.0).orEmpty()
                             else -> ""
                         }
 
