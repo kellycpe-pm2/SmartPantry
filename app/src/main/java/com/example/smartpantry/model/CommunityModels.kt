@@ -66,7 +66,7 @@ data class RecipeDraft(
         if (ingredients.map { it.id }.distinct().size != ingredients.size) return "Combine repeated ingredients."
         ingredients.forEach { row ->
             val q = row.quantity.toDoubleOrNull()
-            if (q == null || !q.isFinite() || q <= 0 || q > 1000000) return "Enter a positive quantity for ${row.name}."
+            if (q == null || !q.isFinite() || q <= 0 || q > 2000000) return "Enter a positive quantity for ${row.name}."
             if (row.unit !in recipeUnits) return "Choose a unit for ${row.name}."
             if (java.math.BigDecimal.valueOf(q).stripTrailingZeros().scale() > 3) return "Use up to 3 decimal places for ${row.name}."
         }

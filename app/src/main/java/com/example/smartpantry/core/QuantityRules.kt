@@ -42,7 +42,7 @@ internal fun quantityInputProblem(raw: String, unit: String, maximum: Double): S
     val range = if (maximum == 999.0) {
         shoppingQuantityHint(unit)
     } else {
-        "Enter a positive quantity up to 1,000,000 (up to 3 decimal places)."
+        "Enter a positive quantity up to 2,000,000 (up to 3 decimal places)."
     }
     return numericInputProblem(
         raw = raw,
