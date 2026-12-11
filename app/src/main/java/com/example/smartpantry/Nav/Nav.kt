@@ -646,7 +646,17 @@ fun AppNavHost(
                         onSave = { profileViewModel.save(it) },
                         onChangeEmail = { newEmail -> profileViewModel.changeEmail(newEmail) },
                         onChangePassword = { navController.navigate("change_password") },
-                        onDeactivateAccount = { /* TODO */ },
+                        onDeactivateAccount = { password ->
+                            profileViewModel.deactivateAccount(password) {
+                                // Existing session listener redirects to Login
+                            }
+                        },
+                        isDeactivating = profileViewModel.isDeactivating
+                            .collectAsState().value,
+                        deactivationError = profileViewModel.deactivationError
+                            .collectAsState().value,
+                        onClearDeactivationError =
+                            profileViewModel::clearDeactivationError,
                         onAvatarPicked = { uri -> profileViewModel.uploadAvatar(appContext.contentResolver, uri) },
                         onBack = { navController.popBackStack() }
                     )

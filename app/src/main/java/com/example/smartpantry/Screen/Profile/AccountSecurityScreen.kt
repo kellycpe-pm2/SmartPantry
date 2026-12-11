@@ -21,6 +21,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import android.net.Uri
+import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.example.smartpantry.hardware.rememberCameraCapture
 import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.ui.theme.ImageInput
@@ -37,13 +42,18 @@ fun AccountSecurityScreen(
     onSave: (User) -> Unit,
     onChangeEmail: (String) -> Unit,   // separate on purpose: email lives in Supabase Auth, not the profile table
     onChangePassword: () -> Unit,
-    onDeactivateAccount: () -> Unit,
+    onDeactivateAccount: (String) -> Unit,
+    isDeactivating: Boolean,
+    deactivationError: String?,
+    onClearDeactivationError: () -> Unit,
     onBack: () -> Unit,
     onAvatarPicked: (Uri) -> Unit,
 ) {
     var current by remember(profile) { mutableStateOf(profile) }
     var editing by remember { mutableStateOf<Field?>(null) }
     var showDeactivateConfirm by remember { mutableStateOf(false) }
+    var deactivationPassword by remember { mutableStateOf("") }
+    var deactivationPasswordVisible by remember { mutableStateOf(false) }
 
     var showSource by remember { mutableStateOf(false) }
     val pickGallery = rememberGalleryPicker { uri -> onAvatarPicked(uri) }
@@ -106,7 +116,12 @@ fun AccountSecurityScreen(
                     HorizontalDivider()
                 }
                 item {
-                    DeleteRow { showDeactivateConfirm = true }
+                    DeactivateRow {
+                        deactivationPassword = ""
+                        deactivationPasswordVisible = false
+                        onClearDeactivationError()
+                        showDeactivateConfirm = true
+                    }
                     HorizontalDivider()
                 }
             }
@@ -168,25 +183,121 @@ fun AccountSecurityScreen(
 
     if (showDeactivateConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeactivateConfirm = false },
-            title = { Text("Delete account?") },
+            onDismissRequest = {
+                if (!isDeactivating) {
+                    showDeactivateConfirm = false
+                    deactivationPassword = ""
+                    onClearDeactivationError()
+                }
+            },
+            title = {
+                Text("Deactivate account?")
+            },
             text = {
-                Text(
-                    "Deactivating your account will prevent you from " +
-                            "accessing SmartPantry. Your personal data and published " +
-                            "content will be retained. To reactivate your account, " +
-                            "please contact the administrator."
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Deactivating your account will prevent you " +
+                                "from accessing SmartPantry. Your personal data " +
+                                "and published content will be retained. " +
+                                "Please contact the administrator to reactivate " +
+                                "your account."
+                    )
+
+                    OutlinedTextField(
+                        value = deactivationPassword,
+                        onValueChange = {
+                            deactivationPassword = it
+                            onClearDeactivationError()
+                        },
+                        label = { Text("Current password") },
+                        singleLine = true,
+                        enabled = !isDeactivating,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password
+                        ),
+                        visualTransformation =
+                            if (deactivationPasswordVisible)
+                                VisualTransformation.None
+                            else
+                                PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                enabled = !isDeactivating,
+                                onClick = {
+                                    deactivationPasswordVisible =
+                                        !deactivationPasswordVisible
+                                }
+                            ) {
+                                Icon(
+                                    imageVector =
+                                        if (deactivationPasswordVisible)
+                                            Icons.Filled.VisibilityOff
+                                        else
+                                            Icons.Filled.Visibility,
+                                    contentDescription =
+                                        if (deactivationPasswordVisible)
+                                            "Hide password"
+                                        else
+                                            "Show password"
+                                )
+                            }
+                        },
+                        isError = deactivationError != null
+                    )
+
+                    deactivationError?.let { message ->
+                        Text(
+                            text = message,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    if (isDeactivating) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Text(
+                            "Deactivating account...",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { showDeactivateConfirm = false; onDeactivateAccount() }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                TextButton(
+                    enabled = !isDeactivating &&
+                            deactivationPassword.isNotBlank(),
+                    onClick = {
+                        onDeactivateAccount(deactivationPassword)
+                    }
+                ) {
+                    Text(
+                        "Deactivate",
+                        color = if (!isDeactivating &&
+                            deactivationPassword.isNotBlank()
+                        ) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface.copy(
+                            alpha = 0.38f
+                        )
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showDeactivateConfirm = false
-                }) { Text("Cancel") }
+                TextButton(
+                    enabled = !isDeactivating,
+                    onClick = {
+                        showDeactivateConfirm = false
+                        deactivationPassword = ""
+                        onClearDeactivationError()
+                    }
+                ) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -248,14 +359,23 @@ private fun SettingRow(
 }
 
 @Composable
-private fun DeleteRow(onClick: () -> Unit) {
+private fun DeactivateRow(onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 24.dp, vertical = 16.dp),
+        Modifier.fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+        Icon(
+            Icons.Filled.PersonOff,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error
+        )
         Spacer(Modifier.width(12.dp))
-        Text("Delete Account", color = MaterialTheme.colorScheme.error)
+        Text(
+            "Deactivate Account",
+            color = MaterialTheme.colorScheme.error
+        )
     }
 }
 

@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class ProfileViewModel(app: Application) : AndroidViewModel(app) {
@@ -43,6 +42,12 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
+
+    private val _isDeactivating = MutableStateFlow(false)
+    val isDeactivating: StateFlow<Boolean> = _isDeactivating
+
+    private val _deactivationError = MutableStateFlow<String?>(null)
+    val deactivationError: StateFlow<String?> = _deactivationError
 
     private val _loadIssue = MutableStateFlow<FeedbackFailure?>(null)
     internal val loadIssue: StateFlow<FeedbackFailure?> = _loadIssue
@@ -117,17 +122,80 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun logout() {
-        refreshJob?.cancel()
-        val owner = supabase.auth.currentUserOrNull()?.id ?: profileOwner
-        if (owner != null) profileCache.edit().remove(owner).apply()
+    fun deactivateAccount(
+        password: String,
+        onSuccess: () -> Unit
+    ) {
+        if (_isDeactivating.value) return
+
+        _deactivationError.value = null
+
+        if (password.isBlank()) {
+            _deactivationError.value = "Please enter your password."
+            return
+        }
+
+        _isDeactivating.value = true
+
         viewModelScope.launch {
-            runCatching { ProfileRepository.signOut() }
-                .onFailure { runCatching { supabase.auth.clearSession() } }  // wipe the local session anyway
-            _profile.value = null
-            _error.value = null
-            _loadIssue.value = null
-            profileOwner = null
+            try {
+                ProfileRepository.deactivateMyAccount(password)
+
+                logoutAndClearSession()
+                onSuccess()
+
+            } catch (e: CancellationException) {
+                throw e
+
+            } catch (e: Exception) {
+                Log.e("ProfileViewModel", "Account deactivation failed", e)
+
+                _deactivationError.value =
+                    "Could not deactivate your account. " +
+                            "Please check your password and internet connection."
+
+            } finally {
+                _isDeactivating.value = false
+            }
+        }
+    }
+
+    fun clearDeactivationError() {
+        _deactivationError.value = null
+    }
+    private suspend fun logoutAndClearSession() {
+        refreshJob?.cancel()
+
+        val owner = supabase.auth.currentUserOrNull()?.id ?: profileOwner
+
+        if (owner != null) {
+            profileCache.edit().remove(owner).apply()
+        }
+
+        try {
+            ProfileRepository.signOut()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            supabase.auth.clearSession()
+        }
+
+        _profile.value = null
+        _error.value = null
+        _loadIssue.value = null
+        profileOwner = null
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            try {
+                logoutAndClearSession()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ProfileViewModel", "Logout failed", e)
+                _error.value = "Could not sign out. Please try again."
+            }
         }
     }
 }
