@@ -584,9 +584,7 @@ fun CommunityScreen(
 
     val scheme = MaterialTheme.colorScheme
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(scheme.background)) {
-        val footerSpace = if (root && bottomNavigationOnHome) 84.dp else 12.dp
-        val stackAboveAdd = root && (maxWidth < 340.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f)
+    Box(Modifier.fillMaxSize().background(scheme.background)) {
         Column(Modifier.fillMaxSize()) {
             SmartPantrySectionHeader(
                 title = when (screen) {
@@ -940,11 +938,7 @@ fun CommunityScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(
-                    start = 16.dp,
-                    end = if (root && !stackAboveAdd) 88.dp else 16.dp,
-                    bottom = footerSpace + if (stackAboveAdd) 64.dp else 0.dp
-                )
+                .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
