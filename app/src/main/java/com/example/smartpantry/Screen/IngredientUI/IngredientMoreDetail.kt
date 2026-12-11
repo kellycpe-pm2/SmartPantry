@@ -1213,7 +1213,7 @@ fun IngredientDetailScreen(
                         onClick = {
                             val resolvedUseUnit = useSelectedUnit.ifBlank { batchUnit }
                             val entered = useAmountInput.trim().toDoubleOrNull()
-                            if (entered == null || !entered.isFinite() || entered <= 0.0 || entered > 1_000_000.0) {
+                            if (entered == null || !entered.isFinite() || entered <= 0.0 || entered > 2_000_000.0) {
                                 useErrorText = "Enter a quantity greater than 0."
                                 return@SpPrimaryGradientButton
                             }
