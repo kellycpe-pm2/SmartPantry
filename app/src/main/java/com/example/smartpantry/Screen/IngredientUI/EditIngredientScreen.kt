@@ -316,13 +316,8 @@ fun EditIngredientScreen(
             weight = coreCheck.quantityText
         }
 
-        val duplicateName = ingredients.any {
-            it.ingredientId != ingredientId &&
-                    it.ingredientName.trim().equals(coreCheck.name, ignoreCase = true)
-        }
         nameError = when {
             coreCheck.nameError != null -> coreCheck.nameError
-            duplicateName -> "Name already exists"
             else -> null
         }
         descriptionError = coreCheck.descriptionError

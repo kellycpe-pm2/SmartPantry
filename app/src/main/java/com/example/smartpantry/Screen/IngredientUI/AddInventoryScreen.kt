@@ -201,8 +201,16 @@ fun AddInventoryFlowScreen(
     }
 
     val performTogglePublish: (Ingredient, Boolean) -> Unit = { target, makePublic ->
-        if (makePublic && !hasInternetConnection(context)) {
+        val targetId = target.ingredientId
+        val isOnline = hasInternetConnection(context)
+
+        if (makePublic && !isOnline) {
             offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+        } else if (targetId == null) {
+            coroutineScope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Ingredient ID is missing.")
+            }
         } else {
             coroutineScope.launch {
                 try {
@@ -212,13 +220,15 @@ fun AddInventoryFlowScreen(
                     } else if (onUpdateIngredient != null) {
                         onUpdateIngredient(updated)
                     } else {
-                        updated.ingredientId?.let { id ->
-                            ingredientVm.updateIngredient(id, updated)
-                        }
+                        ingredientVm.updateIngredient(targetId, updated)
                     }
-                    delay(250)
-                    vm.refreshData()
-                    ingredientVm.refreshIngredients(force = true)
+
+                    if (makePublic && isOnline) {
+                        delay(250)
+                        vm.refreshData()
+                        ingredientVm.refreshIngredients(force = true)
+                    }
+
                     successMessage = if (makePublic) {
                         "\"${target.ingredientName}\" is now published to community."
                     } else {
@@ -231,7 +241,6 @@ fun AddInventoryFlowScreen(
             }
         }
     }
-
     val performDeleteIngredient: (Ingredient) -> Unit = { target ->
         val id = target.ingredientId
         if (id != null) {
