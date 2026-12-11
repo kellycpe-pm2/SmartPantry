@@ -1765,6 +1765,7 @@ private fun RecipeEditor(
     val recipeBusy by recipeVm.isLoading.collectAsState()
     val recipeState by recipeVm.uiState.collectAsState()
     val catalog by vm.catalog.collectAsState()
+    val catalogNames = remember(catalog) { catalog.associate { it.long("id") to it.str("name") } }
     var helperVisible by rememberSaveable { mutableStateOf(false) }
     val draftError by vm.error.collectAsState()
     var titleError by rememberSaveable { mutableStateOf("") }
@@ -2445,6 +2446,11 @@ private fun RecipeEditor(
                 draft.ingredients.forEachIndexed { index, row ->
                     val normUnit = UnitConversionHelper.canonicalUnitName(row.unit)
                     val hasConflict = row.name in conflictNames
+                    val displayName = if (row.name.isBlank() || row.name == "Ingredient #${row.id}") {
+                        catalogNames[row.id]?.takeIf { it.isNotBlank() } ?: row.name
+                    } else {
+                        row.name
+                    }
                     key("${row.id}_${row.name}_$index") {
                         SwipeToDeleteDraftIngredientRow(
                             onDelete = {
@@ -2468,7 +2474,7 @@ private fun RecipeEditor(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(row.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(displayName, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             if (hasConflict) "${row.quantity} $normUnit · Restricted by dietary"
                                             else "${row.quantity} $normUnit",
@@ -2480,7 +2486,7 @@ private fun RecipeEditor(
                                         resolvingIngredient = -1
                                         editingIngredient = index
                                         selectedIngredient = row.id
-                                        ingredientName = row.name
+                                        ingredientName = displayName
                                         ingredientQuantity = row.quantity
                                         ingredientUnit = normUnit
                                         ingredientImage = row.image
