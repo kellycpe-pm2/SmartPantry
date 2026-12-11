@@ -45,6 +45,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.smartpantry.R
+import com.example.smartpantry.Screen.CommunityScreen.isDeviceOnline
+import com.example.smartpantry.ui.theme.FeedbackBanner
+import com.example.smartpantry.ui.theme.recipeEditorEntryMessage
 import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import com.example.smartpantry.Screen.Admin.AdminEmptyPage
@@ -192,6 +195,18 @@ fun AppNavHost(
     val appContext=LocalContext.current
     val owner=supabase.auth.currentUserOrNull()?.id
     val connection = rememberDeviceConnectivity()
+    var editorEntryMessage by remember(currentRoute) { mutableStateOf<String?>(null) }
+    fun navigateToRecipeEditor(route: String, editing: Boolean = false) {
+        if (isDeviceOnline(appContext)) navController.navigate(route)
+        else editorEntryMessage = recipeEditorEntryMessage(editing)
+    }
+    LaunchedEffect(editorEntryMessage, connection.validated) {
+        if (connection.validated) editorEntryMessage = null
+        else if (editorEntryMessage != null) {
+            kotlinx.coroutines.delay(5000)
+            editorEntryMessage = null
+        }
+    }
     var wasOffline by remember(owner) { mutableStateOf(!connection.validated) }
     LaunchedEffect(owner, connection.validated) {
         if (owner != null && connection.validated) {
@@ -344,7 +359,7 @@ fun AppNavHost(
                         onPantryBatch = { id,batch -> navController.navigate("ingredient_detail/$id") },
                         onCreateIngredient = {navController.navigate("add")},
                         onAddPantry = {navController.navigate("add_ingredient")},
-                        onCreateRecipe = {navController.navigate("community_create")},
+                        onCreateRecipe = {navigateToRecipeEditor("community_create")},
                         onProfile = {navController.navigate("profile")},
                         userName = profile?.displayName.orEmpty(),
                         avatarUrl = profile?.avatarUrl
@@ -457,10 +472,10 @@ fun AppNavHost(
                     TextButton(onClick = { navController.popBackStack() }) { Text("‹ Back to community") }
                     Box(Modifier.weight(1f)) {
                         RecipeScreen(
-                            onCreateClick = { navController.navigate("create_recipe") },
+                            onCreateClick = { navigateToRecipeEditor("create_recipe") },
                             onRecipeClick = { id ->
                                 navController.navigate("community_post/$id")                            },
-                            onEditClick = { id -> navController.navigate("editRecipe/$id") },
+                            onEditClick = { id -> navigateToRecipeEditor("editRecipe/$id", editing = true) },
                             recipeVm = recipeVm,
                             onBackClick = { navController.popBackStack() }
                         )
@@ -476,7 +491,7 @@ fun AppNavHost(
                 RecipeDetailScreen(
                     recipeId = id,
                     onBackClick = { navController.popBackStack() },
-                    onEditClick = { navController.navigate("editRecipe/$id") },
+                    onEditClick = { navigateToRecipeEditor("editRecipe/$id", editing = true) },
                     recipeVm = recipeVm
                 )
             }
@@ -757,6 +772,12 @@ fun AppNavHost(
                     if (route == "home") goHome()
                     else if (route != navController.currentBackStackEntry?.destination?.route) navController.navigate(route) { launchSingleTop = true; popUpTo("home") { saveState = true }; restoreState = true }
                 }, {})
+            }
+        }
+
+        editorEntryMessage?.let { message ->
+            Box(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 16.dp, vertical = 64.dp)) {
+                FeedbackBanner(title = "You’re offline", detail = message, failure = FeedbackFailure.OFFLINE)
             }
         }
 

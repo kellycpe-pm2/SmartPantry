@@ -1,9 +1,10 @@
 package com.example.smartpantry.Screen.CommunityScreen
 
+import com.example.smartpantry.ui.theme.RecipeEditorConnectionBanner
+import com.example.smartpantry.ui.theme.recipeEditorEntryMessage
 import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.viewmodel.ReviewAction
-import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.core.quantityInputProblem
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
 import com.example.smartpantry.model.*
@@ -278,7 +279,6 @@ fun CommunityScreen(
     var screen by rememberSaveable {
         mutableStateOf(
             when {
-                startCreate -> "editor"
                 initialPostId > 0L -> if (initialComments) "reviews" else "detail"
                 initialPostId < 0L -> "personal_detail"
                 else -> "home"
@@ -298,24 +298,8 @@ fun CommunityScreen(
 
     var dialog by rememberSaveable { mutableStateOf("") }
     var createStarted by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(startCreate) {
-        if (startCreate && !createStarted) {
-            createStarted = true
-            vm.bindUser()
-            isEditingExisting = false
-            if (vm.startNew()) {
-                screen = "home"
-                dialog = "resume"
-            } else {
-                vm.resetDraft()
-                screen = "editor"
-            }
-        }
-    }
-
     var deleteConfirmTarget by remember { mutableStateOf<DeleteRecipeConfirmTarget?>(null) }
     var longPressedRecipe by remember { mutableStateOf<RecipeActionTarget?>(null) }
-    var offlineActionMessage by remember { mutableStateOf<String?>(null) }
     var hiddenRecipeIds by remember { mutableStateOf(setOf<Long>()) }
 
     var useRecipeTargetId by remember { mutableStateOf<Long?>(null) }
@@ -343,6 +327,36 @@ fun CommunityScreen(
     val detailIssue by vm.detailIssue.collectAsState()
     val deviceOffline = rememberDeviceConnectivity().offline
     val isOnline = !deviceOffline && isDeviceOnline(context)
+    var editorEntryMessage by remember { mutableStateOf<String?>(null) }
+    fun canOpenEditor(editing: Boolean): Boolean {
+        if (isDeviceOnline(context)) return true
+        editorEntryMessage = recipeEditorEntryMessage(editing)
+        return false
+    }
+    LaunchedEffect(isOnline, editorEntryMessage) {
+        if (isOnline) editorEntryMessage = null
+        else if (editorEntryMessage != null) {
+            delay(5000)
+            editorEntryMessage = null
+        }
+    }
+
+    LaunchedEffect(startCreate) {
+        if (startCreate && !createStarted) {
+            createStarted = true
+            if (!canOpenEditor(editing = false)) return@LaunchedEffect
+            vm.bindUser()
+            isEditingExisting = false
+            if (vm.startNew()) {
+                screen = "home"
+                dialog = "resume"
+            } else {
+                vm.resetDraft()
+                screen = "editor"
+            }
+        }
+    }
+
     val postScroll = rememberLazyListState()
     val favouriteScroll = rememberLazyListState()
     val myScroll = rememberLazyListState()
@@ -642,12 +656,13 @@ fun CommunityScreen(
                         if (p.str("owner") == vm.userId && editableRecipeId > 0L) {
                             IconButton(
                                 onClick = {
+                                    if (!canOpenEditor(editing = true)) return@IconButton
                                     vm.clearError()
                                     recipeVm.clearError()
                                     isEditingExisting = true
-                                    vm.openDraft(editableRecipeId) { screen = "editor" }
+                                    vm.openDraft(editableRecipeId) { if (canOpenEditor(editing = true)) screen = "editor" }
                                 },
-                                enabled = !isBusy && isOnline
+                                enabled = !isBusy
                             ) {
                                 Icon(Icons.Default.Edit, "Edit recipe")
                             }
@@ -660,10 +675,7 @@ fun CommunityScreen(
                             }
                             IconButton(
                                 onClick = {
-                                    if (!isOnline) {
-                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
-                                        return@IconButton
-                                    }
+                                    if (!canOpenEditor(editing = true)) return@IconButton
                                     vm.clearError()
                                     recipeVm.clearError()
                                     vm.setEditorDraft(detailDraft)
@@ -678,6 +690,12 @@ fun CommunityScreen(
                     }
                 }
             )
+
+            editorEntryMessage?.let { message ->
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    FeedbackBanner(title = "You’re offline", detail = message, failure = FeedbackFailure.OFFLINE)
+                }
+            }
 
             com.example.smartpantry.ui.theme.DirectionalPage(
                 targetState = screen,
@@ -699,15 +717,16 @@ fun CommunityScreen(
                         onOpenPersonal = openPersonalDetail,
                         onEditRecipe = { row ->
                             val targetId = row.long("recipeId")
-                            if (targetId > 0L) {
+                            if (targetId > 0L && canOpenEditor(editing = true)) {
                                 vm.clearError()
                                 recipeVm.clearError()
                                 isEditingExisting = true
-                                vm.openDraft(targetId) { screen = "editor" }
+                                vm.openDraft(targetId) { if (canOpenEditor(editing = true)) screen = "editor" }
                             }
                         },
                         onRemovePost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); dialog = "unpublish" },
-                        onCreate = {
+                        onCreate = onCreate@{
+                            if (!canOpenEditor(editing = false)) return@onCreate
                             vm.clearError()
                             recipeVm.clearError()
                             isEditingExisting = false
@@ -719,11 +738,11 @@ fun CommunityScreen(
                             }
                         },
                         onEditPersonal = { id ->
-                            if (id > 0L) {
+                            if (id > 0L && canOpenEditor(editing = true)) {
                                 vm.clearError()
                                 recipeVm.clearError()
                                 isEditingExisting = true
-                                vm.openDraft(id) { screen = "editor" }
+                                vm.openDraft(id) { if (canOpenEditor(editing = true)) screen = "editor" }
                             }
                         },
                         onPublish = publish,
@@ -808,10 +827,7 @@ fun CommunityScreen(
                                     else -> "Private recipe"
                                 },
                                 onEdit = {
-                                    if (!isOnline) {
-                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
-                                        return@LocalRecipeDetails
-                                    }
+                                    if (!canOpenEditor(editing = true)) return@LocalRecipeDetails
                                     vm.clearError()
                                     recipeVm.clearError()
                                     vm.setEditorDraft(draft)
@@ -819,10 +835,7 @@ fun CommunityScreen(
                                     screen = "editor"
                                 },
                                 onAddIngredient = {
-                                    if (!isOnline) {
-                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
-                                        return@LocalRecipeDetails
-                                    }
+                                    if (!canOpenEditor(editing = true)) return@LocalRecipeDetails
                                     vm.clearError()
                                     recipeVm.clearError()
                                     vm.setEditorDraft(draft)
@@ -937,14 +950,11 @@ fun CommunityScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     ingredients = localIngs,
                                     onEdit = {
-                                        if (!isOnline) {
-                                            offlineActionMessage = "Please connect to the internet to edit this recipe."
-                                            return@LocalRecipeDetails
-                                        }
+                                        if (!canOpenEditor(editing = true)) return@LocalRecipeDetails
                                         vm.clearError()
                                         recipeVm.clearError()
                                         isEditingExisting = true
-                                        localRec.recipeId?.takeIf { it > 0L }?.let { id -> vm.openDraft(id) { screen = "editor" } }
+                                        localRec.recipeId?.takeIf { it > 0L }?.let { id -> vm.openDraft(id) { if (canOpenEditor(editing = true)) screen = "editor" } }
                                     },
                                     onPublish = {
                                         localRec.recipeId?.let { id ->
@@ -993,11 +1003,11 @@ fun CommunityScreen(
                                     onShoppingList = onShoppingList,
                                     onEdit = { row ->
                                         val editId = row.long("recipeId")
-                                        if (editId > 0L) {
+                                        if (editId > 0L && canOpenEditor(editing = true)) {
                                             vm.clearError()
                                             recipeVm.clearError()
                                             isEditingExisting = true
-                                            vm.openDraft(editId) { screen = "editor" }
+                                            vm.openDraft(editId) { if (canOpenEditor(editing = true)) screen = "editor" }
                                         }
                                     },
                                     onUnpublish = { row ->
@@ -1076,20 +1086,6 @@ fun CommunityScreen(
                 .clickable(enabled = true, onClick = {}),
             contentAlignment = Alignment.Center
         ) { CircularProgressIndicator() }
-    }
-
-    offlineActionMessage?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { offlineActionMessage = null },
-            icon = { Icon(Icons.Default.WifiOff, null) },
-            title = { Text("No internet connection") },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { offlineActionMessage = null }) {
-                    Text("OK")
-                }
-            }
-        )
     }
 
     useRecipeTargetId?.let { targetId ->
@@ -1198,15 +1194,12 @@ fun CommunityScreen(
                     onClick = {
                         val editRecipeId = target.localRecipe?.recipeId ?: target.recipeId
                         longPressedRecipe = null
-                        if (!isOnline) {
-                            offlineActionMessage = "Please connect to the internet to edit this recipe."
-                            return@OutlinedButton
-                        }
+                        if (!canOpenEditor(editing = true)) return@OutlinedButton
                         if (editRecipeId > 0L) {
                             vm.clearError()
                             recipeVm.clearError()
                             isEditingExisting = true
-                            vm.openDraft(editRecipeId) { screen = "editor" }
+                            vm.openDraft(editRecipeId) { if (canOpenEditor(editing = true)) screen = "editor" }
                         }
                     },
                     enabled = !isBusy && ((target.localRecipe?.recipeId ?: target.recipeId) > 0L),
@@ -1243,8 +1236,8 @@ fun CommunityScreen(
                     OutlinedButton(
                         onClick = {
                             longPressedRecipe = null
-                            if (!isOnline) {
-                                offlineActionMessage = "Please connect to the internet to delete this recipe."
+                            if (!isDeviceOnline(context)) {
+                                deleteStatus = "Go online to delete this recipe."
                                 return@OutlinedButton
                             }
                             deleteConfirmTarget = DeleteRecipeConfirmTarget(
@@ -1337,9 +1330,9 @@ fun CommunityScreen(
             onDismissRequest = { dialog = ""; if (startCreate) onBack?.invoke() },
             title = { Text("Continue your draft?") },
             text = { Text("Your unsaved recipe is still here.") },
-            confirmButton = { TextButton(onClick = { dialog = ""; isEditingExisting = draft.recipeId != 0L; screen = "editor" }) { Text("Continue draft") } },
+            confirmButton = { TextButton(onClick = { dialog = ""; if (canOpenEditor(editing = draft.recipeId != 0L)) { isEditingExisting = draft.recipeId != 0L; screen = "editor" } }) { Text("Continue draft") } },
             dismissButton = {
-                TextButton(onClick = { vm.resetDraft(); isEditingExisting = false; dialog = ""; screen = "editor" }) { Text("Start new") }
+                TextButton(onClick = { dialog = ""; if (canOpenEditor(editing = false)) { vm.resetDraft(); isEditingExisting = false; screen = "editor" } }) { Text("Start new") }
             }
         )
         "publish" -> AlertDialog(
@@ -1932,7 +1925,8 @@ private fun RecipeEditor(
     var pendingLocalVideoUri by remember { mutableStateOf<Uri?>(null) }
     var localSubmitting by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    val editorOffline = rememberDeviceConnectivity().offline
+    val editorOffline = !rememberDeviceConnectivity().validated
+    val canDeleteRecipe = isEditingExisting && draft.recipeId != 0L
     LaunchedEffect(ingredientPickerReturned) {
         if (ingredientPickerReturned) {
             pickingIngredient = true
@@ -2001,8 +1995,8 @@ private fun RecipeEditor(
 
     fun executeSave() {
         if (vmBusy || recipeBusy || localSubmitting) return
-        if ((draft.publish || draft.wasPublished) && isDeviceOffline(context)) {
-            formSectionError = "Connect to the internet and try again."
+        if (!isDeviceOnline(context)) {
+            formSectionError = "Your changes are still here. Reconnect to save."
             return
         }
         pickingIngredient = false
@@ -2230,8 +2224,8 @@ private fun RecipeEditor(
             return
         }
         if (busy || uploadingVideo || scanningRecipeImage || draft.unresolved.isNotEmpty() || conflictNames.isNotEmpty()) return
-        if ((draft.publish || draft.wasPublished) && editorOffline) {
-            formSectionError = "Connect to the internet and try again."
+        if (!isDeviceOnline(context)) {
+            formSectionError = "Your changes are still here. Reconnect to save."
             return
         }
 
@@ -2272,6 +2266,7 @@ private fun RecipeEditor(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        RecipeEditorConnectionBanner(editorOffline, isEditingExisting, publishing = draft.publish)
         if (draft.source.isNotBlank()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2435,10 +2430,6 @@ private fun RecipeEditor(
                         enabled = !editorOffline && !busy && !uploadingVideo && !scanningRecipeImage
                     )
                 }
-
-                if (editorOffline) FeedbackBanner(
-                    "Connect to the internet and try again.", failure = FeedbackFailure.OFFLINE
-                )
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.weight(1f)) {
@@ -2843,7 +2834,7 @@ private fun RecipeEditor(
 
         Button(
             onClick = ::submitRecipeSave,
-            enabled = !busy && !uploadingVideo && !scanningRecipeImage && draft.unresolved.isEmpty() && conflictNames.isEmpty(),
+            enabled = !editorOffline && !busy && !uploadingVideo && !scanningRecipeImage && draft.unresolved.isEmpty() && conflictNames.isEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp),
@@ -2861,10 +2852,10 @@ private fun RecipeEditor(
             }
         }
 
-        if (draft.recipeId != 0L || fallbackRecipeId != 0L) {
+        if (canDeleteRecipe) {
             OutlinedButton(
                 onClick = { confirmDelete = true },
-                enabled = !busy && !uploadingVideo && !scanningRecipeImage,
+                enabled = !editorOffline && !busy && !uploadingVideo && !scanningRecipeImage,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = c.error),
                 border = BorderStroke(1.dp, c.error.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -2918,13 +2909,13 @@ private fun RecipeEditor(
             TextButton(enabled = !busy, onClick = { confirmHide = false }) { Text("Cancel") }
         }
     )
-    if (confirmDelete) AlertDialog(
+    if (confirmDelete && canDeleteRecipe) AlertDialog(
         onDismissRequest = { if (!busy) confirmDelete = false },
         title = { Text("Delete recipe permanently?") },
         text = { Text("This also deletes its personal recipe, community post, comments, ratings and favourites. This cannot be undone.") },
         confirmButton = {
             TextButton(
-                enabled = !busy,
+                enabled = !editorOffline && !busy,
                 onClick = {
                     if (vmBusy || recipeBusy || localSubmitting) return@TextButton
                     confirmDelete = false
@@ -2933,7 +2924,7 @@ private fun RecipeEditor(
                         return@TextButton
                     }
                     localSubmitting = true
-                    val idToDelete = if (draft.recipeId != 0L) draft.recipeId else fallbackRecipeId
+                    val idToDelete = draft.recipeId
                     recipeVm.deleteRecipeEverywhere(
                         recipeId = idToDelete,
                         onComplete = {
