@@ -17,7 +17,6 @@ import kotlinx.serialization.json.put
 @Serializable
 private data class ProfileUpdate(
     @SerialName("display_name") val displayName: String,
-    @SerialName("phone_no") val phoneNo: String,
     @SerialName("household_size") val householdSize: Int,
     @SerialName("date_of_birth") val dateOfBirth: String?,
     @SerialName("profile_image_url") val avatarUrl: String? = null
@@ -45,10 +44,10 @@ object ProfileRepository {
         if (info != null && info.identities.isNullOrEmpty()) error("already registered")
     }
 
-    suspend fun completeProfile(name: String, phone: String, householdSize: Int, dateOfBirth: String?) = withContext(Dispatchers.IO) {
+    suspend fun completeProfile(name: String, householdSize: Int, dateOfBirth: String?) = withContext(Dispatchers.IO) {
         val id = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
         supabase.from(TABLE).update(
-            ProfileUpdate(name, phone, householdSize, dateOfBirth)
+            ProfileUpdate(name, householdSize, dateOfBirth)
         ) { filter { eq("user_id", id) } }
     }
 
@@ -68,10 +67,6 @@ object ProfileRepository {
     suspend fun signOut() = withContext(Dispatchers.IO) {
         currentAuthId = null
         supabase.auth.signOut()
-    }
-
-    suspend fun changeEmail(newEmail: String) = withContext(Dispatchers.IO) {
-        supabase.auth.updateUser { email = newEmail }
     }
 
     suspend fun changePassword(newPassword: String) = withContext(Dispatchers.IO) {
@@ -134,7 +129,6 @@ object ProfileRepository {
         supabase.from(TABLE).update(
             ProfileUpdate(
                 displayName = profile.displayName,
-                phoneNo = profile.phoneNo,
                 householdSize = profile.householdSize,
                 dateOfBirth = profile.dateOfBirth,
                 avatarUrl = profile.avatarUrl

@@ -50,7 +50,6 @@ import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.ui.theme.recipeEditorEntryMessage
 import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
-import com.example.smartpantry.Screen.Admin.AdminEmptyPage
 import com.example.smartpantry.Screen.Admin.AdminScreen
 import com.example.smartpantry.Screen.Admin.AdminUserDetailScreen
 import com.example.smartpantry.Screen.Admin.AdminModerationScreen
@@ -429,6 +428,10 @@ fun AppNavHost(
             }
 
             composable("change_password") {
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("Change Password") { navController.popBackStack() }
+                    return@composable
+                }
                 val email = profile?.email
                 LaunchedEffect(email) { if (email != null) authViewModel.startReset(knownEmail = email) }
                 ResetPasswordScreen(
@@ -632,10 +635,13 @@ fun AppNavHost(
                 )
             }
             composable("admin_allUser") {
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("User Management")
+                    return@composable
+                }
                 if (profile?.role == "admin") {
                     AdminScreen(
                         vm = adminVm,
-                        onLogout = adminLogout,
                         onUserClick = { userId ->
                             navController.navigate("admin_user_detail/$userId")
                         }
@@ -647,6 +653,10 @@ fun AppNavHost(
                 }
             }
             composable("admin_dashboard") {
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("Dashboard")
+                    return@composable
+                }
                 Box(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
                     if (profile?.role == "admin") com.example.smartpantry.Screen.Admin.AdminDashboard(
                         onUsers = { filter ->
@@ -660,15 +670,31 @@ fun AppNavHost(
                 }
             }
             composable("admin_catalog") {
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("Recipe Reviews")
+                    return@composable
+                }
                 if (profile?.role == "admin") AdminModerationScreen("reviews", "", { navController.popBackStack() }) { navController.navigate("admin_review/$it") }
             }
             composable("admin_recipes/{target}") { entry ->
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("User Recipes") { navController.popBackStack() }
+                    return@composable
+                }
                 if (profile?.role == "admin") AdminModerationScreen("recipes", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() }) { navController.navigate("admin_edit/$it") }
             }
             composable("admin_edit/{target}") { entry ->
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("Edit Recipe") { navController.popBackStack() }
+                    return@composable
+                }
                 if (profile?.role == "admin") AdminModerationScreen("edit", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() })
             }
             composable("admin_review/{target}") { entry ->
+                if (profile?.role == "admin" && connection.offline) {
+                    AdminOfflinePage("Review Detail") { navController.popBackStack() }
+                    return@composable
+                }
                 if (profile?.role == "admin") AdminModerationScreen("review", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() })
             }
 
@@ -684,6 +710,9 @@ fun AppNavHost(
                     ?.getString("userId").orEmpty()
 
                 when {
+                    profile?.role == "admin" && connection.offline -> {
+                        AdminOfflinePage("User Detail") { navController.popBackStack() }
+                    }
                     profile == null -> {
                         LoadingBox()
                     }
@@ -717,6 +746,7 @@ fun AppNavHost(
             }
             composable("admin_profile") {
                 val p = profile
+                LaunchedEffect(owner, connection.validated) { if (owner != null && !connection.offline) profileViewModel.refresh() }
                 if (p == null) {
                     LoadingBox()
                 } else {
@@ -727,6 +757,8 @@ fun AppNavHost(
                         onMyFavourite = {},
                         onShoppingList = {},
                         onLogout = { showAdminLogout = true },
+                        allowAccountChanges = !connection.offline,
+                        loadIssue = if (connection.offline) FeedbackFailure.OFFLINE else profileViewModel.loadIssue.collectAsState().value,
                         refreshing = profileViewModel.refreshing.collectAsState().value,
                         onRetry = profileViewModel::refresh
                     )
@@ -804,7 +836,6 @@ fun AppNavHost(
                     AccountSecurityScreen(
                         profile = p,
                         onSave = { profileViewModel.save(it) },
-                        onChangeEmail = { newEmail -> profileViewModel.changeEmail(newEmail) },
                         onChangePassword = { navController.navigate("change_password") },
                         onDeactivateAccount = { password ->
                             profileViewModel.deactivateAccount(password) {
@@ -1115,5 +1146,15 @@ private fun OutlineIcon(iconPath: String, tint: Color) {
                 )
             )
         }
+    }
+}
+@Composable
+private fun AdminOfflinePage(title: String, onBack: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) TextButton(onClick = onBack) { Text("Back") }
+            Text(title, style = MaterialTheme.typography.headlineMedium)
+        }
+        FeedbackBanner(title = "You’re offline", detail = "Connect to the internet to use this administrator feature.", failure = FeedbackFailure.OFFLINE)
     }
 }

@@ -23,18 +23,19 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 class ProfileViewModel(app: Application) : AndroidViewModel(app) {
+    private val profileCodec = Json { ignoreUnknownKeys = true }
     private val profileCache = app.getSharedPreferences("profile_cache", Context.MODE_PRIVATE)
 
     internal fun cachedProfile(owner: String): User? {
         if (owner != supabase.auth.currentUserOrNull()?.id) return null
         return runCatching {
-            profileCache.getString(owner, null)?.let { Json.decodeFromString<User>(it) }
+            profileCache.getString(owner, null)?.let { profileCodec.decodeFromString<User>(it) }
         }.getOrNull()?.takeIf { it.id == owner }
     }
 
     private fun storeProfile(profile: User) {
         _profile.value = profile
-        profileCache.edit().putString(profile.id, Json.encodeToString(profile)).apply()
+        profileCache.edit().putString(profile.id, profileCodec.encodeToString(profile)).apply()
     }
 
     private val _profile = MutableStateFlow<User?>(null)
@@ -97,13 +98,6 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                     _error.value = it.message ?: "Failed to save"
                     refresh()
                 }
-        }
-    }
-
-    fun changeEmail(newEmail: String) {
-        viewModelScope.launch {
-            runCatching { ProfileRepository.changeEmail(newEmail) }
-                .onFailure { _error.value = it.message ?: "Failed to change email" }
         }
     }
 

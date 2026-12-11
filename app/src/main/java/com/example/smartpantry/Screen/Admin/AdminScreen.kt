@@ -28,13 +28,12 @@ import com.example.smartpantry.viewmodel.AdminViewModel
 @Composable
 fun AdminScreen(
     vm: AdminViewModel,
-    onLogout: () -> Unit,
     onUserClick: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
 
     // First time the admin opens this screen: load the list
-    LaunchedEffect(Unit) { if (!vm.searched) vm.search() }
+    LaunchedEffect(Unit) { vm.search() }
 
     // Load the next 20 when the admin scrolls near the end
     val nearEnd by remember {

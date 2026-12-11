@@ -38,7 +38,6 @@ fun CreateAccountScreen(
     val emailError = if (!vm.regEmail.trim().matches(EMAIL_REGEX)) "Enter a valid email" else null
     val passwordError = if (vm.regPassword.length < 8) "Password must be at least 8 characters" else null
     val nameError = if (vm.regName.trim().length !in 3..20) "Name must be 3 to 20 characters" else null
-    val phoneError = if (!vm.regPhone.matches(Regex("\\d{9,11}"))) "Phone must be 9 to 11 digits" else null
     val dobError = dobError(vm.regDob)
 
     // Show an error only after the user typed something or pressed the button
@@ -108,8 +107,6 @@ fun CreateAccountScreen(
                 else -> {
                     Text("Step 3 of 3: about you", style = MaterialTheme.typography.labelMedium)
                     FormField("Display name", vm.regName, { vm.regName = it }, shown(nameError, vm.regName))
-                    FormField("Phone number", vm.regPhone, { vm.regPhone = it },
-                        shown(phoneError, vm.regPhone), KeyboardType.Phone)
 
                     Text("Household size", style = MaterialTheme.typography.titleSmall)
                     Row(
@@ -129,7 +126,7 @@ fun CreateAccountScreen(
                     Button(
                         onClick = {
                             vm.regSubmitted = true
-                            if (nameError == null && phoneError == null && dobError == null) {
+                            if (nameError == null && dobError == null) {
                                 vm.saveDetails(onVerified)
                             }
                         },

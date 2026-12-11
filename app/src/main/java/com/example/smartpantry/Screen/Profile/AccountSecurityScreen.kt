@@ -1,5 +1,6 @@
 package com.example.smartpantry.Screen.Profile
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,7 +25,6 @@ import android.net.Uri
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import com.example.smartpantry.hardware.rememberCameraCapture
@@ -32,16 +32,14 @@ import com.example.smartpantry.hardware.rememberGalleryPicker
 import com.example.smartpantry.ui.theme.ImageInput
 
 
-private enum class Field { NAME, HOUSEHOLD, DOB, EMAIL }
+private enum class Field { NAME, HOUSEHOLD, DOB }
 private data class FieldRow(val label: String, val value: String, val field: Field?)
 
-private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
 
 @Composable
 fun AccountSecurityScreen(
     profile: User,
     onSave: (User) -> Unit,
-    onChangeEmail: (String) -> Unit,   // separate on purpose: email lives in Supabase Auth, not the profile table
     onChangePassword: () -> Unit,
     onDeactivateAccount: (String) -> Unit,
     isDeactivating: Boolean,
@@ -51,12 +49,12 @@ fun AccountSecurityScreen(
     onAvatarPicked: (Uri) -> Unit,
 ) {
     var current by remember(profile) { mutableStateOf(profile) }
-    var editing by remember { mutableStateOf<Field?>(null) }
-    var showDeactivateConfirm by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf<Field?>(null) }
+    var showDeactivateConfirm by rememberSaveable { mutableStateOf(false) }
     var deactivationPassword by remember { mutableStateOf("") }
     var deactivationPasswordVisible by remember { mutableStateOf(false) }
 
-    var showSource by remember { mutableStateOf(false) }
+    var showSource by rememberSaveable { mutableStateOf(false) }
     val pickGallery = rememberGalleryPicker { uri -> onAvatarPicked(uri) }
     val pickCamera = rememberCameraCapture { uri -> onAvatarPicked(uri) }
 
@@ -70,10 +68,6 @@ fun AccountSecurityScreen(
         FieldRow("Name", current.displayName, Field.NAME),
         FieldRow("Household size", current.householdSize.toString(), Field.HOUSEHOLD),
         FieldRow("Date of birth", current.dateOfBirth ?: "Not set", Field.DOB),
-    )
-
-    val securityRows = listOf(
-        FieldRow("Email", current.email, Field.EMAIL)
     )
 
     // Surface = theme background + theme text colour (light AND dark mode)
@@ -109,10 +103,13 @@ fun AccountSecurityScreen(
                 item { SectionTitle("Security") }
                 item {
                     SettingsCard {
-                        securityRows.forEach { row ->
-                            SettingRow(row.label, row.value) { editing = row.field }
-                            HorizontalDivider()
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp)) {
+                            Text("Email address")
+                            Text(current.email, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Your registered email address cannot be changed.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        HorizontalDivider()
                         SettingRow("Change Password", onClick = onChangePassword)
                     }
                 }
@@ -140,20 +137,6 @@ fun AccountSecurityScreen(
             validate = { if (it.trim().length !in 3..20) "Name must be 3 to 20 characters" else null },
             onDismiss = { editing = null },
             onConfirm = { save(current.copy(displayName = it.trim())) }
-        )
-
-        Field.EMAIL -> TextFieldDialog(
-            title = "Email",
-            initial = current.email,
-            keyboardType = KeyboardType.Email,
-            note = "We'll send a confirmation link to the new email.",
-            validate = { if (!it.trim().matches(EMAIL_REGEX)) "Enter a valid email" else null },
-            onDismiss = { editing = null },
-            onConfirm = {
-                val newEmail = it.trim().lowercase()
-                if (newEmail != current.email.lowercase()) onChangeEmail(newEmail)
-                editing = null
-            }
         )
 
         Field.DOB -> BirthDateDialog(current.dateOfBirth, { editing = null }) { save(current.copy(dateOfBirth = it)) }
@@ -380,9 +363,7 @@ private fun TextFieldDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var text by rememberSaveable {
-        mutableStateOf(initial)
-    }
+    var text by rememberSaveable { mutableStateOf(initial) }
     val error = validate(text)
 
     AlertDialog(

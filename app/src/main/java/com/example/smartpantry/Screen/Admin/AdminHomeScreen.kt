@@ -14,21 +14,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun AdminEmptyPage(title: String, icon: ImageVector, heading: String, message: String) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column {
-            Text("ADMIN WORKSPACE", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        }
-        AdminEmptyState(icon, heading, message, Modifier.weight(1f).fillMaxWidth())
-    }
-}
-
-@Composable
 fun AdminEmptyState(icon: ImageVector, heading: String, message: String, modifier: Modifier = Modifier) {
     Column(modifier.padding(32.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -54,7 +39,7 @@ fun AdminDashboard(onUsers: (String) -> Unit, onReviews: () -> Unit) {
         loading = true; error = false
         try {
             stats = kotlinx.coroutines.withTimeout(15000) { com.example.smartpantry.storage.remote.supabase.postgrest.rpc("admin_dashboard").decodeList<DashboardStats>().first() }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) { error = true } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { error = true }
         finally { loading = false }
     }
@@ -63,7 +48,7 @@ fun AdminDashboard(onUsers: (String) -> Unit, onReviews: () -> Unit) {
         if (loading && stats == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = loading && stats != null, onRefresh = { request++ }, modifier = Modifier.weight(1f)) {
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (error) item { Text("Could not load statistics."); TextButton(onClick = { request++ }) { Text("Retry") } }
+                if (error) item { Text(if (stats == null) "Could not load statistics." else "Could not refresh statistics. Showing previously loaded data."); TextButton(onClick = { request++ }) { Text("Retry") } }
                 stats?.let { s ->
                     item { Text("User Overview", style = MaterialTheme.typography.titleMedium) }
                     item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { StatCard("Total users", s.total, Modifier.weight(1f)) { onUsers("all") }; StatCard("Active accounts", s.active, Modifier.weight(1f)) { onUsers("active") } } }

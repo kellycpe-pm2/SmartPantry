@@ -31,7 +31,6 @@ class AuthViewModel : ViewModel() {
     var regPassword by mutableStateOf("")
     var regCode by mutableStateOf("")
     var regName by mutableStateOf("")
-    var regPhone by mutableStateOf("")
     var regSize by mutableIntStateOf(1)
     var regDob by mutableStateOf("")
     var regSubmitted by mutableStateOf(false)   // show errors after the button was pressed
@@ -56,7 +55,7 @@ class AuthViewModel : ViewModel() {
         notice = null
         regStep = 0
         regEmail = ""; regPassword = ""; regCode = ""
-        regName = ""; regPhone = ""; regSize = 1; regDob = ""
+        regName = ""; regSize = 1; regDob = ""
         regSubmitted = false
     }
 
@@ -189,7 +188,7 @@ class AuthViewModel : ViewModel() {
             _error.value = null
             runCatching {
                 ProfileRepository.completeProfile(
-                    regName.trim(), regPhone, regSize, regDob.ifBlank { null }
+                    regName.trim(), regSize, regDob.ifBlank { null }
                 )
             }.onSuccess {
                 resetRegistration()

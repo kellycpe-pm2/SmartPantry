@@ -1,5 +1,10 @@
 package com.example.smartpantry.Screen.Profile
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,7 +53,12 @@ internal fun ProfileScreen(
 ) {
     val isAdmin = profile?.role == "admin"
 
-    var help by remember { mutableStateOf<String?>(null) }
+    var help by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmLogout by rememberSaveable { mutableStateOf(false) }
+    if (!isAdmin && help == "FAQ") {
+        ProfileFaq { help = null }
+        return
+    }
     val menu = buildList {
         if (isAdmin) {
             add(MenuItem(Icons.Filled.Lock, "Change Password", onChangePassword, allowAccountChanges))
@@ -58,9 +68,11 @@ internal fun ProfileScreen(
             add(MenuItem(Icons.Filled.Star, "Favourites", onMyFavourite))
             add(MenuItem(Icons.Filled.ShoppingCart, "Shopping List", onShoppingList))
         }
-        add(MenuItem(Icons.Filled.Star, "Frequently Asked Questions", { help = "FAQ" }))
-        add(MenuItem(Icons.Filled.Star, "About SmartPantry", { help = "About SmartPantry" }))
-        add(MenuItem(Icons.AutoMirrored.Filled.ExitToApp, "Log Out", onLogout))
+        if (!isAdmin) {
+            add(MenuItem(Icons.Filled.Star, "Frequently Asked Questions", { help = "FAQ" }))
+            add(MenuItem(Icons.Filled.Star, "About SmartPantry", { help = "About SmartPantry" }))
+        }
+        add(MenuItem(Icons.AutoMirrored.Filled.ExitToApp, "Log Out", { if (isAdmin) onLogout() else confirmLogout = true }))
     }
 
     // Surface sets the background AND the default text/icon colour from the theme,
@@ -105,15 +117,18 @@ internal fun ProfileScreen(
                             "My recipes" -> Text("My Activity", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary)
                             "Frequently Asked Questions" -> Text("Help & Information", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary)
                         }
-                        MenuRow(it); HorizontalDivider()
+                        MenuRow(it)
+                        HorizontalDivider()
+                        if (it.title in listOf("Account & Security", "Change Password", "Shopping List", "About SmartPantry")) Spacer(Modifier.height(16.dp))
                     }
                 }
             }
         }
     }
-    help?.let { title ->
+    if (confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false }, title = { Text("Log out?") }, text = { Text("You will need to sign in again.") }, confirmButton = { TextButton(onClick = { confirmLogout = false; onLogout() }) { Text("Log out") } }, dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } })
+    help?.takeIf { !isAdmin && it == "About SmartPantry" }?.let { title ->
         AlertDialog(onDismissRequest = { help = null }, title = { Text(title) }, text = {
-            Text(if (title == "FAQ") "How do I manage ingredients? Open Pantry to add or update ingredients.\n\nHow do I report a review? Open the comment menu and select Report review.\n\nHow do I reactivate my account? Contact an administrator." else "SmartPantry helps households manage ingredients, discover recipes and track food consumption and waste.\n\nVersion 1.0.0")
+            Text("SmartPantry helps households manage ingredients, discover recipes and track food consumption and waste.\n\nVersion 1.0.0")
         }, confirmButton = { TextButton(onClick = { help = null }) { Text("Close") } })
     }
 }
@@ -200,7 +215,7 @@ private fun MenuRow(item: MenuItem) {
         val colors = MaterialTheme.colorScheme
         val disabledColor = colors.onSurface.copy(alpha = 0.38f)
         Icon(item.icon, contentDescription = null, tint = if (item.enabled) colors.primary else disabledColor)
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(20.dp))
         Text(item.title, Modifier.weight(1f), color = if (item.enabled) LocalContentColor.current else disabledColor)
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -215,3 +230,31 @@ private fun formatMemberSince(raw: String): String =
         val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(raw.take(10))!!
         SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(parsed)
     }.getOrDefault(raw)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProfileFaq(onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    var expanded by rememberSaveable { mutableStateOf(-1) }
+    val questions = listOf(
+        "How do I manage ingredients?" to "Open Pantry to add, edit or remove ingredients and track expiry dates.",
+        "How do I record food waste?" to "Open Food Log and add a wasted food record. Enter the quantity and other requested details.",
+        "How do I report a review?" to "Open the menu beside another user's community comment and select Report review. Choose a reason and submit.",
+        "How do I reactivate my account?" to "Contact an administrator to request account reactivation.",
+        "Why is date of birth optional?" to "It is used for aggregated age distribution statistics. You can leave it blank."
+    )
+    Scaffold(topBar = { TopAppBar(title = { Text("Frequently Asked Questions") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }) }) { padding ->
+        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 112.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(questions.size) { index ->
+                val (question, answer) = questions[index]
+                OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable { expanded = if (expanded == index) -1 else index }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(question, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Icon(if (expanded == index) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, if (expanded == index) "Collapse" else "Expand")
+                    }
+                    if (expanded == index) { HorizontalDivider(); Text(answer, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        }
+    }
+}

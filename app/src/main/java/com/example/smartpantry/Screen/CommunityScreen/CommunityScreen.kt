@@ -3453,9 +3453,9 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
     var deleteId by rememberSaveable { mutableLongStateOf(0) }
     val myRating = data.long("myRating").toInt()
     val reportScope = rememberCoroutineScope()
-    var reportId by remember(currentPostId) { mutableLongStateOf(0L) }
-    var reportReason by remember { mutableStateOf("Spam") }
-    var reportDescription by remember { mutableStateOf("") }
+    var reportId by rememberSaveable(currentPostId) { mutableLongStateOf(0L) }
+    var reportReason by rememberSaveable(currentPostId) { mutableStateOf("Spam") }
+    var reportDescription by rememberSaveable(currentPostId) { mutableStateOf("") }
     var reporting by remember { mutableStateOf(false) }
     var reportError by remember { mutableStateOf<String?>(null) }
     var reportSuccess by remember { mutableStateOf(false) }

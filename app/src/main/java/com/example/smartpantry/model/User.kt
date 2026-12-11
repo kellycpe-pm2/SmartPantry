@@ -9,7 +9,6 @@ data class User(
     @SerialName("user_code") val userCode: String,
     @SerialName("display_name") val displayName: String,
     val email: String,
-    @SerialName("phone_no") val phoneNo: String,
     val role: String,
     @SerialName("created_at") val memberSince: String,
     @SerialName("household_size") val householdSize: Int = 1,

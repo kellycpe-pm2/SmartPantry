@@ -1,5 +1,6 @@
 package com.example.smartpantry.Screen.Admin
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,11 +42,11 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
     var saving by remember(mode,target) { mutableStateOf(false) }
     var error by remember(mode,target) { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    var query by remember(mode,target) { mutableStateOf("") }
-    var removed by remember(target) { mutableStateOf(setOf<Long>()) }
-    var confirm by remember { mutableStateOf(false) }
-    var flagged by remember { mutableStateOf(true) }
-    var page by remember { mutableIntStateOf(0) }
+    var query by rememberSaveable(mode,target) { mutableStateOf("") }
+    var removed by rememberSaveable(target) { mutableStateOf(arrayListOf<Long>()) }
+    var confirm by rememberSaveable(mode,target) { mutableStateOf(false) }
+    var flagged by rememberSaveable(mode,target) { mutableStateOf(true) }
+    var page by rememberSaveable(mode,target) { mutableIntStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
     var reports by remember(target) { mutableStateOf<List<ReviewReport>>(emptyList()) }
     var dismissing by remember { mutableStateOf(false) }
@@ -71,7 +72,7 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
                 val args = buildJsonObject { if(recipes) put("target",target) else if(editing) put("target",target.toLong()) }
                 rows = supabase.postgrest.rpc(rpc,args).decodeList<ModerationRow>().let { if(detail) it.filter { row -> row.id.toString() == target } else it }
             }
-            removed = emptySet()
+            if (editing) removed = ArrayList(removed.filter { id -> rows.any { it.id == id } })
         } catch(e: CancellationException) { throw e } catch(e: Exception) { error = "Could not load data. Please try again." } finally { loading = false }
     }
     Scaffold(containerColor = scheme.background, topBar = {
@@ -102,7 +103,7 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
                             Row(Modifier.fillMaxWidth().padding(start=14.dp,end=4.dp,top=4.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
                                 Text(row.name,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
                                 Text("${row.quantity ?: ""} ${row.unit.orEmpty()}",style=MaterialTheme.typography.bodySmall,color=scheme.onSurfaceVariant)
-                                IconButton(onClick={removed=removed+row.id},enabled=!loading && !saving && visible.size>1) { Icon(Icons.Default.Delete,"Remove ingredient",tint=if(visible.size>1) scheme.error else scheme.onSurfaceVariant) }
+                                IconButton(onClick={removed=ArrayList(removed + row.id)},enabled=!loading && !saving && visible.size>1) { Icon(Icons.Default.Delete,"Remove ingredient",tint=if(visible.size>1) scheme.error else scheme.onSurfaceVariant) }
                             }
                         }
                         detail -> Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -146,7 +147,7 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
             if(detail && reports.isNotEmpty()) OutlinedButton(onClick={dismissing=true},enabled=!loading && !saving,modifier=Modifier.fillMaxWidth()){Text("Dismiss Reports")}
             if(editing) {
                 Text("At least one ingredient must remain. Changes apply only after saving.",style=MaterialTheme.typography.bodySmall,color=scheme.onSurfaceVariant)
-                if(removed.isNotEmpty()) TextButton(onClick={removed=emptySet()},enabled=!saving){Text("Undo removals (${removed.size})")}
+                if(removed.isNotEmpty()) TextButton(onClick={removed=arrayListOf()},enabled=!saving){Text("Undo removals (${removed.size})")}
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Button(onClick={confirm=true},enabled=!loading && !saving && removed.isNotEmpty(),modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp)){Text("Save Changes")}
                     OutlinedButton(onClick=onBack,enabled=!saving,modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp)){Text("Cancel")}
@@ -157,7 +158,7 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
         }
     }
     if(dismissing) AlertDialog(onDismissRequest={dismissing=false},title={Text("Dismiss reports?")},text={Text("The review will remain visible.")},dismissButton={TextButton(onClick={dismissing=false}){Text("Cancel")}},confirmButton={TextButton(onClick={dismissing=false;saving=true;scope.launch { try { supabase.postgrest.rpc("admin_dismiss_review_reports",buildJsonObject{put("target",target.toLong())});onBack() } catch(e:CancellationException){throw e} catch(e:Exception){error="Could not dismiss reports."} finally{saving=false} } }){Text("Dismiss")}})
-    if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(editing) "Save changes?" else "Delete review?")},text={Text(if(editing) "Remove the selected ingredients from this recipe?" else "This review will be permanently deleted.")},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}},confirmButton={TextButton(onClick={confirm=false; saving=true; error=null; scope.launch { try { supabase.postgrest.rpc(if(editing) "admin_remove_recipe_items" else "admin_delete_review",buildJsonObject { put("target",target.toLong()); if(editing) put("items",buildJsonArray { removed.forEach { add(JsonPrimitive(it)) } }) }); onBack() } catch(e:CancellationException){throw e} catch(e:Exception){error="Could not save changes. Reload and try again."} finally{saving=false} } }){Text("Confirm")}})
+    if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(editing) "Save changes?" else "Delete review?")},text={Text(if(editing) "Remove the selected ingredients from this recipe?" else "This review will be permanently deleted.")},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}},confirmButton={TextButton(enabled=!loading && !saving && (!editing || removed.isNotEmpty()),onClick={confirm=false; saving=true; error=null; scope.launch { try { supabase.postgrest.rpc(if(editing) "admin_remove_recipe_items" else "admin_delete_review",buildJsonObject { put("target",target.toLong()); if(editing) put("items",buildJsonArray { removed.forEach { add(JsonPrimitive(it)) } }) }); onBack() } catch(e:CancellationException){throw e} catch(e:Exception){error="Could not save changes. Reload and try again."} finally{saving=false} } }){Text("Confirm")}})
 }
 
 @Composable
