@@ -1,5 +1,9 @@
 package com.example.smartpantry.Screen.RecipeUI
 
+import androidx.compose.ui.platform.LocalContext
+import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
+import com.example.smartpantry.ui.theme.RecipeEditorConnectionBanner
+import com.example.smartpantry.Screen.CommunityScreen.isDeviceOnline
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -70,6 +74,9 @@ fun EditRecipeScreen(
 
     LaunchedEffect(Unit) { ingredientVm.refreshIngredients(force = true) }
 
+    val context = LocalContext.current
+    val editorOffline = !rememberDeviceConnectivity().validated
+
     Column(Modifier.fillMaxSize().background(scheme.background)) {
         SmartPantrySectionHeader(
             title = "Edit recipe",
@@ -92,6 +99,7 @@ fun EditRecipeScreen(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            RecipeEditorConnectionBanner(editorOffline, editing = true)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -259,6 +267,7 @@ fun EditRecipeScreen(
 
             Button(
                 onClick = {
+                    if (!isDeviceOnline(context)) return@Button
                     val cleanSteps = cookingSteps.map { it.trim() }.filter { it.isNotEmpty() }
                     recipeVm.updateRecipe(
                         recipeId,
@@ -273,7 +282,7 @@ fun EditRecipeScreen(
                     )
                     onBackClick()
                 },
-                enabled = name.isNotBlank(),
+                enabled = !editorOffline && name.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {

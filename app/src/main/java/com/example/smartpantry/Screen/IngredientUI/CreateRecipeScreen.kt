@@ -1,5 +1,9 @@
 package com.example.smartpantry.Screen.RecipeUI
 
+import androidx.compose.ui.platform.LocalContext
+import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
+import com.example.smartpantry.ui.theme.RecipeEditorConnectionBanner
+import com.example.smartpantry.Screen.CommunityScreen.isDeviceOnline
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -78,6 +82,9 @@ fun CreateRecipeScreen(
         )
     }
 
+    val context = LocalContext.current
+    val editorOffline = !rememberDeviceConnectivity().validated
+
     Column(Modifier.fillMaxSize().background(scheme.background)) {
         SmartPantrySectionHeader(
             title = "Create recipe",
@@ -93,6 +100,7 @@ fun CreateRecipeScreen(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            RecipeEditorConnectionBanner(editorOffline, editing = false)
             // Photo + Title + Category Row (Matches Community RecipeEditor)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -268,8 +276,10 @@ fun CreateRecipeScreen(
             Spacer(Modifier.height(8.dp))
 
             Button(
-                onClick = { recipeVm.createFullRecipe(ingredients = selectedIngredients) },
-                enabled = state.canSubmit,
+                onClick = {
+                    if (isDeviceOnline(context)) recipeVm.createFullRecipe(ingredients = selectedIngredients)
+                },
+                enabled = !editorOffline && state.canSubmit,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
