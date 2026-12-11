@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,51 +87,24 @@ fun EditIngredientScreen(
         "Beverages",
         "Other"
     )
-    val storageOptions = listOf("Fridge", "Freezer", "Pantry")
 
-    fun normalizeCategory(raw: String?): String {
-        return when (raw?.trim()?.lowercase()) {
-            "vegetable", "vegetables" -> "Vegetables"
-            "fruit", "fruits" -> "Fruits"
-            "meat", "meat & poultry" -> "Meat & Poultry"
-            "seafood" -> "Seafood"
-            "dairy", "dairy & eggs" -> "Dairy & Eggs"
-            "grain", "grains & staples" -> "Grains & Staples"
-            "spice", "condiments" -> "Condiments"
-            "other" -> "Other"
-            else -> raw?.takeIf { it.isNotBlank() }.orEmpty()
-        }
-    }
-
-    fun inferStorage(cat: String): String {
-        return when (cat.trim().lowercase()) {
-            "meat & poultry", "meat", "seafood" -> "Freezer"
-            "vegetables", "vegetable", "fruits", "fruit", "dairy & eggs", "dairy" -> "Fridge"
-            "grains & staples", "grain", "condiments", "spice", "other" -> "Pantry"
-            else -> ""
-        }
-    }
-
-    var name by remember(original) { mutableStateOf(original?.ingredientName.orEmpty()) }
-    var category by remember(original) { mutableStateOf(normalizeCategory(original?.category)) }
-    var defaultStorage by remember(original) {
-        mutableStateOf(inferStorage(normalizeCategory(original?.category)))
-    }
-    var weight by remember(original) {
+    var name by rememberSaveable(original) { mutableStateOf(original?.ingredientName.orEmpty()) }
+    var category by rememberSaveable(original) { mutableStateOf(original?.category.orEmpty()) }
+    var quantity by rememberSaveable(original) {
         mutableStateOf(original?.weight?.takeIf { it > 0.0 }?.let { quantityText(it) }.orEmpty())
     }
-    var unit by remember(original) { mutableStateOf(original?.unit.orEmpty()) }
-    var minExpiry by remember(original) {
+    var unit by rememberSaveable(original) { mutableStateOf(original?.unit.orEmpty()) }
+    var minExpiry by rememberSaveable(original) {
         mutableStateOf(original?.minExpiredDuration?.toInt()?.takeIf { it >= 0 }?.toString().orEmpty())
     }
-    var maxExpiry by remember(original) {
+    var maxExpiry by rememberSaveable(original) {
         mutableStateOf(original?.maxExpiredDuration?.toInt()?.takeIf { it >= 0 }?.toString().orEmpty())
     }
-    var description by remember(original) { mutableStateOf(original?.description.orEmpty()) }
-    var imagePath by remember(original) {
+    var description by rememberSaveable(original) { mutableStateOf(original?.description.orEmpty()) }
+    var imageUriText by rememberSaveable(original) {
         mutableStateOf(original?.localImagePath?.takeIf { it.isNotBlank() } ?: original?.image.orEmpty())
     }
-    var isPrivate by remember(original) { mutableStateOf(original?.isPublish != true) }
+    var isPrivate by rememberSaveable(original) { mutableStateOf(original?.isPublish != true) }
 
     var isSaving by remember { mutableStateOf(false) }
     var isScanningImage by remember { mutableStateOf(false) }
@@ -138,6 +112,7 @@ fun EditIngredientScreen(
     var offlinePublishPopup by remember { mutableStateOf<String?>(null) }
 
     var nameError by remember { mutableStateOf<String?>(null) }
+    var categoryError by remember { mutableStateOf<String?>(null) }
     var quantityError by remember { mutableStateOf<String?>(null) }
     var unitError by remember { mutableStateOf<String?>(null) }
     var minExpiryError by remember { mutableStateOf<String?>(null) }
@@ -162,12 +137,6 @@ fun EditIngredientScreen(
 
     BackHandler(enabled = !isSaving && !isScanningImage, onBack = handleBack)
 
-    fun handleCategorySelected(selectedCategory: String) {
-        category = selectedCategory
-        val inferred = inferStorage(selectedCategory)
-        if (inferred.isNotBlank()) defaultStorage = inferred
-    }
-
     fun runScanOnUploadedImage(sourcePath: String) {
         if (isScanningImage || isSaving) return
         if (!GeminiScanHelper.isOnline(context)) {
@@ -189,17 +158,18 @@ fun EditIngredientScreen(
                     if (scanned.name.isNotBlank()) {
                         name = CommunityAlignedIngredientValidator.sanitizeName(scanned.name)
                     }
-                    if (scanned.category.isNotBlank()) {
-                        handleCategorySelected(normalizeCategory(scanned.category))
+                    if (scanned.category in categoryOptions) {
+                        category = scanned.category
                     }
                     unit = GeminiScanHelper.sanitizeAllowedUnit(scanned.unit)
-                    weight = quantityText(scanned.quantity)
+                    quantity = quantityText(scanned.quantity)
                     scanned.minExpiredDays?.let { minExpiry = it.coerceIn(0, 3650).toString() }
                     scanned.maxExpiredDays?.let { maxExpiry = it.coerceIn(0, 3650).toString() }
                     if (scanned.description.isNotBlank()) {
                         description = CommunityAlignedIngredientValidator.sanitizeDescription(scanned.description)
                     }
                     nameError = null
+                    categoryError = null
                     quantityError = null
                     unitError = null
                     minExpiryError = null
@@ -221,7 +191,7 @@ fun EditIngredientScreen(
             return@rememberCameraCapture
         }
         val uriStr = uri.toString()
-        imagePath = uriStr
+        imageUriText = uriStr
         scanErrorMessage = null
         vm.onImagePicked(uriStr)
         if (!GeminiScanHelper.isOnline(context)) {
@@ -239,7 +209,7 @@ fun EditIngredientScreen(
             return@rememberGalleryPicker
         }
         val uriStr = uri.toString()
-        imagePath = uriStr
+        imageUriText = uriStr
         scanErrorMessage = null
         vm.onImagePicked(uriStr)
         if (!GeminiScanHelper.isOnline(context)) {
@@ -275,8 +245,8 @@ fun EditIngredientScreen(
                 if (updatedAi.ingredientName.isNotBlank()) {
                     name = CommunityAlignedIngredientValidator.sanitizeName(updatedAi.ingredientName)
                 }
-                if (updatedAi.category.isNotBlank()) handleCategorySelected(normalizeCategory(updatedAi.category))
-                if (updatedAi.quantityText.isNotBlank()) weight = updatedAi.quantityText
+                if (updatedAi.category.isNotBlank()) category = updatedAi.category
+                if (updatedAi.quantityText.isNotBlank()) quantity = updatedAi.quantityText
                 if (updatedAi.unit.isNotBlank()) unit = GeminiScanHelper.sanitizeAllowedUnit(updatedAi.unit)
                 if (updatedAi.minExpiryDays.isNotBlank()) minExpiry = updatedAi.minExpiryDays
                 if (updatedAi.maxExpiryDays.isNotBlank()) maxExpiry = updatedAi.maxExpiryDays
@@ -284,6 +254,7 @@ fun EditIngredientScreen(
                     description = CommunityAlignedIngredientValidator.sanitizeDescription(updatedAi.description)
                 }
                 nameError = null
+                categoryError = null
                 quantityError = null
                 unitError = null
                 minExpiryError = null
@@ -305,7 +276,7 @@ fun EditIngredientScreen(
         val cleanUnit = GeminiScanHelper.sanitizeAllowedUnit(unit).takeIf { unit.isNotBlank() }.orEmpty()
         val coreCheck = CommunityAlignedIngredientValidator.validate(
             rawName = name,
-            rawQuantity = weight,
+            rawQuantity = quantity,
             rawUnit = cleanUnit,
             rawDescription = description,
             allowZero = false
@@ -313,15 +284,13 @@ fun EditIngredientScreen(
         name = CommunityAlignedIngredientValidator.sanitizeName(name)
         description = coreCheck.description
         if (coreCheck.isValid && coreCheck.quantityText.isNotBlank()) {
-            weight = coreCheck.quantityText
+            quantity = coreCheck.quantityText
         }
 
-        nameError = when {
-            coreCheck.nameError != null -> coreCheck.nameError
-            else -> null
-        }
+        nameError = coreCheck.nameError
         descriptionError = coreCheck.descriptionError
-        quantityError = if (weight.isBlank()) "Required" else coreCheck.quantityError
+        categoryError = if (category.isBlank()) "Required" else null
+        quantityError = if (quantity.isBlank()) "Required" else coreCheck.quantityError
         unitError = if (cleanUnit.isBlank() || cleanUnit !in unitOptions) "Required" else null
 
         val minD = minExpiry.trim().toIntOrNull()
@@ -345,11 +314,14 @@ fun EditIngredientScreen(
         return coreCheck.isValid &&
                 nameError == null &&
                 descriptionError == null &&
+                categoryError == null &&
                 quantityError == null &&
                 unitError == null &&
                 minExpiryError == null &&
                 maxExpiryError == null
     }
+
+    val previewUrl = imageUriText.ifBlank { aiState.imagePath.orEmpty() }
 
     Column(
         modifier = Modifier
@@ -400,7 +372,7 @@ fun EditIngredientScreen(
                 onClick = {
                     vm.onNameChange(name)
                     vm.onCategoryChange(category)
-                    vm.onQuantityChange(weight)
+                    vm.onQuantityChange(quantity)
                     vm.onUnitChange(unit)
                     vm.onMinExpiryChange(minExpiry)
                     vm.onMaxExpiryChange(maxExpiry)
@@ -458,9 +430,9 @@ fun EditIngredientScreen(
                                 .border(1.dp, cs.outlineVariant, RoundedCornerShape(14.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (imagePath.isNotBlank()) {
+                            if (previewUrl.isNotBlank()) {
                                 RecipePhoto(
-                                    url = imagePath,
+                                    url = previewUrl,
                                     modifier = Modifier.fillMaxSize(),
                                     recipeFallback = false
                                 )
@@ -515,8 +487,8 @@ fun EditIngredientScreen(
                     }
 
                     OutlinedButton(
-                        onClick = { runScanOnUploadedImage(imagePath) },
-                        enabled = !isSaving && !isScanningImage && imagePath.isNotBlank(),
+                        onClick = { runScanOnUploadedImage(previewUrl) },
+                        enabled = !isSaving && !isScanningImage && previewUrl.isNotBlank(),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -569,7 +541,7 @@ fun EditIngredientScreen(
                         }
                     }
 
-                    BalancedField(
+                    EditBalancedField(
                         label = "Ingredient Name *",
                         value = name,
                         onValueChange = {
@@ -580,12 +552,16 @@ fun EditIngredientScreen(
                         errorText = nameError
                     )
 
-                    BalancedDropdown(
-                        label = "Category",
+                    EditBalancedDropdown(
+                        label = "Category *",
                         value = category,
                         placeholder = "Select category",
                         options = categoryOptions,
-                        onSelected = ::handleCategorySelected
+                        errorText = categoryError,
+                        onSelected = { selected ->
+                            category = selected
+                            categoryError = null
+                        }
                     )
 
                     Row(
@@ -593,17 +569,17 @@ fun EditIngredientScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            BalancedField(
+                            EditBalancedField(
                                 label = "Quantity *",
-                                value = weight,
-                                onValueChange = { weight = it.take(12); quantityError = null },
-                                placeholder = "Enter amount",
+                                value = quantity,
+                                onValueChange = { quantity = it.take(12); quantityError = null },
+                                placeholder = "Enter quantity",
                                 keyboardType = KeyboardType.Decimal,
                                 errorText = quantityError
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            BalancedDropdown(
+                            EditBalancedDropdown(
                                 label = "Unit *",
                                 value = unit,
                                 placeholder = "Select unit",
@@ -611,13 +587,13 @@ fun EditIngredientScreen(
                                 errorText = unitError,
                                 onSelected = { newUnit ->
                                     val converted = UnitConversionHelper.convert(
-                                        amount = weight.trim().toDoubleOrNull() ?: 0.0,
+                                        amount = quantity.trim().toDoubleOrNull() ?: 0.0,
                                         fromUnit = unit,
                                         toUnit = newUnit
                                     )
-                                    weight = if (converted != null && converted.isFinite())
+                                    quantity = if (converted != null && converted.isFinite())
                                         UnitConversionHelper.formatQuantity(converted)
-                                    else weight
+                                    else quantity
                                     unit = newUnit
                                     unitError = null
                                     quantityError = null
@@ -626,20 +602,12 @@ fun EditIngredientScreen(
                         }
                     }
 
-                    BalancedDropdown(
-                        label = "Storage",
-                        value = defaultStorage,
-                        placeholder = "Select storage",
-                        options = storageOptions,
-                        onSelected = { defaultStorage = it }
-                    )
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
-                            BalancedField(
+                            EditBalancedField(
                                 label = "Min Shelf Life (days) *",
                                 value = minExpiry,
                                 onValueChange = {
@@ -653,7 +621,7 @@ fun EditIngredientScreen(
                             )
                         }
                         Box(modifier = Modifier.weight(1f)) {
-                            BalancedField(
+                            EditBalancedField(
                                 label = "Max Shelf Life (days) *",
                                 value = maxExpiry,
                                 onValueChange = {
@@ -668,14 +636,14 @@ fun EditIngredientScreen(
                         }
                     }
 
-                    BalancedField(
+                    EditBalancedField(
                         label = "Storage notes & Description",
                         value = description,
                         onValueChange = {
                             description = CommunityAlignedIngredientValidator.sanitizeDescription(it)
                             descriptionError = null
                         },
-                        placeholder = "Optional storage notes & description (max 5000 chars)",
+                        placeholder = "Optional storage note & description (max 5000 chars)",
                         singleLine = false,
                         minLines = 2,
                         errorText = descriptionError
@@ -742,15 +710,15 @@ fun EditIngredientScreen(
                     val updated = original.copy(
                         ingredientName = CommunityAlignedIngredientValidator.sanitizeName(name),
                         category = category.trim().takeIf { it.isNotEmpty() },
-                        weight = weight.trim().toDoubleOrNull(),
+                        weight = quantity.trim().toDoubleOrNull(),
                         unit = cleanUnit,
                         description = CommunityAlignedIngredientValidator.sanitizeDescription(description).takeIf { it.isNotEmpty() },
                         localImagePath = if (
-                            imagePath.startsWith("content://") ||
-                            imagePath.startsWith("file://") ||
-                            imagePath.startsWith("/")
+                            imageUriText.startsWith("content://") ||
+                            imageUriText.startsWith("file://") ||
+                            imageUriText.startsWith("/")
                         ) {
-                            imagePath
+                            imageUriText
                         } else {
                             original.localImagePath
                         },
@@ -784,7 +752,7 @@ fun EditIngredientScreen(
 }
 
 @Composable
-private fun BalancedField(
+private fun EditBalancedField(
     label: String,
     value: String,
     onValueChange: (String) -> Unit,
@@ -847,7 +815,7 @@ private fun BalancedField(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BalancedDropdown(
+private fun EditBalancedDropdown(
     label: String,
     value: String,
     placeholder: String,
