@@ -37,13 +37,13 @@ fun AccountSecurityScreen(
     onSave: (User) -> Unit,
     onChangeEmail: (String) -> Unit,   // separate on purpose: email lives in Supabase Auth, not the profile table
     onChangePassword: () -> Unit,
-    onDeleteAccount: () -> Unit,
+    onDeactivateAccount: () -> Unit,
     onBack: () -> Unit,
     onAvatarPicked: (Uri) -> Unit,
 ) {
     var current by remember(profile) { mutableStateOf(profile) }
     var editing by remember { mutableStateOf<Field?>(null) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeactivateConfirm by remember { mutableStateOf(false) }
 
     var showSource by remember { mutableStateOf(false) }
     val pickGallery = rememberGalleryPicker { uri -> onAvatarPicked(uri) }
@@ -106,7 +106,7 @@ fun AccountSecurityScreen(
                     HorizontalDivider()
                 }
                 item {
-                    DeleteRow { showDeleteConfirm = true }
+                    DeleteRow { showDeactivateConfirm = true }
                     HorizontalDivider()
                 }
             }
@@ -166,19 +166,26 @@ fun AccountSecurityScreen(
         null -> Unit
     }
 
-    if (showDeleteConfirm) {
+    if (showDeactivateConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { showDeactivateConfirm = false },
             title = { Text("Delete account?") },
-            text = { Text("This permanently deletes your account and personal data. This cannot be undone.") },
+            text = {
+                Text(
+                    "Deactivating your account will prevent you from " +
+                            "accessing SmartPantry. Your personal data and published " +
+                            "content will be retained. To reactivate your account, " +
+                            "please contact the administrator."
+                )
+            },
             confirmButton = {
-                TextButton(onClick = { showDeleteConfirm = false; onDeleteAccount() }) {
+                TextButton(onClick = { showDeactivateConfirm = false; onDeactivateAccount() }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = {
-                    showDeleteConfirm = false
+                    showDeactivateConfirm = false
                 }) { Text("Cancel") }
             }
         )

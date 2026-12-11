@@ -19,6 +19,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.TemporalAdjusters
 import com.example.smartpantry.Ai.IngredientAiRepository
+import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.storage.remote.supabase
 import io.github.jan.supabase.auth.auth
 import com.example.smartpantry.model.UNITS
@@ -27,11 +28,18 @@ import kotlinx.coroutines.Job
 class FoodLogViewModel(
     application: Application
 ) : AndroidViewModel(application) {
+
     var foodLogIsOffline by mutableStateOf(false)
         private set
 
+    private var foodLogActiveSyncs by mutableStateOf(0)
+
+    val foodLogIsSyncing: Boolean
+        get() = foodLogActiveSyncs > 0
+
     var foodLogLastSynced by mutableStateOf<Long?>(null)
         private set
+
     // history
     var month by mutableStateOf(YearMonth.now()); private set
     var records by mutableStateOf<List<FoodLog>>(emptyList()); private set
@@ -132,15 +140,18 @@ class FoodLogViewModel(
     }
 
     fun loadMonth() = run {
+        foodLogActiveSyncs++
+        try {
 
-        // Display cached records immediately
-        fetchMonth()
+            // Display cached records immediately
+            fetchMonth()
 
-        // Fetch the latest records from Supabase
-        syncFoodLog()
+            // Fetch the latest records from Supabase
+            syncFoodLog()
 
-        // Display updated local records
-        fetchMonth()
+            // Display updated local records
+            fetchMonth()
+        } finally { foodLogActiveSyncs-- }
     }
 
 
@@ -154,7 +165,7 @@ class FoodLogViewModel(
             fetchMonth()
 
             try {
-                FoodLogRepository.syncExpired()
+                if (!isDeviceOffline(getApplication<Application>())) FoodLogRepository.syncExpired()
 
             } catch (e: CancellationException) {
                 throw e
@@ -356,7 +367,7 @@ class FoodLogViewModel(
         fetchMonth()
 
         try {
-            FoodLogRepository.syncExpired()
+            if (!isDeviceOffline(getApplication<Application>())) FoodLogRepository.syncExpired()
 
         } catch (e: CancellationException) {
             throw e
@@ -378,45 +389,48 @@ class FoodLogViewModel(
 
 
     fun loadAnalysis(d: Int = days) = run {
+        foodLogActiveSyncs++
+        try {
 
-        days = d
+            days = d
 
-        val from = LocalDate.now().minusDays(d - 1L)
-        val toExclusive = LocalDate.now().plusDays(1)
+            val from = LocalDate.now().minusDays(d - 1L)
+            val toExclusive = LocalDate.now().plusDays(1)
 
-        // Display cached analytics first
-        analysis = FoodLogRepository.cachedBetween(
-            from,
-            toExclusive
-        )
-
-        // Update cache
-        syncFoodLog()
-
-        // Display latest available analytics
-        if (days == d) {
+            // Display cached analytics first
             analysis = FoodLogRepository.cachedBetween(
                 from,
                 toExclusive
             )
-        }
+
+            // Update cache
+            syncFoodLog()
+
+            // Display latest available analytics
+            if (days == d) {
+                analysis = FoodLogRepository.cachedBetween(
+                    from,
+                    toExclusive
+                )
+            }
+        } finally { foodLogActiveSyncs-- }
     }
 
 
     // analysis data
     fun consumed() = analysis.filter { it.type == "Consumed" }
     fun wasted() = analysis.filter { it.type == "Wasted" }
-    fun wasteByCategory() = wasted().groupBy { it.category }.mapValues { e -> e.value.sumOf { it.base() } }.toList()
+    fun wasteByCategory() = wasted().groupBy { it.category }.mapValues { e -> e.value.size.toDouble() }.toList()
     fun weekly() = analysis.groupBy { LocalDate.parse(it.date).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
-        .toSortedMap().map { (week, l) -> Triple(week, l.filter { it.type == "Consumed" }.sumOf { it.base() }, l.filter { it.type == "Wasted" }.sumOf { it.base() }) }
+        .toSortedMap().map { (week, l) -> Triple(week, l.count { it.type == "Consumed" }.toDouble(), l.count { it.type == "Wasted" }.toDouble()) }
     fun monthly() = analysis
         .groupBy { YearMonth.from(LocalDate.parse(it.date)) }
         .toSortedMap()
         .map { (m, l) ->
             Triple(
                 m,
-                l.filter { it.type == "Consumed" }.sumOf { it.base() },
-                l.filter { it.type == "Wasted" }.sumOf { it.base() }
+                l.count { it.type == "Consumed" }.toDouble(),
+                l.count { it.type == "Wasted" }.toDouble()
             )
         }
 
@@ -444,18 +458,33 @@ class FoodLogViewModel(
     )
 
 
+
     private suspend fun syncFoodLog(): Boolean {
 
-        val foodLogSyncSuccessful =
-            FoodLogRepository.sync()
-
-        foodLogIsOffline = !foodLogSyncSuccessful
-
-        if (foodLogSyncSuccessful) {
-            foodLogLastSynced =
-                System.currentTimeMillis()
+        if (isDeviceOffline(getApplication<Application>())) {
+            foodLogIsOffline = true
+            return false
         }
 
-        return foodLogSyncSuccessful
+        foodLogActiveSyncs++
+
+        try {
+
+            val foodLogSyncSuccessful =
+                FoodLogRepository.sync()
+
+            foodLogIsOffline = !foodLogSyncSuccessful
+
+            if (foodLogSyncSuccessful) {
+                foodLogLastSynced =
+                    System.currentTimeMillis()
+            }
+
+            return foodLogSyncSuccessful
+
+        } finally {
+            foodLogActiveSyncs--
+        }
     }
+
 }

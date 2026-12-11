@@ -145,7 +145,7 @@ object FoodReportPdf {
         c.drawText(text, M, y, paint(INK, 14f, true))
 
     private fun donut(c: Canvas, cats: List<Pair<String, Double>>) {
-        sectionTitle(c, "Waste by category", 204f)
+        sectionTitle(c, "Waste records by category", 204f)
         val total = cats.sumOf { it.second }
         if (total <= 0.0) {
             c.drawText("No wasted food records available.", M, 232f, paint(MUTED, 12f))
@@ -184,7 +184,7 @@ object FoodReportPdf {
     }
 
     private fun bars(c: Canvas, weeks: List<Triple<String, Double, Double>>) {
-        sectionTitle(c, "Weekly: consumed vs wasted", 408f)
+        sectionTitle(c, "Weekly: consumed vs wasted records", 408f)
         val top = 424f
         val bottom = 534f
         chartArea(c, top, bottom)
@@ -204,7 +204,7 @@ object FoodReportPdf {
     }
 
     private fun lines(c: Canvas, months: List<Triple<String, Double, Double>>) {
-        sectionTitle(c, "Monthly: consumed vs wasted", 606f)
+        sectionTitle(c, "Monthly: consumed vs wasted records", 606f)
         val top = 622f
         val bottom = 732f
         chartArea(c, top, bottom)

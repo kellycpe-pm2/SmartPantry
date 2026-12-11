@@ -153,7 +153,7 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
 
         // waste by category (donut)
         val cat = vm.wasteByCategory(); val catTotal = cat.sumOf { it.second }
-        ChartTitle("Waste by category", "Share of wasted food in each category")
+        ChartTitle("Waste by category", "Share of waste records in each category")
         if (catTotal > 0) {
             Canvas(
                 Modifier.size(160.dp).align(Alignment.CenterHorizontally)
@@ -186,7 +186,7 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
 
         // weekly bars: consumed vs wasted
         val weeks = vm.weekly(); val weekMax = weeks.maxOfOrNull { maxOf(it.second, it.third) }?.takeIf { it > 0 } ?: 1.0
-        ChartTitle("Weekly", "Consumed vs wasted for each week (week starts Monday)")
+        ChartTitle("Weekly", "Number of records per week (starts Monday)")
         Canvas(Modifier.fillMaxWidth().height(140.dp)) {
             val slot = size.width / maxOf(weeks.size, 1); val bar = slot / 3
             weeks.forEachIndexed { i, (_, cons, waste) ->
@@ -213,7 +213,7 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
         // monthly trend: consumed vs wasted (two lines)
         val months = vm.monthly()
         val monthMax = months.maxOfOrNull { maxOf(it.second, it.third) }?.takeIf { it > 0 } ?: 1.0
-        ChartTitle("Monthly trend", "Consumed vs wasted for each month")
+        ChartTitle("Monthly trend", "Number of records per month")
         Canvas(Modifier.fillMaxWidth().height(140.dp)) {
             val step = if (months.size > 1) size.width / (months.size - 1) else 0f
 

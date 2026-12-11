@@ -77,6 +77,33 @@ object ProfileRepository {
     suspend fun changePassword(newPassword: String) = withContext(Dispatchers.IO) {
         supabase.auth.updateUser { password = newPassword }
     }
+    suspend fun deactivateMyAccount(password: String) =
+        withContext(Dispatchers.IO) {
+
+            val currentUser = supabase.auth.currentUserOrNull()
+                ?: error("Not signed in")
+
+            val userId = currentUser.id
+            val email = currentUser.email
+                ?: error("Account email is unavailable")
+
+            require(password.isNotBlank()) {
+                "Please enter your password."
+            }
+
+            // Verify the user's current password
+            signIn(email, password)
+
+            // Ensure the same account is still authenticated
+            check(supabase.auth.currentUserOrNull()?.id == userId) {
+                "Account verification failed."
+            }
+
+            // Deactivate the account in Supabase
+            supabase.postgrest.rpc("deactivate_my_account")
+
+            Unit
+        }
 
     suspend fun sendResetCode(email: String) = withContext(Dispatchers.IO) {
         supabase.auth.resetPasswordForEmail(email)

@@ -1,6 +1,11 @@
 package com.example.smartpantry.viewmodel
 
 import android.app.Application
+import androidx.room.withTransaction
+import com.example.smartpantry.storage.local.PendingConsumptionEntity
+import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -47,6 +52,7 @@ private const val BATCH_DONE_EPSILON = 1e-4
 @OptIn(ExperimentalCoroutinesApi::class)
 class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
+    private val consumptionMutex = Mutex()
     private val dao by lazy { AppDatabase.get(app).ingredientUserDao() }
     private val ingredientDao by lazy { AppDatabase.get(app).ingredientDao() }
 
@@ -193,75 +199,78 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch(Dispatchers.IO) {
             val uid = currentUserId() ?: return@launch
-            try {
-                dao.deleteOtherUsers(uid)
-                syncShoppingTransfers()
+            consumptionMutex.withLock {
+                try {
+                    dao.deleteOtherUsers(uid)
+                    syncShoppingTransfers()
 
-                val pendingCreates = dao.getPendingCreates(uid)
-                for (row in pendingCreates) {
-                    if ((row.quantity ?: 0.0) <= BATCH_DONE_EPSILON) {
-                        dao.deleteById(row.id)
-                        continue
+                    val pendingCreates = dao.getPendingCreates(uid)
+                    for (row in pendingCreates) {
+                        if ((row.quantity ?: 0.0) <= BATCH_DONE_EPSILON) {
+                            dao.deleteById(row.id)
+                            continue
+                        }
+                        try {
+                            val created = createIngredientUser(row.toModel().copy(id = null, userId = uid))
+                            val remoteId = created.id ?: continue
+                            dao.replaceLocalWithRemote(
+                                row.id,
+                                created.toEntity().copy(syncState = "synced")
+                            )
+                        } catch (e: Exception) {
+                            Log.w("Inventory", "Pending create failed for ${row.id}", e)
+                        }
                     }
-                    try {
-                        val created = createIngredientUser(row.toModel().copy(id = null, userId = uid))
-                        val remoteId = created.id ?: continue
-                        dao.replaceLocalWithRemote(
-                            row.id,
-                            created.toEntity().copy(syncState = "synced")
-                        )
-                    } catch (e: Exception) {
-                        Log.w("Inventory", "Pending create failed for ${row.id}", e)
-                    }
-                }
 
-                val pendingUpdates = dao.getPendingUpdates(uid)
-                val failedUpdateIds = mutableSetOf<Long>()
-                for (row in pendingUpdates) {
-                    val cleanQty = normalizeQty(row.quantity ?: 0.0)
-                    if (cleanQty <= BATCH_DONE_EPSILON) {
+                    val pendingUpdates = dao.getPendingUpdates(uid)
+                    val failedUpdateIds = mutableSetOf<Long>()
+                    for (row in pendingUpdates) {
+                        val cleanQty = normalizeQty(row.quantity ?: 0.0)
+                        if (cleanQty <= BATCH_DONE_EPSILON) {
+                            try {
+                                deleteIngredientUser(row.id)
+                                dao.deleteById(row.id)
+                            } catch (e: Exception) {
+                                dao.updateSyncState(row.id, "pending_delete")
+                                failedUpdateIds.add(row.id)
+                                Log.w("Inventory", "Finished batch delete failed; queued pending_delete: ${row.id}", e)
+                            }
+                            continue
+                        }
+                        try {
+                            updateIngredientUser(row.id, row.toModel().copy(quantity = cleanQty, userId = uid))
+                            dao.updateSyncState(row.id, "synced")
+                        } catch (e: Exception) {
+                            failedUpdateIds.add(row.id)
+                            Log.w("Inventory", "Pending update failed for ${row.id}", e)
+                        }
+                    }
+
+                    val pendingDeletes = dao.getPendingDeletes(uid)
+                    val failedDeleteIds = mutableSetOf<Long>()
+                    for (row in pendingDeletes) {
                         try {
                             deleteIngredientUser(row.id)
                             dao.deleteById(row.id)
                         } catch (e: Exception) {
-                            dao.updateSyncState(row.id, "pending_delete")
-                            failedUpdateIds.add(row.id)
-                            Log.w("Inventory", "Finished batch delete failed; queued pending_delete: ${row.id}", e)
+                            failedDeleteIds.add(row.id)
+                            Log.w("Inventory", "Pending delete failed for ${row.id}", e)
                         }
-                        continue
                     }
-                    try {
-                        updateIngredientUser(row.id, row.toModel().copy(quantity = cleanQty, userId = uid))
-                        dao.updateSyncState(row.id, "synced")
-                    } catch (e: Exception) {
-                        failedUpdateIds.add(row.id)
-                        Log.w("Inventory", "Pending update failed for ${row.id}", e)
+
+                    val remote = getIngredientUsers()
+                        .filter { isSameUser(it.userId, uid) && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
+                        .filterNot { (it.id ?: 0L) in failedDeleteIds || (it.id ?: 0L) in failedUpdateIds }
+                    if (remote.isNotEmpty()) {
+                        dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
                     }
-                }
 
-                val pendingDeletes = dao.getPendingDeletes(uid)
-                val failedDeleteIds = mutableSetOf<Long>()
-                for (row in pendingDeletes) {
-                    try {
-                        deleteIngredientUser(row.id)
-                        dao.deleteById(row.id)
-                    } catch (e: Exception) {
-                        failedDeleteIds.add(row.id)
-                        Log.w("Inventory", "Pending delete failed for ${row.id}", e)
-                    }
+                    val remoteIds = remote.mapNotNull { it.id }.toSet()
+                    dao.deleteSyncedNotIn(uid, remoteIds)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    Log.e("Inventory", "Refresh failed", e)
                 }
-
-                val remote = getIngredientUsers()
-                    .filter { isSameUser(it.userId, uid) && (it.quantity ?: 0.0) > BATCH_DONE_EPSILON }
-                    .filterNot { (it.id ?: 0L) in failedDeleteIds || (it.id ?: 0L) in failedUpdateIds }
-                if (remote.isNotEmpty()) {
-                    dao.insertAll(remote.map { it.toEntity().copy(syncState = "synced") })
-                }
-
-                val remoteIds = remote.mapNotNull { it.id }.toSet()
-                dao.deleteSyncedNotIn(uid, remoteIds)
-            } catch (e: Exception) {
-                Log.e("Inventory", "Refresh failed", e)
             }
         }
     }
@@ -457,224 +466,74 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 
-    private suspend fun recordFoodConsumption(
-        foodName: String,
-        category: String,
-        quantity: Double,
-        unit: String
-    ): Boolean {
-
-        return try {
-
-            supabase.postgrest.rpc(
-                "log_consumption",
-                buildJsonObject {
-                    put("p_name", foodName)
-                    put("p_category", category)
-                    put("p_qty", quantity)
-                    put("p_unit", unit)
-                    put("p_batch", kotlinx.serialization.json.JsonNull)
-                }
-            )
-
-            true
-
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-
-        } catch (e: Exception) {
-
-            Log.e(
-                "FoodLog",
-                "Failed to record consumption for $foodName",
-                e
-            )
-
-            false
-        }
-    }
-
     fun useInventoryAmount(
         item: IngredientUser,
         amountToUse: Double,
         usedUnit: String? = null,
+        memberIds: List<Long> = listOfNotNull(item.id),
         onResult: (message: String, success: Boolean) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val uid = currentUserId()
-                val itemId = item.id
-                if (itemId == null) {
-                    withContext(Dispatchers.Main) { onResult("This inventory item has no saved ID.", false) }
-                    return@launch
-                }
-
-                val latestEntity = dao.getById(itemId)
-                if (latestEntity?.isPendingShoppingTransfer == true || (itemId < 0 && item.sourceShoppingItemId != null)) {
-                    withContext(Dispatchers.Main) { onResult("Sync this batch before using it.", false) }
-                    return@launch
-                }
-                val baseItem = latestEntity?.toModel() ?: item
-                val currentQuantity = baseItem.quantity ?: 0.0
-                val batchUnit = baseItem.quantityUnit.orEmpty().ifBlank { "pcs" }
-                val inputUnit = usedUnit?.takeIf { it.isNotBlank() } ?: batchUnit
-
-                val catalogMatch = baseItem.ingredientId?.let { ingId ->
-                    _allIngredients.value.find { it.ingredientId == ingId }
-                        ?: ingredientDao.getById(ingId)?.toModel()
-                }
-
-                val deduction = UnitConversionHelper.deductWithInputUnit(
-                    amountToUse = amountToUse,
-                    usedUnit = inputUnit,
-                    currentBatchQty = currentQuantity,
-                    batchUnit = batchUnit,
-                    unitWeight = catalogMatch?.weight,
-                    unitWeightUnit = catalogMatch?.unit
-                )
-
-                if (deduction == null) {
-                    withContext(Dispatchers.Main) {
-                        onResult(
-                            "Cannot convert $amountToUse $inputUnit to $batchUnit or amount exceeds available stock.",
-                            false
-                        )
-                    }
-                    return@launch
-                }
-
-                val (convertedUsed, rawRemaining) = deduction
-                val remaining = normalizeQty(rawRemaining)
-                val isFinished = remaining <= BATCH_DONE_EPSILON
-
-
-                val foodLogName = catalogMatch?.ingredientName
-                    ?.takeIf { it.isNotBlank() }
-
-                val foodLogCategory = catalogMatch?.category
-                    ?.takeIf { it.isNotBlank() }
-                    ?: "Other"
-
-                val foodLogQuantity = if (isFinished) {
-                    currentQuantity
-                } else {
-                    currentQuantity - remaining
-                }
-
-                val foodLogUnit = batchUnit
-
-                if (
-                    foodLogName == null ||
-                    !foodLogQuantity.isFinite() ||
-                    foodLogQuantity <= 0.0 ||
-                    foodLogUnit !in com.example.smartpantry.model.UNITS
-                ) {
-                    withContext(Dispatchers.Main) {
-                        onResult("Invalid consumption information.", false)
-                    }
-                    return@launch
-                }
-
-                if (isFinished) {
-                    if (itemId < 0L) {
-                        dao.deleteById(itemId)
-                        withContext(Dispatchers.Main) { onResult("Batch finished and removed.", true) }
-                        return@launch
-                    }
-
-                    dao.updateSyncState(itemId, "pending_delete")
-                    dao.insert(baseItem.copy(id = itemId, quantity = 0.0, userId = uid).toEntity().copy(syncState = "pending_delete"))
-
-                    if (isDeviceOnline(getApplication())) {
-                        try {
-
-                            deleteIngredientUser(itemId)
-                            dao.deleteById(itemId)
-
-                            val foodLogSaved = recordFoodConsumption(
-                                foodName = foodLogName,
-                                category = foodLogCategory,
-                                quantity = foodLogQuantity,
-                                unit = foodLogUnit
-                            )
-
-                            withContext(Dispatchers.Main) {
-                                onResult(
-                                    if (foodLogSaved) {
-                                        "Batch finished and recorded in Food Log."
-                                    } else {
-                                        "Batch removed, but Food Log recording failed."
-                                    },
-                                    foodLogSaved
-                                )
-                            }
-
-                            NotificationHelper.triggerImmediateCheck(getApplication())
-                            return@launch
-                        } catch (e: Exception) {
-                            Log.d("Inventory", "Offline finished-batch delete queued: id=$itemId", e)
+                val uid = currentUserId() ?: error("Please sign in again.")
+                val db = AppDatabase.get(getApplication<Application>())
+                consumptionMutex.withLock {
+                    db.withTransaction {
+                        require(memberIds.isNotEmpty()) { "No saved batch." }
+                        val rows = memberIds.distinct().map { id ->
+                            dao.getById(id) ?: error("Stock changed. Please reopen the batch.")
                         }
-                    }
-
-                    withContext(Dispatchers.Main) { onResult("Batch finished locally. Will sync when online.", true) }
-                    NotificationHelper.triggerImmediateCheck(getApplication())
-                    return@launch
-                }
-
-                val updatedItem = baseItem.copy(id = itemId, quantity = remaining, userId = uid)
-
-                if (itemId < 0L) {
-                    dao.insert(updatedItem.toEntity().copy(syncState = "pending_create"))
-                    withContext(Dispatchers.Main) { onResult("Used locally. Will sync when online.", true) }
-                    return@launch
-                }
-
-                dao.insert(updatedItem.toEntity().copy(syncState = "pending_update"))
-
-                if (isDeviceOnline(getApplication())) {
-                    try {
-                        updateIngredientUser(itemId, updatedItem)
-                        dao.insert(updatedItem.toEntity().copy(syncState = "synced"))
-
-                        val foodLogSaved = recordFoodConsumption(
-                            foodName = foodLogName,
-                            category = foodLogCategory,
-                            quantity = foodLogQuantity,
-                            unit = foodLogUnit
-                        )
-
-                        val usedLabel = if (!inputUnit.equals(batchUnit, ignoreCase = true)) {
-                            "$amountToUse $inputUnit (${UnitConversionHelper.formatQuantity(convertedUsed)} $batchUnit)"
-                        } else {
-                            "$amountToUse $batchUnit"
+                        val batchUnit = item.quantityUnit.orEmpty().ifBlank { "pcs" }
+                        require(rows.all { isSameUser(it.userId, uid) && it.syncState != "pending_delete" &&
+                                !it.isPendingShoppingTransfer && it.ingredientId == item.ingredientId &&
+                                it.quantityUnit.orEmpty().ifBlank { "pcs" }.equals(batchUnit, true) &&
+                                it.locationStorage == item.locationStorage && (it.quantity ?: 0.0).let { q -> q.isFinite() && q > 0 } }) {
+                            "Stock changed or a shopping transfer is pending. Please reopen or sync the batch."
                         }
-
-                        withContext(Dispatchers.Main) {
-                            onResult(
-                                if (foodLogSaved) {
-                                    "Used $usedLabel. Remaining: " +
-                                            "${UnitConversionHelper.formatQuantity(remaining)} " +
-                                            "$batchUnit. Recorded in Food Log."
-                                } else {
-                                    "Inventory updated, but Food Log recording failed."
-                                },
-                                foodLogSaved
-                            )
+                        val catalog = item.ingredientId?.let { id ->
+                            _allIngredients.value.find { it.ingredientId == id } ?: ingredientDao.getById(id)?.toModel()
+                        } ?: error("Ingredient information unavailable.")
+                        val name = catalog.ingredientName?.takeIf { it.isNotBlank() } ?: error("Missing ingredient name.")
+                        require(batchUnit in com.example.smartpantry.model.UNITS)
+                        val total = rows.sumOf { it.quantity ?: 0.0 }
+                        val deduction = UnitConversionHelper.deductWithInputUnit(amountToUse, usedUnit ?: batchUnit,
+                            total, batchUnit, catalog.weight, catalog.unit) ?: error("Amount exceeds available stock or cannot be converted.")
+                        var left = deduction.first.coerceAtMost(total)
+                        var consumed = 0.0
+                        for (row in rows) {
+                            if (left <= 0.0) break
+                            val qty = row.quantity ?: 0.0
+                            val remaining = normalizeQty((qty - left).coerceAtLeast(0.0))
+                            val used = qty - remaining
+                            consumed += used
+                            left = (left - used).coerceAtLeast(0.0)
+                            if (remaining <= BATCH_DONE_EPSILON && row.id < 0) dao.deleteById(row.id)
+                            else dao.insert(row.copy(quantity = remaining, syncState = when {
+                                remaining <= BATCH_DONE_EPSILON -> "pending_delete"
+                                row.id < 0 -> "pending_create"
+                                else -> "pending_update"
+                            }))
                         }
-
-                        NotificationHelper.triggerImmediateCheck(getApplication())
-                        return@launch
-                    } catch (e: Exception) {
-                        Log.d("Inventory", "Offline/remote use update queued: id=$itemId", e)
+                        check(currentUserId() == uid)
+                        db.pendingConsumptionDao().insert(PendingConsumptionEntity(
+                            foodLogEventId = java.util.UUID.randomUUID().toString(), userId = uid,
+                            foodName = name, foodCategory = catalog.category?.takeIf { it.isNotBlank() } ?: "Other",
+                            foodQuantity = consumed, unit = batchUnit,
+                            recordDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kuala_Lumpur")).toString(),
+                            foodLogCreatedAt = java.time.Instant.now().toString()
+                        ))
                     }
                 }
-
-                withContext(Dispatchers.Main) {
-                    onResult("Used locally. Will sync when online.", true)
+                withContext(Dispatchers.Main) { onResult("Used and recorded locally. Will sync when online.", true) }
+                if (isDeviceOnline(getApplication()) && currentUserId() == uid) {
+                    refreshInventory()
+                    FoodLogRepository.initialise(getApplication<Application>())
+                    FoodLogRepository.sync()
                 }
                 NotificationHelper.triggerImmediateCheck(getApplication())
-            } catch (e: Exception) {
-                Log.e("Inventory", "Failed to use inventory amount", e)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.e("Inventory", "Consumption failed", e)
                 withContext(Dispatchers.Main) { onResult(com.example.smartpantry.core.userMessage(e), false) }
             }
         }

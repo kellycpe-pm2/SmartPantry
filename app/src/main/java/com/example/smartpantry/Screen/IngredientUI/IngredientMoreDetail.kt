@@ -1264,7 +1264,8 @@ fun IngredientDetailScreen(
                             inventoryVm.useInventoryAmount(
                                 item = targetBatch,
                                 amountToUse = amountToDeductInInputUnit,
-                                usedUnit = resolvedUseUnit
+                                usedUnit = resolvedUseUnit,
+                                memberIds = groupedBatches.firstOrNull { it.representative.id == targetBatch.id }?.memberIds.orEmpty()
                             ) { msg, ok ->
                                 feedbackBanner = msg
                                 feedbackIsError = !ok

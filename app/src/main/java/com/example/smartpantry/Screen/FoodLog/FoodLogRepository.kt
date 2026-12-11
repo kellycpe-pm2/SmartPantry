@@ -2,6 +2,7 @@
 package com.example.smartpantry.Screen.FoodLog
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.example.smartpantry.model.FoodLog
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.FoodLogDao
@@ -23,13 +24,13 @@ object FoodLogRepository {
     private val table get() = supabase.postgrest["food_log"]
 
     private lateinit var foodLogDao: FoodLogDao
+    private lateinit var database: AppDatabase
 
     private val foodLogSyncMutex = Mutex()
 
     fun initialise(context: Context) {
-        foodLogDao = AppDatabase
-            .get(context.applicationContext)
-            .foodLogDao()
+        database = AppDatabase.get(context.applicationContext)
+        foodLogDao = database.foodLogDao()
     }
 
     private fun currentUserId(): String {
@@ -44,6 +45,22 @@ object FoodLogRepository {
             val userId = currentUserId()
 
             try {
+                val pendingDao = database.pendingConsumptionDao()
+                val pending = pendingDao.getAll(userId)
+                for (event in pending) {
+                    check(currentUserId() == userId)
+                    try {
+                        supabase.postgrest.rpc("sync_food_consumption", buildJsonObject {
+                            put("p_event_id", event.foodLogEventId)
+                            put("p_name", event.foodName)
+                            put("p_category", event.foodCategory)
+                            put("p_qty", event.foodQuantity)
+                            put("p_unit", event.unit)
+                            put("p_date", event.recordDate)
+                        })
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { android.util.Log.w("FoodLog", "Pending consumption retained", e) }
+                }
                 val foodLogs = mutableListOf<FoodLog>()
                 val pageSize = 500
                 var offset = 0L
@@ -72,12 +89,14 @@ object FoodLogRepository {
 
                 check(currentUserId() == userId)
 
-                foodLogDao.replaceAll(
-                    userId,
-                    foodLogs.map { it.toEntity(userId) }
-                )
-
-                true
+                database.withTransaction {
+                    foodLogDao.replaceAll(userId, foodLogs.map { it.toEntity(userId) })
+                    val confirmed = foodLogs.mapNotNull { it.foodLogEventId }.toSet()
+                    pending.filter { it.foodLogEventId in confirmed }.forEach {
+                        pendingDao.delete(it.foodLogEventId, userId)
+                    }
+                    pendingDao.getAll(userId).isEmpty()
+                }
 
             } catch (e: CancellationException) {
                 throw e
@@ -92,11 +111,14 @@ object FoodLogRepository {
         toExclusive: LocalDate
     ): List<FoodLog> {
 
-        return foodLogDao.between(
-            currentUserId(),
-            from.toString(),
-            toExclusive.toString()
-        ).map { it.toModel() }
+        val uid = currentUserId()
+        return database.withTransaction {
+            val saved = foodLogDao.between(uid, from.toString(), toExclusive.toString()).map { it.toModel() }
+            val ids = saved.mapNotNull { it.foodLogEventId }.toSet()
+            val pending = database.pendingConsumptionDao().between(uid, from.toString(), toExclusive.toString())
+                .filterNot { it.foodLogEventId in ids }.map { it.toModel() }
+            (saved + pending).sortedWith(compareByDescending<FoodLog> { it.date }.thenByDescending { it.createdAt.orEmpty() })
+        }
     }
 
     // Synchronise online, then read local records

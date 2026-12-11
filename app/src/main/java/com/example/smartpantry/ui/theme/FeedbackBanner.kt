@@ -34,6 +34,7 @@ internal fun FeedbackBanner(
     actionFailed: Boolean = false,
     actionLabel: String? = null,
     enabled: Boolean = true,
+    loading: Boolean = false,
     onAction: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
@@ -67,7 +68,20 @@ internal fun FeedbackBanner(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = accent)
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = accent,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = accent
+                        )
+                    }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
                         detail?.let {
@@ -76,7 +90,10 @@ internal fun FeedbackBanner(
                         }
                     }
                     if (actionLabel != null && !stackAction) {
-                        TextButton(onClick = onAction, enabled = enabled) { Text(actionLabel) }
+                        TextButton(
+                            onClick = onAction,
+                            enabled = enabled && !loading
+                        ) { Text(actionLabel) }
                     }
                 }
                 if (actionLabel != null && stackAction) {

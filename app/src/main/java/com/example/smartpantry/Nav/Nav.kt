@@ -193,6 +193,12 @@ fun AppNavHost(
     val owner=supabase.auth.currentUserOrNull()?.id
     val connection = rememberDeviceConnectivity()
     var wasOffline by remember(owner) { mutableStateOf(!connection.validated) }
+    LaunchedEffect(owner, connection.validated) {
+        if (owner != null && connection.validated) {
+            ingredientUserVm.refreshInventory()
+            foodLogVm.loadMonth()
+        }
+    }
     val shoppingOpen = currentRoute == "shopping_list"
     LaunchedEffect(owner, connection.validated, shoppingOpen) {
         if (owner == null) return@LaunchedEffect
@@ -370,7 +376,7 @@ fun AppNavHost(
                     onEditClick = { navController.navigate("edit_ingredient/$id") },
                     onAddInventoryClick = { _ -> navController.navigate("add_ingredient") },
                     onRecipeClick = { rId ->
-                            navController.navigate("community_post/${-rId}")
+                        navController.navigate("community_post/${-rId}")
 
                     },
                     ingredientVm = ingredientVm,
@@ -625,7 +631,7 @@ fun AppNavHost(
                         onSave = { profileViewModel.save(it) },
                         onChangeEmail = { newEmail -> profileViewModel.changeEmail(newEmail) },
                         onChangePassword = { navController.navigate("change_password") },
-                        onDeleteAccount = { /* TODO */ },
+                        onDeactivateAccount = { /* TODO */ },
                         onAvatarPicked = { uri -> profileViewModel.uploadAvatar(appContext.contentResolver, uri) },
                         onBack = { navController.popBackStack() }
                     )

@@ -43,6 +43,7 @@ fun WasteLogScreen(
  var deleting by remember { mutableStateOf<FoodLog?>(null) }
  var viewing by remember { mutableStateOf<FoodLog?>(null) }
 
+ LaunchedEffect(Unit) { vm.loadMonth() }
  val list = vm.shown
  val c = MaterialTheme.colorScheme
 
@@ -78,7 +79,7 @@ fun WasteLogScreen(
   }
  ) { pad ->
   PullToRefreshBox(
-   isRefreshing = vm.refreshing,
+   isRefreshing = vm.refreshing || vm.foodLogIsSyncing,
    onRefresh = { vm.refresh() },
    modifier = Modifier.fillMaxSize().padding(pad)
   ) {
@@ -88,11 +89,10 @@ fun WasteLogScreen(
     contentPadding = PaddingValues(18.dp, 8.dp, 18.dp, 124.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
    ) {
-    if (vm.foodLogIsOffline) {
-     item {
-      FoodLogOfflineBanner(vm)
-     }
+    item {
+     FoodLogOfflineBanner(vm)
     }
+
     // Month & Weekly selector + Analysis button
     item {
      val monday = remember { LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) }
@@ -159,15 +159,15 @@ fun WasteLogScreen(
        onClick = { vm.changeType(if (vm.typeFilter == "Consumed") "All" else "Consumed") },
        modifier = Modifier.weight(1f)
       )
-     SummaryCard(
-         title = "Wasted (${vm.period.lowercase()})",
-         mainValue = wastedRecords.totalText(),
-         subValue = "$wastedCostText · ${wastedRecords.size} entries",
-         isWasted = true,
-         selected = vm.typeFilter == "Wasted",
-         onClick = { vm.changeType(if (vm.typeFilter == "Wasted") "All" else "Wasted") },
-         modifier = Modifier.weight(1f)
-     )
+      SummaryCard(
+       title = "Wasted (${vm.period.lowercase()})",
+       mainValue = wastedRecords.totalText(),
+       subValue = "$wastedCostText · ${wastedRecords.size} entries",
+       isWasted = true,
+       selected = vm.typeFilter == "Wasted",
+       onClick = { vm.changeType(if (vm.typeFilter == "Wasted") "All" else "Wasted") },
+       modifier = Modifier.weight(1f)
+      )
 
      }
     }
@@ -375,46 +375,46 @@ fun WasteLogScreen(
  }
 
 
-viewing?.let { r ->
+ viewing?.let { r ->
 
- val foodLogHistory = vm.records
-  .filter {
-   it.foodName.trim().equals(
-    r.foodName.trim(),
-    ignoreCase = true
-   )
-  }
-  .sortedWith(
-   compareByDescending<FoodLog> { it.date }
-    .thenByDescending { it.createdAt.orEmpty() }
-    .thenByDescending { it.id ?: 0L }
-  )
-
- if (foodLogHistory.isNotEmpty()) {
-
-  FoodLogDetailScreen(
-   selected = foodLogHistory.first(),
-   history = foodLogHistory,
-   onBack = { viewing = null },
-   onEdit = { rec ->
-    viewing = null
-    onEdit(rec)
-   },
-   onDelete = { rec ->
-    deleting = rec
+  val foodLogHistory = vm.records
+   .filter {
+    it.foodName.trim().equals(
+     r.foodName.trim(),
+     ignoreCase = true
+    )
    }
-  )
+   .sortedWith(
+    compareByDescending<FoodLog> { it.date }
+     .thenByDescending { it.createdAt.orEmpty() }
+     .thenByDescending { it.id ?: 0L }
+   )
 
- } else {
+  if (foodLogHistory.isNotEmpty()) {
 
-  LaunchedEffect(r) {
-   viewing = null
+   FoodLogDetailScreen(
+    selected = foodLogHistory.first(),
+    history = foodLogHistory,
+    onBack = { viewing = null },
+    onEdit = { rec ->
+     viewing = null
+     onEdit(rec)
+    },
+    onDelete = { rec ->
+     deleting = rec
+    }
+   )
+
+  } else {
+
+   LaunchedEffect(r) {
+    viewing = null
+   }
   }
  }
-}
 
 
-deleting?.let { r ->
+ deleting?.let { r ->
   DeleteDialog(
    onConfirm = { vm.delete(r); deleting = null },
    onCancel = { deleting = null }
