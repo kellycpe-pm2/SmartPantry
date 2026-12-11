@@ -243,6 +243,8 @@ fun CommunityScreen(
         key = "androidx.lifecycle.ViewModelProvider.DefaultKey:com.example.smartpantry.viewmodel.CommunityViewModel"
     )
     val mine by vm.mine.collectAsState()
+    val catalogState by vm.catalog.collectAsState()
+    val detailState by vm.detail.collectAsState()
     val loading by vm.loading.collectAsState()
     val recipeLoading by recipeVm.isLoading.collectAsState()
     val busy by vm.busy.collectAsState()
@@ -337,7 +339,7 @@ fun CommunityScreen(
     var addIngredientOnOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(screen) { if (screen != "editor") addIngredientOnOpen = false }
     var requestId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
-    val detail by vm.detail.collectAsState()
+    val detail = detailState
     val detailIssue by vm.detailIssue.collectAsState()
     val deviceOffline = rememberDeviceConnectivity().offline
     val isOnline = !deviceOffline && isDeviceOnline(context)
@@ -425,8 +427,8 @@ fun CommunityScreen(
     }
     LaunchedEffect(screen, postId) {
         if (screen in listOf("detail", "reviews") && postId > 0L) {
-            vm.loadDetail(postId, keepVisible = screen == "reviews" &&
-                    (vm.detail.value?.get("post") as? JsonObject)?.long("id") == postId)
+            val existingPostId = (detailState?.get("post") as? JsonObject)?.long("id")
+            vm.loadDetail(postId, keepVisible = screen == "reviews" && existingPostId == postId)
         }
     }
 
@@ -484,7 +486,7 @@ fun CommunityScreen(
         personalDetailLoading = true
         try {
             val found = localPersonalRecipe
-            val catalogById = vm.catalog.value.associateBy { it.long("id") }
+            val catalogById = catalogState.associateBy { it.long("id") }
             personalDetailDraft = if (found != null) {
                 val ings = recipeVm.getIngredientsForRecipeOnce(recipeId)
                 RecipeDraft(
@@ -678,7 +680,6 @@ fun CommunityScreen(
                     }
                 }
             )
-            if (loading && !root) LinearProgressIndicator(Modifier.fillMaxWidth())
 
             com.example.smartpantry.ui.theme.DirectionalPage(
                 targetState = screen,
@@ -847,7 +848,9 @@ fun CommunityScreen(
                                 useRecipeMessageIsError = useRecipeFeedbackIsError
                             )
                         } else if (personalDetailLoading) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
                         } else {
                             RecipeDetailFeedback(FeedbackFailure.OTHER) { personalDetailRetry++ }
                         }
@@ -892,7 +895,7 @@ fun CommunityScreen(
                             localRec != null && current == null && deviceOffline -> {
                                 val match = matchByRecipeId[localRec.recipeId ?: -1L]
                                 val canUse = match != null && match.totalIngredients > 0 && match.missingIngredients.isEmpty()
-                                val catalogById = vm.catalog.value.associateBy { it.long("id") }
+                                val catalogById = catalogState.associateBy { it.long("id") }
                                 var localIngs by remember(localRec.recipeId, offlineDetailIngredients) {
                                     mutableStateOf(
                                         offlineDetailIngredients.map { ing ->
@@ -1914,7 +1917,7 @@ private fun RecipeEditor(
     var resolvingIngredient by rememberSaveable { mutableIntStateOf(-1) }
     var pickingIngredient by rememberSaveable { mutableStateOf(initialAddIngredient) }
     var ingredientQuery by rememberSaveable { mutableStateOf("") }
-    var ingredientExpanded by rememberSaveable { mutableStateOf(true) }
+    var ingredientExpanded by rememberSaveable { mutableStateOf(false) }
     var selectedIngredient by rememberSaveable { mutableLongStateOf(0L) }
     var ingredientName by rememberSaveable { mutableStateOf("") }
     var ingredientQuantity by rememberSaveable { mutableStateOf("1") }
@@ -1939,7 +1942,7 @@ private fun RecipeEditor(
     LaunchedEffect(ingredientPickerReturned) {
         if (ingredientPickerReturned) {
             pickingIngredient = true
-            ingredientExpanded = true
+            ingredientExpanded = false
             onIngredientPickerReopened()
             vm.reloadIngredientPicker()
         }
@@ -1991,9 +1994,10 @@ private fun RecipeEditor(
                     .stripTrailingZeros()
                     .toPlainString()
             } else {
-                ing.quantity.trim()
+                "1"
             }
             ing.copy(
+                name = ing.name.trim(),
                 quantity = cleanQty,
                 unit = canonicalUnit
             )
@@ -2007,6 +2011,8 @@ private fun RecipeEditor(
             formSectionError = "Connect to the internet and try again."
             return
         }
+        pickingIngredient = false
+        ingredientExpanded = false
         localSubmitting = true
         val resolvedId = when {
             draft.recipeId != 0L -> draft.recipeId
@@ -2586,7 +2592,7 @@ private fun RecipeEditor(
                                         ingredientUnit = UnitConversionHelper.canonicalUnitName(row.unit)
                                         ingredientImage = ""
                                         fieldError = ""
-                                        ingredientExpanded = true
+                                        ingredientExpanded = false
                                         pickingIngredient = true
                                     }) { Text("Match") }
                                 }
@@ -2606,7 +2612,7 @@ private fun RecipeEditor(
                 draft.ingredients.forEachIndexed { index, row ->
                     val normUnit = UnitConversionHelper.canonicalUnitName(row.unit)
                     val hasConflict = row.name in conflictNames
-                    key("${row.id}_${row.name}_$index") {
+                    key("${row.id}_$index") {
                         SwipeToDeleteDraftIngredientRow(
                             onDelete = {
                                 ingredientSectionError = ""
@@ -2646,7 +2652,7 @@ private fun RecipeEditor(
                                         ingredientUnit = normUnit
                                         ingredientImage = row.image
                                         fieldError = ""
-                                        ingredientExpanded = true
+                                        ingredientExpanded = false
                                         pickingIngredient = true
                                     }) { Icon(Icons.Default.Edit, "Edit ${row.name}", Modifier.size(19.dp)) }
                                     IconButton(onClick = {
@@ -2674,7 +2680,7 @@ private fun RecipeEditor(
                         ingredientQuantity = "1"
                         ingredientUnit = "pcs"
                         fieldError = ""
-                        ingredientExpanded = true
+                        ingredientExpanded = false
                         pickingIngredient = true
                     },
                     enabled = !busy && !uploadingVideo && !scanningRecipeImage,
@@ -3010,17 +3016,27 @@ private fun RecipeEditor(
         confirmButton = { TextButton(onClick = { photoError = "" }) { Text("OK") } }
     )
     if (pickingIngredient) {
-        ModalBottomSheet(onDismissRequest = { pickingIngredient = false }) {
+        var unitMenuOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(pickingIngredient) {
+            if (!pickingIngredient) unitMenuOpen = false
+        }
+        ModalBottomSheet(onDismissRequest = {
+            unitMenuOpen = false
+            ingredientExpanded = false
+            pickingIngredient = false
+            editingIngredient = -1
+            resolvingIngredient = -1
+        }) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    if (editingIngredient >= 0) "Edit ingredient" else "Add ingredient",
+                    if (editingIngredient in draft.ingredients.indices) "Edit ingredient" else "Add ingredient",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -3044,7 +3060,7 @@ private fun RecipeEditor(
                         )
                     }
                 }
-                if (editingIngredient < 0) {
+                if (editingIngredient !in draft.ingredients.indices) {
                     com.example.smartpantry.ui.theme.IngredientPickerField(
                         query = ingredientQuery,
                         onQuery = {
@@ -3077,7 +3093,7 @@ private fun RecipeEditor(
                                     ingredientName = row.str("name")
                                     ingredientQuery = ingredientName
                                     ingredientImage = row.str("image")
-                                    if (resolvingIngredient < 0) {
+                                    if (resolvingIngredient !in draft.unresolved.indices) {
                                         val nextUnit = UnitConversionHelper.canonicalUnitName(row.str("unit"))
                                             .takeIf { it in recipeUnits } ?: "pcs"
                                         val prevUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
@@ -3100,8 +3116,9 @@ private fun RecipeEditor(
                         },
                         onCustom = {
                             vm.clearError()
-                            pickingIngredient = false
+                            unitMenuOpen = false
                             ingredientExpanded = false
+                            pickingIngredient = false
                             onCreateCustomIngredient(ingredientQuery.trim().take(50))
                         },
                         thumbnail = { choice ->
@@ -3118,7 +3135,7 @@ private fun RecipeEditor(
                     val (unitQtyPreview, unitQtyLabel) = resolveIngredientUnitQuantity(selectedCatalogRow, ingredientUnit)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Selected: $ingredientName", fontWeight = FontWeight.Bold)
-                        if (unitQtyPreview != null && unitQtyLabel != null) {
+                        if (unitQtyPreview != null && unitQtyLabel != null && unitQtyPreview.isFinite()) {
                             Text(
                                 "Unit weight: 1 pcs = ${BigDecimal.valueOf(unitQtyPreview).stripTrailingZeros().toPlainString()} $unitQtyLabel",
                                 style = MaterialTheme.typography.bodySmall,
@@ -3147,7 +3164,6 @@ private fun RecipeEditor(
                             .heightIn(min = 56.dp),
                         shape = RoundedCornerShape(12.dp)
                     )
-                    var unitMenuOpen by remember { mutableStateOf(false) }
                     val selectUnit: (String) -> Unit = { nextRawUnit ->
                         val prevCanonical = UnitConversionHelper.canonicalUnitName(ingredientUnit)
                         val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
@@ -3165,8 +3181,10 @@ private fun RecipeEditor(
                         ingredientUnit = nextCanonical
                     }
                     ExposedDropdownMenuBox(
-                        expanded = unitMenuOpen && !busy,
-                        onExpandedChange = { if (!busy) unitMenuOpen = it },
+                        expanded = unitMenuOpen && !busy && pickingIngredient,
+                        onExpandedChange = { open ->
+                            if (!busy && pickingIngredient) unitMenuOpen = open
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         OutlinedTextField(
@@ -3182,11 +3200,13 @@ private fun RecipeEditor(
                                 .heightIn(min = 56.dp),
                             shape = RoundedCornerShape(12.dp),
                             trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = unitMenuOpen && !busy)
+                                ExposedDropdownMenuDefaults.TrailingIcon(
+                                    expanded = unitMenuOpen && !busy && pickingIngredient
+                                )
                             }
                         )
                         ExposedDropdownMenu(
-                            expanded = unitMenuOpen && !busy,
+                            expanded = unitMenuOpen && !busy && pickingIngredient,
                             onDismissRequest = { unitMenuOpen = false }
                         ) {
                             recipeUnits.forEach { option ->
@@ -3210,14 +3230,19 @@ private fun RecipeEditor(
                     onClick = {
                         val canonicalPickedUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
                         val processedValue = ingredientQuantity.trim().replace(',', '.').toDoubleOrNull()
+                            ?.takeIf { it.isFinite() }
+                        val validEditIndex = editingIngredient.takeIf { it in draft.ingredients.indices } ?: -1
+                        val validResolveIndex = resolvingIngredient.takeIf { it in draft.unresolved.indices } ?: -1
+
                         val duplicate = draft.ingredients.firstOrNull {
                             it.id == selectedIngredient &&
                                     UnitConversionHelper.canonicalUnitName(it.unit) == canonicalPickedUnit
                         } ?: draft.ingredients.firstOrNull { it.id == selectedIngredient }
 
-                        val combined = if (resolvingIngredient >= 0 && duplicate != null && processedValue != null) {
+                        val combined = if (validResolveIndex >= 0 && duplicate != null && processedValue != null) {
                             val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, canonicalPickedUnit)
                             UnitConversionHelper.convert(processedValue, canonicalPickedUnit, duplicate.unit, w, wu)
+                                ?.takeIf { it.isFinite() }
                                 ?.let { duplicate.quantity.toBigDecimalOrNull()?.add(BigDecimal.valueOf(it)) }
                         } else null
 
@@ -3231,8 +3256,9 @@ private fun RecipeEditor(
                         fieldError = when {
                             selectedIngredient == 0L -> "Select an ingredient."
                             blockedByDiet -> DietaryCheckHelper.errorText(dietaryMode, ingredientName)
+                            processedValue == null -> "Enter a valid quantity."
                             quantityError != null -> quantityError
-                            editingIngredient < 0 && duplicate != null && resolvingIngredient < 0 ->
+                            validEditIndex < 0 && duplicate != null && validResolveIndex < 0 ->
                                 "Already in this recipe. Edit its existing quantity."
                             combined != null ->
                                 quantityInputProblem(combined.stripTrailingZeros().toPlainString(), duplicate?.unit ?: canonicalPickedUnit, 1_000_000.0).orEmpty()
@@ -3260,19 +3286,26 @@ private fun RecipeEditor(
                                         it
                                     }
                                 }
-                                editingIngredient >= 0 -> draft.ingredients.mapIndexed { i, old ->
-                                    if (i == editingIngredient) row else old
+                                validEditIndex >= 0 -> draft.ingredients.mapIndexed { i, old ->
+                                    if (i == validEditIndex) row else old
                                 }
                                 else -> draft.ingredients + row
                             }
                             ingredientSectionError = ""
+                            unitMenuOpen = false
+                            ingredientExpanded = false
                             vm.editDraft(
                                 draft.copy(
                                     ingredients = ingredients,
-                                    unresolved = draft.unresolved.filterIndexed { i, _ -> i != resolvingIngredient }
+                                    unresolved = if (validResolveIndex >= 0) {
+                                        draft.unresolved.filterIndexed { i, _ -> i != validResolveIndex }
+                                    } else {
+                                        draft.unresolved
+                                    }
                                 )
                             )
                             pickingIngredient = false
+                            editingIngredient = -1
                             resolvingIngredient = -1
                         }
                     },
@@ -3280,7 +3313,7 @@ private fun RecipeEditor(
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text(if (editingIngredient >= 0) "Save ingredient" else "Add ingredient") }
+                ) { Text(if (editingIngredient in draft.ingredients.indices) "Save ingredient" else "Add ingredient") }
             }
         }
     }
