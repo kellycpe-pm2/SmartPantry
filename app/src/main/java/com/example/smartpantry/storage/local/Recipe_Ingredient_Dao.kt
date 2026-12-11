@@ -68,4 +68,7 @@ interface Recipe_IngredientDao {
         deleteById(oldId)
         insert(newEntity)
     }
+
+    @Query("SELECT * FROM recipe_ingredient WHERE syncState = 'pending_delete'")
+    suspend fun getPendingDeletes(): List<RecipeIngredientEntity>
 }

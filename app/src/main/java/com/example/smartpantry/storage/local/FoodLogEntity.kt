@@ -51,7 +51,10 @@ data class FoodLogEntity(
     val isAuto: Boolean = false,
 
     @ColumnInfo(name = "food_log_created_at")
-    val foodLogCreatedAt: String? = null
+    val foodLogCreatedAt: String? = null,
+
+    @ColumnInfo(name = "food_log_event_id")
+    val foodLogEventId: String? = null
 )
 
 
@@ -68,7 +71,8 @@ fun FoodLogEntity.toModel() = FoodLog(
     foodLogCostSource = foodLogCostSource,
     ingredientUserId = ingredientUserId,
     isAuto = isAuto,
-    createdAt = foodLogCreatedAt
+    createdAt = foodLogCreatedAt,
+    foodLogEventId = foodLogEventId
 )
 
 
@@ -87,6 +91,7 @@ fun FoodLog.toEntity(userId: String) = FoodLogEntity(
     foodLogCostSource = foodLogCostSource,
     ingredientUserId = ingredientUserId,
     isAuto = isAuto,
-    foodLogCreatedAt = createdAt
+    foodLogCreatedAt = createdAt,
+    foodLogEventId = foodLogEventId
 )
 

@@ -53,6 +53,7 @@ internal fun CommunityPostCard(
 ) {
  val c = MaterialTheme.colorScheme
  if (compact) {
+  val isPublished = row.flag("published")
   Surface(
    Modifier
     .fillMaxWidth()
@@ -73,19 +74,16 @@ internal fun CommunityPostCard(
      Text(row.str("description"), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, color = c.onSurfaceVariant)
      Text(String.format(java.util.Locale.US, "★ %.1f", row.number("rating")) + " · " + row.str("author", "You"), style = MaterialTheme.typography.labelSmall, color = c.primary)
     }
-    if (row["showFavourite"]?.jsonPrimitive?.booleanOrNull != false && row.flag("published")) {
-     IconButton(onClick = onFavourite, enabled = !busy) {
-      Icon(Icons.Default.Bookmark, "Remove favourite", tint = c.primary)
-     }
-    } else {
-     Surface(shape = RoundedCornerShape(8.dp), color = c.surfaceContainerLow) {
-      Text(
-       if (row.flag("published")) "Published" else "Private",
-       Modifier.padding(7.dp, 4.dp),
-       style = MaterialTheme.typography.labelSmall,
-       color = c.primary
-      )
-     }
+    Surface(
+     shape = RoundedCornerShape(8.dp),
+     color = if (isPublished) c.primaryContainer else c.surfaceContainerLow
+    ) {
+     Text(
+      if (isPublished) "Published" else "Private",
+      Modifier.padding(7.dp, 4.dp),
+      style = MaterialTheme.typography.labelSmall,
+      color = c.primary
+     )
     }
    }
   }

@@ -89,7 +89,10 @@ fun FoodLogAnalysisScreen(vm: FoodLogViewModel, onBack: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {                      // period (always valid)
             listOf(7, 30, 90).forEach { FilterChip(vm.days == it, { vm.loadAnalysis(it) }, { Text("$it days") }) }
         }
-        FoodLogOfflineBanner(vm)
+        FoodLogOfflineBanner(
+            vm = vm,
+            isAnalysis = true
+        )
 
 
         val wastedRecords = vm.wasted()

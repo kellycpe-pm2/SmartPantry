@@ -33,6 +33,10 @@ fun IngredientAiAssistantDialog(
 ) {
     val scheme = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val suggestion = state.aiSuggestion
+    val hasIngredient = state.ingredientName.isNotBlank() ||
+            !(suggestion?.normalizedName.isNullOrBlank())
+    val canApply = !state.aiLoading && suggestion != null && hasIngredient
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -80,7 +84,7 @@ fun IngredientAiAssistantDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            state.ingredientName.ifBlank { "New ingredient" },
+                            state.ingredientName.ifBlank { "No ingredient" },
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                             maxLines = 1,
@@ -187,7 +191,6 @@ fun IngredientAiAssistantDialog(
                             }
                         }
                     } else {
-                        val suggestion = state.aiSuggestion
                         if (suggestion == null) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -205,7 +208,7 @@ fun IngredientAiAssistantDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        "Tap Generate below to automatically populate category, default unit quantity, measurement unit, estimated shelf life, and storage notes.",
+                                        "Tap Generate below to automatically populate category, reference unit quantity, measurement unit, estimated shelf life, and storage notes.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onSurfaceVariant
                                     )
@@ -229,7 +232,7 @@ fun IngredientAiAssistantDialog(
                                         color = scheme.primary
                                     )
                                     Text(
-                                        suggestion.normalizedName,
+                                        suggestion.normalizedName.ifBlank { "No ingredient" },
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -254,9 +257,9 @@ fun IngredientAiAssistantDialog(
                                 )
                                 MetricChipCard(
                                     icon = Icons.Default.Scale,
-                                    label = "Unit qty",
+                                    label = "Unit qty (ref)",
                                     value = "$qtyLabel ${suggestion.unit}",
-                                    modifier = Modifier.weight(0.9f)
+                                    modifier = Modifier.weight(0.95f)
                                 )
                                 MetricChipCard(
                                     icon = Icons.Default.Schedule,
@@ -265,6 +268,12 @@ fun IngredientAiAssistantDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+
+                            Text(
+                                text = "Quantity is just a reference and may differ from your actual pack or batch.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.onSurfaceVariant
+                            )
 
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -292,13 +301,12 @@ fun IngredientAiAssistantDialog(
                                     )
 
                                     Text(
-                                        text = "Estimated total cost for $qtyLabel ${suggestion.unit}. Actual purchase prices may vary.",
+                                        text = "Estimated total cost for reference quantity $qtyLabel ${suggestion.unit}. Actual purchase prices may vary.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = scheme.onPrimaryContainer
                                     )
                                 }
                             }
-
 
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -339,6 +347,15 @@ fun IngredientAiAssistantDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = scheme.onSurfaceVariant
                             )
+
+                            if (!hasIngredient) {
+                                Text(
+                                    "No ingredient detected — cannot apply suggestions.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.error
+                                )
+                            }
                         }
                     }
                 }
@@ -358,13 +375,13 @@ fun IngredientAiAssistantDialog(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (state.aiSuggestion == null) "Generate" else "Regenerate")
+                        Text(if (suggestion == null) "Generate" else "Regenerate")
                     }
 
-                    if (state.aiSuggestion != null) {
+                    if (suggestion != null) {
                         Button(
                             onClick = onApply,
-                            enabled = !state.aiLoading,
+                            enabled = canApply,
                             modifier = Modifier
                                 .weight(1.2f)
                                 .heightIn(min = 48.dp),

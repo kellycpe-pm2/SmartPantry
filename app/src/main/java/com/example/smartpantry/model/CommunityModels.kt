@@ -68,7 +68,7 @@ data class RecipeDraft(
             val q = row.quantity.toDoubleOrNull()
             if (q == null || !q.isFinite() || q <= 0 || q > 1000000) return "Enter a positive quantity for ${row.name}."
             if (row.unit !in recipeUnits) return "Choose a unit for ${row.name}."
-            if (row.unit in listOf("pcs") && q % 1 != 0.0) return "Use a whole number for ${row.name}."
+            if (java.math.BigDecimal.valueOf(q).stripTrailingZeros().scale() > 3) return "Use up to 3 decimal places for ${row.name}."
         }
         if(stepTimers.isNotEmpty() && (stepTimers.size!=steps.size || stepTimers.any{it!=null && it !in 1..86400}))return "Set each enabled step timer to 1 second–24 hours, or turn it off."
         if (steps.size !in 1..30 || steps.any { it.trim().length !in 1..500 }) return "Add 1–30 steps, each with 1–500 characters."

@@ -413,7 +413,7 @@ internal fun CommunityHub(
                             singleLine = true,
                             placeholder = {
                                 Text(
-                                    text = "Search recipes & ingredients",
+                                    text = "Search recipes",
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -714,7 +714,7 @@ internal fun CommunityHub(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .zIndex(25f)
-                .padding(start = 16.dp, end = 88.dp, bottom = 148.dp)
+                .padding(start = 16.dp, end = 88.dp, bottom = 84.dp)
                 .navigationBarsPadding()
         ) {
             SpRecipeToastBanner(

@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Calendar
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 private const val BATCH_DONE_EPSILON = 1e-4
@@ -273,11 +274,11 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         location: String,
         expiredDate: Long,
         userId: String? = null,
-        ingredientUserPurchaseCost: Double? = null
+        ingredientUserPurchaseCost: Double? = null,
+        durationDays: Int? = null
     ): String? {
-        ingredientId?.let {
-            if (it == 0L) return "Please select an ingredient."
-        }
+        val resolvedId = ingredientId ?: return "Please select an ingredient."
+        if (resolvedId == 0L) return "Please select an ingredient."
 
         if (!qty.isFinite() || qty <= BATCH_DONE_EPSILON)
             return "Quantity must be greater than 0."
@@ -288,37 +289,36 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         if (location.isBlank())
             return "Storage location is required."
 
+        if (durationDays != null && (durationDays < 0 || durationDays > 3650))
+            return "Duration must be between 0 and 3650 days."
+
         if (ingredientUserPurchaseCost != null &&
-            (!ingredientUserPurchaseCost.isFinite() ||
-                    ingredientUserPurchaseCost < 0.0)
+            (!ingredientUserPurchaseCost.isFinite() || ingredientUserPurchaseCost < 0.0)
         ) {
             return "Purchase cost must be a valid non-negative amount."
         }
 
-        val ingredientUserUnitPrice =
-            ingredientUserPurchaseCost?.div(qty)
+        val cleanUnit = unit.trim()
+        val cleanLocation = location.trim()
 
-        if (ingredientUserUnitPrice?.isFinite() == false)
+        val ingredientUserUnitPrice = ingredientUserPurchaseCost?.div(qty)
+        if (ingredientUserUnitPrice != null && !ingredientUserUnitPrice.isFinite())
             return "Invalid unit price."
 
         val activeUid = currentUserId() ?: userId
 
         val newItem = IngredientUser(
-            ingredientId = ingredientId,
+            ingredientId = resolvedId,
             quantity = qty,
-            quantityUnit = unit.trim(),
-            locationStorage = location.trim(),
+            quantityUnit = cleanUnit,
+            locationStorage = cleanLocation,
             expiredDate = expiredDate,
             userId = activeUid,
             ingredientUserUnitPrice = ingredientUserUnitPrice,
-            ingredientUserPriceUnit =
-                if (ingredientUserUnitPrice != null)
-                    unit.trim()
-                else null
+            ingredientUserPriceUnit = if (ingredientUserUnitPrice != null) cleanUnit else null
         )
 
         _stagedItems.update { it + newItem }
-
         return null
     }
 
@@ -940,7 +940,21 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
-
+private fun validateExpiryDaysFromMillis(expiredDate: Long): String? {
+    if (expiredDate <= 0L) return null
+    val startOfToday = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val diffDays = TimeUnit.MILLISECONDS.toDays(expiredDate - startOfToday)
+    return when {
+        diffDays < 0L -> "Expiry duration cannot be less than 0 days (< 0)."
+        diffDays > 3650L -> "Expiry duration cannot be greater than 3650 days (> 3650)."
+        else -> null
+    }
+}
 private fun isDeviceOnline(context: android.content.Context): Boolean {
     val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
     val network = cm.activeNetwork ?: return false

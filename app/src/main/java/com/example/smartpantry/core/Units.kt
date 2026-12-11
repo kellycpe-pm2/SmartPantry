@@ -2,12 +2,12 @@ package com.example.smartpantry.core
 
 import com.example.smartpantry.model.Ingredient
 
-val ALL_UNITS = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")
+val ALL_UNITS = listOf("g", "kg", "mL", "L", "pcs")
 
 fun allowedUnits(defaultUnit: String?): List<String> = when (defaultUnit?.trim()?.lowercase()) {
     "g", "kg" -> listOf("g", "kg")
     "ml", "l" -> listOf("mL", "L")
-    "pcs", "pc", "piece", "bag", "carton", "bunch" -> listOf("pcs", "bag", "carton", "bunch")
+    "pcs", "pc", "piece"-> listOf("pcs")
     else -> ALL_UNITS
 }
 

@@ -1,6 +1,14 @@
 package com.example.smartpantry.Screen.InventoryUI
 
 import android.app.DatePickerDialog
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -31,17 +39,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Ai.IngredientAiPriceCache
-import com.example.smartpantry.Screen.IngredientUI.CommunityAlignedIngredientValidator
-import com.example.smartpantry.Screen.IngredientUI.SpPillBadge
-import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
-import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
 import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
-import com.example.smartpantry.model.quantityText
+import com.example.smartpantry.Screen.IngredientUI.CommunityAlignedIngredientValidator
+import com.example.smartpantry.Screen.IngredientUI.SpBottomToastBanner
+import com.example.smartpantry.Screen.IngredientUI.SpPillBadge
+import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
+import com.example.smartpantry.Screen.IngredientUI.SpRecipeStyleSnackbar
+import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
 import com.example.smartpantry.model.Ingredient
+import com.example.smartpantry.model.quantityText
 import com.example.smartpantry.storage.remote.supabase
 import com.example.smartpantry.viewmodel.IngredientUserViewModel
 import com.example.smartpantry.viewmodel.IngredientViewModel
@@ -54,6 +65,15 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+private fun hasInternetConnection(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return false
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -90,11 +110,20 @@ fun AddInventoryFlowScreen(
     var editingIngredient by remember { mutableStateOf<Ingredient?>(null) }
     var deleteConfirmIngredient by remember { mutableStateOf<Ingredient?>(null) }
     var publishConfirmTarget by remember { mutableStateOf<Pair<Ingredient, Boolean>?>(null) }
+    var offlinePublishDialog by remember { mutableStateOf<String?>(null) }
 
     val currentUserId: String = remember { supabase.auth.currentUserOrNull()?.id ?: "" }
+    val isOnline = remember(context) { hasInternetConnection(context) }
 
     val goToCreateIngredient: () -> Unit = {
         onCreateFullIngredientClick?.invoke()
+    }
+
+    LaunchedEffect(successMessage) {
+        if (successMessage != null) {
+            delay(3000L)
+            successMessage = null
+        }
     }
 
     DisposableEffect(Unit) {
@@ -109,6 +138,7 @@ fun AddInventoryFlowScreen(
             editingIngredient = null
             deleteConfirmIngredient = null
             publishConfirmTarget = null
+            offlinePublishDialog = null
             stagedItems.toList().forEach { vm.removeStagedItem(it) }
         }
     }
@@ -163,35 +193,41 @@ fun AddInventoryFlowScreen(
                 vm.refreshData()
                 ingredientVm.refreshIngredients(force = true)
                 successMessage = message
-                snackbarHostState.showSnackbar(message)
             } catch (e: Exception) {
+                snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar("Failed to update: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
     }
 
     val performTogglePublish: (Ingredient, Boolean) -> Unit = { target, makePublic ->
-        coroutineScope.launch {
-            try {
-                val updated = target.copy(isPublish = makePublic)
-                if (onTogglePublish != null) {
-                    onTogglePublish(updated, makePublic)
-                } else if (onUpdateIngredient != null) {
-                    onUpdateIngredient(updated)
-                } else {
-                    updated.ingredientId?.let { id ->
-                        ingredientVm.updateIngredient(id, updated)
+        if (makePublic && !hasInternetConnection(context)) {
+            offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+        } else {
+            coroutineScope.launch {
+                try {
+                    val updated = target.copy(isPublish = makePublic)
+                    if (onTogglePublish != null) {
+                        onTogglePublish(updated, makePublic)
+                    } else if (onUpdateIngredient != null) {
+                        onUpdateIngredient(updated)
+                    } else {
+                        updated.ingredientId?.let { id ->
+                            ingredientVm.updateIngredient(id, updated)
+                        }
                     }
+                    delay(250)
+                    vm.refreshData()
+                    ingredientVm.refreshIngredients(force = true)
+                    successMessage = if (makePublic) {
+                        "\"${target.ingredientName}\" is now published to community."
+                    } else {
+                        "\"${target.ingredientName}\" is now private."
+                    }
+                } catch (e: Exception) {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar("Failed to change visibility: ${e.localizedMessage ?: "Unknown error"}")
                 }
-                delay(250)
-                vm.refreshData()
-                ingredientVm.refreshIngredients(force = true)
-                val msg = if (makePublic) "\"${target.ingredientName}\" is now published to community."
-                else "\"${target.ingredientName}\" is now private."
-                successMessage = msg
-                snackbarHostState.showSnackbar(msg)
-            } catch (e: Exception) {
-                snackbarHostState.showSnackbar("Failed to change visibility: ${e.localizedMessage ?: "Unknown error"}")
             }
         }
     }
@@ -241,6 +277,7 @@ fun AddInventoryFlowScreen(
                         ingredientVm.refreshIngredients(force = true)
                         successMessage = "Permanently deleted \"${target.ingredientName}\"."
                     } catch (e: Exception) {
+                        snackbarHostState.currentSnackbarData?.dismiss()
                         snackbarHostState.showSnackbar("Failed to delete: ${e.localizedMessage ?: "Unknown error"}")
                     } finally {
                         pendingDeleteIds = pendingDeleteIds - id
@@ -250,9 +287,28 @@ fun AddInventoryFlowScreen(
         }
     }
 
+    if (offlinePublishDialog != null) {
+        AlertDialog(
+            onDismissRequest = { offlinePublishDialog = null },
+            icon = { Icon(Icons.Default.WifiOff, null, tint = palette.dangerFg) },
+            title = { Text("Cannot Publish Offline", fontWeight = FontWeight.Bold) },
+            text = { Text(offlinePublishDialog.orEmpty()) },
+            confirmButton = {
+                TextButton(onClick = { offlinePublishDialog = null }) {
+                    Text("OK", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    val hasActiveSnackbar = snackbarHostState.currentSnackbarData != null
+    val hasVisibleToast = !hasActiveSnackbar && !successMessage.isNullOrBlank()
+    val hasBottomSaveBar = stagedItems.isNotEmpty()
+    val overlayBottomPadding = if (hasBottomSaveBar) 88.dp else 16.dp
+    val saveBarBottomPadding = if (hasActiveSnackbar || hasVisibleToast) 84.dp else 12.dp
+
     Scaffold(
         containerColor = cs.background,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             SmartPantrySectionHeader(
                 title = "Select Ingredients",
@@ -275,7 +331,7 @@ fun AddInventoryFlowScreen(
             )
         },
         bottomBar = {
-            if (stagedItems.isNotEmpty()) {
+            if (hasBottomSaveBar) {
                 Surface(
                     shadowElevation = 10.dp,
                     color = cs.surface,
@@ -285,17 +341,13 @@ fun AddInventoryFlowScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp, vertical = saveBarBottomPadding)
                     ) {
                         SpPrimaryGradientButton(
                             text = "Save ${stagedItems.size} ${if (stagedItems.size == 1) "item" else "items"} to pantry",
                             icon = Icons.Default.Check,
                             onClick = {
-                                val count = stagedItems.size
                                 vm.saveAllToInventory()
-                                coroutineScope.launch {
-                                    snackbarHostState.showSnackbar("Saved $count ${if (count == 1) "item" else "items"} to pantry!")
-                                }
                                 onBackClick()
                             }
                         )
@@ -304,542 +356,548 @@ fun AddInventoryFlowScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(cs.background)
                 .padding(innerPadding)
         ) {
-            if (isLoading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = cs.primary,
-                    trackColor = cs.surfaceVariant
-                )
-            }
-
-            successMessage?.let { msg ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.successBg,
-                    border = BorderStroke(1.dp, palette.successFg.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = palette.successFg,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = msg,
-                            color = palette.successFg,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = { successMessage = null },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dismiss success message",
-                                tint = palette.successFg,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (isLoading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = cs.primary,
+                        trackColor = cs.surfaceVariant
+                    )
                 }
-            }
 
-            PullToRefreshBox(
-                isRefreshing = isRefreshing || isLoading,
-                onRefresh = onRefresh,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 110.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing || isLoading,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    item(span = { GridItemSpan(2) }) {
-                        Text(
-                            text = "Tap to add batch · Long-press any ingredient to view details",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant
-                        )
-                    }
-
-                    item(span = { GridItemSpan(2) }) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it.take(80) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            placeholder = {
-                                Text(
-                                    "Search ingredient catalog...",
-                                    color = cs.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Default.Search, null, tint = cs.onSurfaceVariant) },
-                            trailingIcon = if (searchQuery.isNotBlank()) ({
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Default.Close, "Clear search", tint = cs.onSurfaceVariant)
-                                }
-                            }) else null,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = cs.surface,
-                                unfocusedContainerColor = cs.surface,
-                                focusedBorderColor = cs.primary,
-                                unfocusedBorderColor = cs.outlineVariant
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 110.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item(span = { GridItemSpan(2) }) {
+                            Text(
+                                text = "Tap to add batch · Long-press any ingredient to view details",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
                             )
-                        )
-                    }
-
-                    item(span = { GridItemSpan(2) }) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("All", "Published", "Private").forEach { tab ->
-                                    val active = visFilter == tab
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (active) palette.accentChipBg else cs.surface,
-                                        border = BorderStroke(1.dp, if (active) cs.primary else cs.outlineVariant),
-                                        modifier = Modifier.clickable { visFilter = tab }
-                                    ) {
-                                        Text(
-                                            text = tab,
-                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (active) palette.accentChipFg else cs.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (onCreateFullIngredientClick != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = cs.surfaceVariant,
-                                    border = BorderStroke(1.dp, cs.outlineVariant),
-                                    modifier = Modifier.clickable(onClick = goToCreateIngredient)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                                        Text(
-                                            text = "New",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = cs.primary
-                                        )
-                                    }
-                                }
-                            }
                         }
-                    }
 
-                    if (searchQuery.isNotBlank() && !exactMatchExists && onCreateFullIngredientClick != null) {
                         item(span = { GridItemSpan(2) }) {
-                            Surface(
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it.take(80) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        "Search ingredient catalog...",
+                                        color = cs.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Search, null, tint = cs.onSurfaceVariant) },
+                                trailingIcon = if (searchQuery.isNotBlank()) ({
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, "Clear search", tint = cs.onSurfaceVariant)
+                                    }
+                                }) else null,
                                 shape = RoundedCornerShape(16.dp),
-                                color = cs.primaryContainer.copy(alpha = 0.65f),
-                                border = BorderStroke(1.dp, cs.primary),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(onClick = goToCreateIngredient)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(Icons.Default.AddCircleOutline, null, tint = cs.onPrimaryContainer)
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Create \"${searchQuery.trim()}\"",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = cs.onPrimaryContainer
-                                        )
-                                        Text(
-                                            text = "Open ingredient creation screen",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = cs.onPrimaryContainer.copy(alpha = 0.8f)
-                                        )
-                                    }
-                                    Icon(Icons.Default.ChevronRight, null, tint = cs.onPrimaryContainer)
-                                }
-                            }
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = cs.surface,
+                                    unfocusedContainerColor = cs.surface,
+                                    focusedBorderColor = cs.primary,
+                                    unfocusedBorderColor = cs.outlineVariant
+                                )
+                            )
                         }
-                    }
 
-                    if (stagedItems.isNotEmpty()) {
                         item(span = { GridItemSpan(2) }) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = cs.surfaceVariant,
-                                border = BorderStroke(1.dp, cs.primary),
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Added in this session (${stagedItems.size})",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = cs.primary
-                                        )
-                                        Text(
-                                            text = "Tap Save below",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = cs.onSurfaceVariant
-                                        )
-                                    }
-                                    stagedItems.forEach { staged ->
-                                        val ing = allIngredients.find { it.ingredientId == staged.ingredientId }
-                                        val expLabel = if (staged.expiredDate > 0L) {
-                                            val dLeft = TimeUnit.MILLISECONDS.toDays(
-                                                staged.expiredDate - System.currentTimeMillis()
-                                            ).coerceAtLeast(0L)
-                                            " · ${dLeft}d"
-                                        } else ""
-
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("All", "Published", "Private").forEach { tab ->
+                                        val active = visFilter == tab
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
-                                            color = cs.surface,
-                                            border = BorderStroke(1.dp, cs.outlineVariant),
-                                            modifier = Modifier.fillMaxWidth()
+                                            color = if (active) palette.accentChipBg else cs.surface,
+                                            border = BorderStroke(1.dp, if (active) cs.primary else cs.outlineVariant),
+                                            modifier = Modifier.clickable { visFilter = tab }
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = ing?.ingredientName ?: "Ingredient",
-                                                        fontWeight = FontWeight.Bold,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = cs.onSurface
-                                                    )
-                                                    Text(
-                                                        text = "${quantityText(staged.quantity ?: 0.0)} ${staged.quantityUnit.orEmpty()} · ${staged.locationStorage.orEmpty()}$expLabel",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = cs.onSurfaceVariant
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = {
-                                                        vm.removeStagedItem(staged)
-                                                        coroutineScope.launch {
-                                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                                            val result = snackbarHostState.showSnackbar(
-                                                                message = "Removed \"${ing?.ingredientName ?: "item"}\" from batch",
-                                                                actionLabel = "Undo",
-                                                                duration = SnackbarDuration.Short
-                                                            )
-                                                            if (result == SnackbarResult.ActionPerformed) {
-                                                                vm.stageItem(
-                                                                    ingredientId = staged.ingredientId,
-                                                                    qty = staged.quantity ?: 1.0,
-                                                                    unit = staged.quantityUnit.orEmpty().ifBlank { "pcs" },
-                                                                    location = staged.locationStorage.orEmpty().ifBlank { "Pantry" },
-                                                                    expiredDate = staged.expiredDate,
-                                                                    userId = currentUserId,
-                                                                    ingredientUserPurchaseCost =
-                                                                        staged.ingredientUserUnitPrice?.let { price ->
-                                                                            price * (staged.quantity ?: 1.0)
-                                                                        }
-                                                                )
-                                                                successMessage = "Restored \"${ing?.ingredientName ?: "item"}\" to batch."
-                                                            }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.size(32.dp)
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.DeleteOutline,
-                                                        contentDescription = "Remove staged item",
-                                                        tint = palette.dangerFg,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (filteredIngredients.isEmpty()) {
-                        item(span = { GridItemSpan(2) }) {
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = cs.surfaceVariant,
-                                border = BorderStroke(1.dp, cs.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Default.SearchOff, null, tint = cs.primary, modifier = Modifier.size(32.dp))
-                                    Text(
-                                        text = "No matching ingredients",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = cs.onSurface
-                                    )
-                                    Text(
-                                        text = "Create a custom ingredient to add it straight into your pantry.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = cs.onSurfaceVariant
-                                    )
-                                    if (onCreateFullIngredientClick != null) {
-                                        Spacer(Modifier.height(4.dp))
-                                        SpPrimaryGradientButton(
-                                            text = "Create Ingredient",
-                                            icon = Icons.Default.Add,
-                                            onClick = goToCreateIngredient,
-                                            modifier = Modifier.widthIn(max = 210.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        items(filteredIngredients, key = { it.ingredientId ?: it.hashCode().toLong() }) { ing ->
-                            val imgUrl = ing.localImagePath?.takeIf { File(it).exists() } ?: ing.image.orEmpty()
-                            val isOwn = currentUserId.isNotBlank() && ing.userId == currentUserId
-                            val isPublic = ing.isPublish == true
-                            val stagedCount = stagedItems.count { it.ingredientId == ing.ingredientId }
-                            val defaultQtyLabel = ing.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1"
-                            val defaultUnitLabel = ing.unit?.ifBlank { "pcs" } ?: "pcs"
-
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = cs.surface,
-                                border = BorderStroke(
-                                    width = if (stagedCount > 0) 1.5.dp else 1.dp,
-                                    color = if (stagedCount > 0) cs.primary else cs.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .combinedClickable(
-                                        onClick = { configuringIngredient = ing },
-                                        onLongClick = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            detailSheetIngredient = ing
-                                        }
-                                    )
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(106.dp)
-                                            .background(cs.surfaceVariant)
-                                    ) {
-                                        RecipePhoto(
-                                            url = imgUrl,
-                                            modifier = Modifier.fillMaxSize(),
-                                            recipeFallback = false
-                                        )
-
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (isPublic) cs.primary.copy(alpha = 0.92f) else cs.inverseSurface.copy(alpha = 0.88f),
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(8.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isPublic) Icons.Default.Public else Icons.Default.Lock,
-                                                    contentDescription = null,
-                                                    tint = if (isPublic) cs.onPrimary else cs.inverseOnSurface,
-                                                    modifier = Modifier.size(11.dp)
-                                                )
-                                                Text(
-                                                    text = if (isPublic) "Published" else "Private",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isPublic) cs.onPrimary else cs.inverseOnSurface
-                                                )
-                                            }
-                                        }
-
-                                        Row(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (stagedCount > 0) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = cs.primary
-                                                ) {
-                                                    Text(
-                                                        text = "+$stagedCount",
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = cs.onPrimary
-                                                    )
-                                                }
-                                            }
-                                            if (isOwn) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = cs.surface.copy(alpha = 0.94f),
-                                                    modifier = Modifier
-                                                        .size(26.dp)
-                                                        .clip(CircleShape)
-                                                        .clickable { actionMenuIngredient = ing }
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            Icons.Default.MoreVert,
-                                                            contentDescription = "Manage ingredient",
-                                                            tint = cs.onSurface,
-                                                            modifier = Modifier.size(15.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Text(
-                                            text = ing.ingredientName,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = cs.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${ing.category ?: "Groceries"} · $defaultQtyLabel $defaultUnitLabel",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        if (isOwn) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = "+ Add Batch",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = cs.primary
-                                                )
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = if (isPublic) cs.surfaceVariant else palette.accentChipBg,
-                                                    border = BorderStroke(1.dp, if (isPublic) cs.outlineVariant else cs.primary),
-                                                    modifier = Modifier.clickable {
-                                                        if (isPublic) {
-                                                            actionMenuIngredient = ing
-                                                        } else {
-                                                            publishConfirmTarget = ing to true
-                                                        }
-                                                    }
-                                                ) {
-                                                    Text(
-                                                        text = if (isPublic) "Manage" else "Publish",
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = if (isPublic) cs.onSurfaceVariant else palette.accentChipFg
-                                                    )
-                                                }
-                                            }
-                                        } else {
                                             Text(
-                                                text = "Tap to add to pantry",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = tab,
+                                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                                                style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = cs.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = if (active) palette.accentChipFg else cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (onCreateFullIngredientClick != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = cs.surfaceVariant,
+                                        border = BorderStroke(1.dp, cs.outlineVariant),
+                                        modifier = Modifier.clickable(onClick = goToCreateIngredient)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(15.dp))
+                                            Text(
+                                                text = "New",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = cs.primary
                                             )
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (onCreateFullIngredientClick != null) {
-                        item(span = { GridItemSpan(2) }) {
-                            OutlinedButton(
-                                onClick = goToCreateIngredient,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f))
-                            ) {
-                                Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Create New Ingredient",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = cs.primary
-                                )
+                        if (searchQuery.isNotBlank() && !exactMatchExists && onCreateFullIngredientClick != null) {
+                            item(span = { GridItemSpan(2) }) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cs.primaryContainer.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, cs.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable(onClick = goToCreateIngredient)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.AddCircleOutline, null, tint = cs.onPrimaryContainer)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Create \"${searchQuery.trim()}\"",
+                                                fontWeight = FontWeight.ExtraBold,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = cs.onPrimaryContainer
+                                            )
+                                            Text(
+                                                text = "Open ingredient creation screen",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onPrimaryContainer.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                        Icon(Icons.Default.ChevronRight, null, tint = cs.onPrimaryContainer)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (stagedItems.isNotEmpty()) {
+                            item(span = { GridItemSpan(2) }) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = cs.surfaceVariant,
+                                    border = BorderStroke(1.dp, cs.primary),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Added in this session (${stagedItems.size})",
+                                                fontWeight = FontWeight.ExtraBold,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = cs.primary
+                                            )
+                                            Text(
+                                                text = "Tap Save below",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        }
+                                        stagedItems.forEach { staged ->
+                                            val ing = allIngredients.find { it.ingredientId == staged.ingredientId }
+                                            val expLabel = if (staged.expiredDate > 0L) {
+                                                val dLeft = TimeUnit.MILLISECONDS.toDays(
+                                                    staged.expiredDate - System.currentTimeMillis()
+                                                ).coerceAtLeast(0L)
+                                                " · ${dLeft}d"
+                                            } else ""
+
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = cs.surface,
+                                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = ing?.ingredientName ?: "Ingredient",
+                                                            fontWeight = FontWeight.Bold,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = cs.onSurface
+                                                        )
+                                                        Text(
+                                                            text = "${quantityText(staged.quantity ?: 0.0)} ${staged.quantityUnit.orEmpty()} · ${staged.locationStorage.orEmpty()}$expLabel",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = cs.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            vm.removeStagedItem(staged)
+                                                            coroutineScope.launch {
+                                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                                val result = snackbarHostState.showSnackbar(
+                                                                    message = "Removed \"${ing?.ingredientName ?: "item"}\" from batch",
+                                                                    actionLabel = "Undo",
+                                                                    duration = SnackbarDuration.Short
+                                                                )
+                                                                if (result == SnackbarResult.ActionPerformed) {
+                                                                    vm.stageItem(
+                                                                        ingredientId = staged.ingredientId,
+                                                                        qty = staged.quantity ?: 1.0,
+                                                                        unit = staged.quantityUnit.orEmpty().ifBlank { "pcs" },
+                                                                        location = staged.locationStorage.orEmpty().ifBlank { "Pantry" },
+                                                                        expiredDate = staged.expiredDate,
+                                                                        userId = currentUserId,
+                                                                        ingredientUserPurchaseCost =
+                                                                            staged.ingredientUserUnitPrice?.let { price ->
+                                                                                price * (staged.quantity ?: 1.0)
+                                                                            }
+                                                                    )
+                                                                    successMessage = "Restored \"${ing?.ingredientName ?: "item"}\" to batch."
+                                                                }
+                                                            }
+                                                        },
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.DeleteOutline,
+                                                            contentDescription = "Remove staged item",
+                                                            tint = palette.dangerFg,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredIngredients.isEmpty()) {
+                            item(span = { GridItemSpan(2) }) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = cs.surfaceVariant,
+                                    border = BorderStroke(1.dp, cs.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.SearchOff, null, tint = cs.primary, modifier = Modifier.size(32.dp))
+                                        Text(
+                                            text = "No matching ingredients",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = cs.onSurface
+                                        )
+                                        Text(
+                                            text = "Create a custom ingredient to add it straight into your pantry.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant
+                                        )
+                                        if (onCreateFullIngredientClick != null) {
+                                            Spacer(Modifier.height(4.dp))
+                                            SpPrimaryGradientButton(
+                                                text = "Create Ingredient",
+                                                icon = Icons.Default.Add,
+                                                onClick = goToCreateIngredient,
+                                                modifier = Modifier.widthIn(max = 210.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            items(filteredIngredients, key = { it.ingredientId ?: it.hashCode().toLong() }) { ing ->
+                                val imgUrl = ing.localImagePath?.takeIf { File(it).exists() } ?: ing.image.orEmpty()
+                                val isOwn = currentUserId.isNotBlank() && ing.userId == currentUserId
+                                val isPublic = ing.isPublish == true
+                                val stagedCount = stagedItems.count { it.ingredientId == ing.ingredientId }
+                                val defaultQtyLabel = ing.weight?.takeIf { it > 0.0 }?.let { quantityText(it) } ?: "1"
+                                val defaultUnitLabel = ing.unit?.ifBlank { "pcs" } ?: "pcs"
+
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = cs.surface,
+                                    border = BorderStroke(
+                                        width = if (stagedCount > 0) 1.5.dp else 1.dp,
+                                        color = if (stagedCount > 0) cs.primary else cs.outlineVariant
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .combinedClickable(
+                                            onClick = { configuringIngredient = ing },
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                detailSheetIngredient = ing
+                                            }
+                                        )
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(106.dp)
+                                                .background(cs.surfaceVariant)
+                                        ) {
+                                            RecipePhoto(
+                                                url = imgUrl,
+                                                modifier = Modifier.fillMaxSize(),
+                                                recipeFallback = false
+                                            )
+
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isPublic) cs.primary.copy(alpha = 0.92f) else cs.inverseSurface.copy(alpha = 0.88f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(8.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isPublic) Icons.Default.Public else Icons.Default.Lock,
+                                                        contentDescription = null,
+                                                        tint = if (isPublic) cs.onPrimary else cs.inverseOnSurface,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (isPublic) "Published" else "Private",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isPublic) cs.onPrimary else cs.inverseOnSurface
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (stagedCount > 0) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = cs.primary
+                                                    ) {
+                                                        Text(
+                                                            text = "+$stagedCount",
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = cs.onPrimary
+                                                        )
+                                                    }
+                                                }
+                                                if (isOwn) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = cs.surface.copy(alpha = 0.94f),
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .clip(CircleShape)
+                                                            .clickable { actionMenuIngredient = ing }
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Default.MoreVert,
+                                                                contentDescription = "Manage ingredient",
+                                                                tint = cs.onSurface,
+                                                                modifier = Modifier.size(15.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = ing.ingredientName,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = cs.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${ing.category ?: "Groceries"} · $defaultQtyLabel $defaultUnitLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = cs.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                            if (isOwn) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "+ Add Batch",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = cs.primary
+                                                    )
+                                                    val publishBlockedOffline = !isPublic && !isOnline
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = when {
+                                                            isPublic -> cs.surfaceVariant
+                                                            publishBlockedOffline -> cs.surfaceVariant.copy(alpha = 0.65f)
+                                                            else -> palette.accentChipBg
+                                                        },
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            when {
+                                                                isPublic -> cs.outlineVariant
+                                                                publishBlockedOffline -> cs.outlineVariant
+                                                                else -> cs.primary
+                                                            }
+                                                        ),
+                                                        modifier = Modifier.clickable {
+                                                            if (isPublic) {
+                                                                actionMenuIngredient = ing
+                                                            } else if (!hasInternetConnection(context)) {
+                                                                offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+                                                            } else {
+                                                                publishConfirmTarget = ing to true
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Text(
+                                                            text = if (isPublic) "Manage" else "Publish",
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = when {
+                                                                isPublic -> cs.onSurfaceVariant
+                                                                publishBlockedOffline -> cs.onSurfaceVariant
+                                                                else -> palette.accentChipFg
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = "Tap to add to pantry",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = cs.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (onCreateFullIngredientClick != null) {
+                            item(span = { GridItemSpan(2) }) {
+                                OutlinedButton(
+                                    onClick = goToCreateIngredient,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.5f))
+                                ) {
+                                    Icon(Icons.Default.Add, null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Create New Ingredient",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = cs.primary
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+
+            AnimatedVisibility(
+                visible = hasVisibleToast,
+                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(24f)
+                    .padding(start = 16.dp, end = 16.dp, bottom = overlayBottomPadding)
+                    .navigationBarsPadding()
+            ) {
+                SpBottomToastBanner(
+                    message = successMessage.orEmpty(),
+                    palette = palette,
+                    onDismiss = { successMessage = null }
+                )
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(25f)
+                    .padding(start = 16.dp, end = 16.dp, bottom = overlayBottomPadding)
+                    .navigationBarsPadding()
+            ) { data ->
+                SpRecipeStyleSnackbar(data = data, palette = palette)
             }
         }
     }
@@ -922,12 +980,18 @@ fun AddInventoryFlowScreen(
                 ManageActionRow(
                     icon = if (isPublic) Icons.Default.Lock else Icons.Default.Public,
                     title = if (isPublic) "Unpublish (Make Private)" else "Publish to Community",
-                    subtitle = if (isPublic) "Hide from shared catalogue" else "Share with other SmartPantry users",
+                    subtitle = if (isPublic) "Hide from shared catalogue"
+                    else if (!isOnline) "Blocked offline — no internet connection"
+                    else "Share with other SmartPantry users",
                     iconTint = if (isPublic) palette.warnFg else cs.primary,
                     containerColor = if (isPublic) palette.warnBg.copy(alpha = 0.55f) else cs.surfaceVariant,
                     onClick = {
                         actionMenuIngredient = null
-                        publishConfirmTarget = menuIng to !isPublic
+                        if (!isPublic && !hasInternetConnection(context)) {
+                            offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+                        } else {
+                            publishConfirmTarget = menuIng to !isPublic
+                        }
                     }
                 )
 
@@ -1121,7 +1185,11 @@ fun AddInventoryFlowScreen(
                         OutlinedButton(
                             onClick = {
                                 detailSheetIngredient = null
-                                publishConfirmTarget = detailIng to !isPublic
+                                if (!isPublic && !hasInternetConnection(context)) {
+                                    offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+                                } else {
+                                    publishConfirmTarget = detailIng to !isPublic
+                                }
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp)
@@ -1317,7 +1385,14 @@ fun AddInventoryFlowScreen(
                         }
                         Switch(
                             checked = editIsPublish,
-                            onCheckedChange = { editIsPublish = it }
+                            onCheckedChange = { wantPublish ->
+                                if (wantPublish && !hasInternetConnection(context)) {
+                                    editIsPublish = false
+                                    offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+                                } else {
+                                    editIsPublish = wantPublish
+                                }
+                            }
                         )
                     }
                 }
@@ -1326,6 +1401,11 @@ fun AddInventoryFlowScreen(
                     text = "Update Ingredient",
                     icon = Icons.Default.Check,
                     onClick = {
+                        if (editIsPublish && !hasInternetConnection(context)) {
+                            editIsPublish = false
+                            offlinePublishDialog = "Cannot publish to community because there is no internet connection."
+                            return@SpPrimaryGradientButton
+                        }
                         val check = CommunityAlignedIngredientValidator.validate(
                             rawName = editName,
                             rawQuantity = editWeight,
@@ -1445,7 +1525,6 @@ fun AddInventoryFlowScreen(
         )
     }
 
-
     configuringIngredient?.let { ingredient ->
         PantryAddBatchSheet(
             ingredient = ingredient,
@@ -1453,13 +1532,29 @@ fun AddInventoryFlowScreen(
             onCancel = { configuringIngredient = null },
             onConfirm = { quantity, unit, location, expiry, cost ->
                 val id = ingredient.ingredientId
-                if (id == null) "Ingredient is unavailable." else {
-                    val error = vm.stageItem(id, quantity, unit, location, expiry, currentUserId, cost)
-                    if (error == null) {
+                if (id == null) {
+                    "Ingredient is unavailable."
+                } else {
+                    val computedDays = if (expiry > 0L) {
+                        TimeUnit.MILLISECONDS.toDays((expiry - System.currentTimeMillis()).coerceAtLeast(0L)).toInt()
+                    } else {
+                        null
+                    }
+                    val stageError = vm.stageItem(
+                        ingredientId = id,
+                        qty = quantity,
+                        unit = unit,
+                        location = location,
+                        expiredDate = expiry,
+                        userId = currentUserId,
+                        ingredientUserPurchaseCost = cost,
+                        durationDays = computedDays
+                    )
+                    if (stageError == null) {
                         configuringIngredient = null
                         successMessage = "Staged ${quantityText(quantity)} $unit of \"${ingredient.ingredientName}\" ($location)."
                     }
-                    error
+                    stageError
                 }
             }
         )
@@ -1484,43 +1579,29 @@ internal fun PantryAddBatchSheet(
     val cs = MaterialTheme.colorScheme
     val palette = spSemanticPalette()
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
     val defaultQty = (initialQuantity ?: ingredient.weight)
         ?.takeIf { it > 0.0 }
         ?.let { quantityText(it) } ?: "1"
 
-    var qty by remember(ingredient) {
-        mutableStateOf(defaultQty)
-    }
-
+    var qty by remember(ingredient) { mutableStateOf(defaultQty) }
     var unit by remember(ingredient) {
-        mutableStateOf(
-            (initialUnit ?: ingredient.unit)?.ifBlank { "pcs" } ?: "pcs"
-        )
+        mutableStateOf((initialUnit ?: ingredient.unit)?.ifBlank { "pcs" } ?: "pcs")
     }
 
-    val ingredientAiPriceSuggestion = remember(
-        ingredient,
-        currentUserId
-    ) {
+    val ingredientAiPriceSuggestion = remember(ingredient, currentUserId) {
         ingredient.ingredientId?.let { id ->
-            IngredientAiPriceCache.get(
-                userId = currentUserId,
-                ingredientId = id
-            )
+            IngredientAiPriceCache.get(userId = currentUserId, ingredientId = id)
         }
     }
 
     var ingredientUserPurchaseCost by remember(ingredient) {
         mutableStateOf(initialTotalCost?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
     }
-
-    var ingredientUserUnknownCost by remember(ingredient) {
-        mutableStateOf(false)
-    }
-
-    var ingredientUserCostManuallyEdited by remember(ingredient) {
-        mutableStateOf(initialTotalCost != null)
-    }
+    var ingredientUserUnknownCost by remember(ingredient) { mutableStateOf(false) }
+    var ingredientUserCostManuallyEdited by remember(ingredient) { mutableStateOf(initialTotalCost != null) }
 
     LaunchedEffect(
         qty,
@@ -1529,9 +1610,7 @@ internal fun PantryAddBatchSheet(
         ingredientUserUnknownCost,
         ingredientUserCostManuallyEdited
     ) {
-        if (!ingredientUserCostManuallyEdited &&
-            !ingredientUserUnknownCost
-        ) {
+        if (!ingredientUserCostManuallyEdited && !ingredientUserUnknownCost) {
             val suggestion = ingredientAiPriceSuggestion
             val enteredQty = qty.trim().toDoubleOrNull()
 
@@ -1552,19 +1631,11 @@ internal fun PantryAddBatchSheet(
                     )
 
                     val estimatedCost = convertedQty?.let {
-                        suggestion.estimatedPurchaseCost *
-                                (it / suggestion.unitQuantity)
+                        suggestion.estimatedPurchaseCost * (it / suggestion.unitQuantity)
                     }
 
-                    if (estimatedCost != null &&
-                        estimatedCost.isFinite() &&
-                        estimatedCost >= 0.005
-                    ) {
-                        String.format(
-                            Locale.US,
-                            "%.2f",
-                            estimatedCost
-                        )
+                    if (estimatedCost != null && estimatedCost.isFinite() && estimatedCost >= 0.005) {
+                        String.format(Locale.US, "%.2f", estimatedCost)
                     } else {
                         ""
                     }
@@ -1573,7 +1644,6 @@ internal fun PantryAddBatchSheet(
                 }
         }
     }
-
 
     var location by remember(ingredient) {
         mutableStateOf(
@@ -1801,7 +1871,6 @@ internal fun PantryAddBatchSheet(
                 )
             }
 
-
             OutlinedTextField(
                 value = ingredientUserPurchaseCost,
                 onValueChange = {
@@ -1809,15 +1878,9 @@ internal fun PantryAddBatchSheet(
                     ingredientUserCostManuallyEdited = true
                     fieldError = ""
                 },
-                label = {
-                    Text("Total estimated purchase cost (RM) *")
-                },
-                placeholder = {
-                    Text("e.g. 12.50")
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Decimal
-                ),
+                label = { Text("Total estimated purchase cost (RM) *") },
+                placeholder = { Text("e.g. 12.50") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 enabled = !ingredientUserUnknownCost,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -1834,13 +1897,10 @@ internal fun PantryAddBatchSheet(
                             color = cs.primary
                         )
                     } else {
-                        Text(
-                            "Enter the total cost for the quantity above."
-                        )
+                        Text("Enter the total cost for the quantity above.")
                     }
                 }
             )
-
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1853,7 +1913,6 @@ internal fun PantryAddBatchSheet(
                         fieldError = ""
                     }
                 )
-
                 Text(
                     text = "I don't know the purchase cost",
                     style = MaterialTheme.typography.bodyMedium
@@ -1893,23 +1952,35 @@ internal fun PantryAddBatchSheet(
             OutlinedTextField(
                 value = daysText,
                 onValueChange = { input ->
-                    val digits = input.filter(Char::isDigit).take(4)
-                    daysText = digits
+                    val hasMinus = input.trimStart().startsWith("-")
+                    val digits = input.filter(Char::isDigit).take(5)
+                    daysText = if (hasMinus) "-$digits" else digits
                     fieldError = ""
+
+                    if (hasMinus) {
+                        fieldError = "Duration cannot be less than 0 (less than 0)."
+                        expiryMillis = 0L
+                        return@OutlinedTextField
+                    }
+
                     val d = digits.toIntOrNull()
                     if (d != null) {
-                        expiryMillis = Calendar.getInstance().apply {
-                            add(Calendar.DAY_OF_YEAR, d.coerceIn(0, 3650))
-                            set(Calendar.HOUR_OF_DAY, 23)
-                            set(Calendar.MINUTE, 59)
-                        }.timeInMillis
+                        if (d > 3650) {
+                            fieldError = "Duration cannot be greater than 3650 (greater than 3650)."
+                        } else {
+                            expiryMillis = Calendar.getInstance().apply {
+                                add(Calendar.DAY_OF_YEAR, d)
+                                set(Calendar.HOUR_OF_DAY, 23)
+                                set(Calendar.MINUTE, 59)
+                            }.timeInMillis
+                        }
                     } else {
                         expiryMillis = 0L
                     }
                 },
                 label = { Text("Expires in (days)") },
                 supportingText = {
-                    Text(if (expiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(expiryMillis))}" else "Enter days or tap calendar")
+                    Text(if (expiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(expiryMillis))}" else "Enter 0–3650 days or tap calendar")
                 },
                 trailingIcon = {
                     IconButton(onClick = {
@@ -1943,12 +2014,34 @@ internal fun PantryAddBatchSheet(
                 shape = RoundedCornerShape(14.dp)
             )
 
+            SnackbarHost(hostState = snackbarHostState)
+
             SpPrimaryGradientButton(
                 text = confirmLabel,
                 enabled = !busy,
                 isLoading = busy,
                 icon = Icons.Default.Check,
                 onClick = {
+                    val rawDays = daysText.trim().toIntOrNull()
+                    if (daysText.trim().startsWith("-") || (rawDays != null && rawDays < 0)) {
+                        val msg = "Duration cannot be less than 0 (less than 0). Cannot add."
+                        fieldError = msg
+                        coroutineScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                        return@SpPrimaryGradientButton
+                    }
+                    if (rawDays != null && rawDays > 3650) {
+                        val msg = "Duration cannot be greater than 3650 (greater than 3650). Cannot add."
+                        fieldError = msg
+                        coroutineScope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                        return@SpPrimaryGradientButton
+                    }
+
                     val batchCheck = CommunityAlignedIngredientValidator.validate(
                         rawName = ingredient.ingredientName,
                         rawQuantity = qty,
@@ -1964,20 +2057,13 @@ internal fun PantryAddBatchSheet(
                     val cleanUnit = batchCheck.unit
                     val cleanLoc = location.ifBlank { "Pantry" }
                     val purchaseCost =
-                        if (ingredientUserUnknownCost) {
-                            null
-                        } else {
-                            ingredientUserPurchaseCost.trim().toDoubleOrNull()
-                        }
+                        if (ingredientUserUnknownCost) null
+                        else ingredientUserPurchaseCost.trim().toDoubleOrNull()
 
                     if (!ingredientUserUnknownCost &&
-                        (purchaseCost == null ||
-                                !purchaseCost.isFinite() ||
-                                purchaseCost < 0.0)
+                        (purchaseCost == null || !purchaseCost.isFinite() || purchaseCost < 0.0)
                     ) {
-                        fieldError =
-                            "Enter a valid purchase cost or select unknown cost."
-
+                        fieldError = "Enter a valid purchase cost or select unknown cost."
                         return@SpPrimaryGradientButton
                     }
                     onConfirm(parsedQty, cleanUnit, cleanLoc, expiryMillis, purchaseCost)?.let {

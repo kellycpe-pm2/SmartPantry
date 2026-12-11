@@ -16,14 +16,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -756,25 +759,10 @@ fun IngredientDetailScreen(
             val unitOptions = listOf("pcs", "g", "kg", "mL", "L")
             val locationOptions = listOf("Fridge", "Freezer", "Pantry")
 
-            fun zoneMaxDaysForDetail(loc: String): Int = when (loc.trim().lowercase()) {
-                "freezer" -> 365
-                "fridge" -> 30
-                else -> 1095
-            }
-
             fun validateBatchExpiryDays(days: Int?): String? {
-                if (days == null) return "Enter valid days (0 or more)."
-                if (days < 0) return "Expiry days cannot be negative."
-                if (days > 3650) return "Expiry days cannot exceed 3,650 days."
-                val minD = ingredient.minExpiredDuration?.toInt()?.takeIf { it > 0 }
-                val maxD = ingredient.maxExpiredDuration?.toInt()?.takeIf { it > 0 }
-                if (minD != null && maxD != null && (days < minD || days > maxD)) {
-                    return "Recommended shelf life is $minD–$maxD days."
-                }
-                if (minD != null && days < minD) return "Minimum shelf life is $minD days."
-                if (maxD != null && days > maxD) return "Maximum shelf life is $maxD days."
-                val maxForLoc = zoneMaxDaysForDetail(sheetLocation)
-                if (days > maxForLoc) return "Max $maxForLoc days for $sheetLocation storage."
+                if (days == null) return null
+                if (days < 0) return "Duration cannot be less than 0 (< 0)."
+                if (days > 3650) return "Duration cannot be greater than 3650 (> 3650)."
                 return null
             }
 
@@ -790,6 +778,8 @@ fun IngredientDetailScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                         .navigationBarsPadding(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -957,9 +947,13 @@ fun IngredientDetailScreen(
                     OutlinedTextField(
                         value = sheetExpiryDaysText,
                         onValueChange = { input ->
-                            val digits = input.filter { it.isDigit() }.take(4)
-                            sheetExpiryDaysText = digits
-                            if (digits.isBlank()) {
+                            val hasMinus = input.trimStart().startsWith("-")
+                            val digits = input.filter { it.isDigit() }.take(5)
+                            sheetExpiryDaysText = if (hasMinus) "-$digits" else digits
+                            if (hasMinus) {
+                                sheetExpiryMillis = 0L
+                                sheetErrorText = "Duration cannot be less than 0 (< 0)."
+                            } else if (digits.isBlank()) {
                                 sheetExpiryMillis = 0L
                                 sheetErrorText = null
                             } else {
@@ -974,7 +968,7 @@ fun IngredientDetailScreen(
                         },
                         label = { Text("Expires in (days)") },
                         supportingText = {
-                            Text(if (sheetExpiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(sheetExpiryMillis))}" else "Tap calendar icon to pick today or future date")
+                            Text(if (sheetExpiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(sheetExpiryMillis))}" else "Enter 0–3650 days or tap calendar icon")
                         },
                         trailingIcon = {
                             IconButton(onClick = {
@@ -987,7 +981,7 @@ fun IngredientDetailScreen(
                                     { _, y, m, d ->
                                         val pickedEnd = endOfDayMillis(y, m, d)
                                         if (pickedEnd < startOfTodayMillis()) {
-                                            sheetErrorText = "Expiry date cannot be in the past."
+                                            sheetErrorText = "Duration cannot be less than 0 (< 0)."
                                         } else {
                                             val diffMs = (pickedEnd - System.currentTimeMillis()).coerceAtLeast(0L)
                                             val diffDays = TimeUnit.MILLISECONDS.toDays(diffMs).coerceAtLeast(0L).toInt()
@@ -1038,6 +1032,20 @@ fun IngredientDetailScreen(
                         text = if (isEditing) "Save Changes" else "Confirm & Add Batch",
                         icon = Icons.Default.Check,
                         onClick = {
+                            val daysVal = sheetExpiryDaysText.trim().toIntOrNull()
+                            if (sheetExpiryDaysText.trim().startsWith("-") || (daysVal != null && daysVal < 0)) {
+                                val msg = "Duration cannot be less than 0 (< 0). Cannot add."
+                                sheetErrorText = msg
+                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                return@SpPrimaryGradientButton
+                            }
+                            if (daysVal != null && daysVal > 3650) {
+                                val msg = "Duration cannot be greater than 3650 (> 3650). Cannot add."
+                                sheetErrorText = msg
+                                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                return@SpPrimaryGradientButton
+                            }
+
                             val resolvedUnit = sheetUnit.ifBlank { "pcs" }
                             val check = CommunityAlignedIngredientValidator.validate(
                                 rawName = ingredient.ingredientName,
@@ -1054,13 +1062,7 @@ fun IngredientDetailScreen(
                                 return@SpPrimaryGradientButton
                             }
                             if (sheetExpiryMillis > 0L && sheetExpiryMillis < startOfTodayMillis()) {
-                                sheetErrorText = "Expiry date cannot be in the past."
-                                return@SpPrimaryGradientButton
-                            }
-                            val daysVal = sheetExpiryDaysText.toIntOrNull()
-                            val expErr = validateBatchExpiryDays(daysVal)
-                            if (daysVal != null && expErr != null) {
-                                sheetErrorText = expErr
+                                sheetErrorText = "Duration cannot be less than 0 (< 0)."
                                 return@SpPrimaryGradientButton
                             }
 
@@ -1113,6 +1115,8 @@ fun IngredientDetailScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                         .navigationBarsPadding(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)

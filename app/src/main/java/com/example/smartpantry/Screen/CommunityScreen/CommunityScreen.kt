@@ -2,6 +2,7 @@ package com.example.smartpantry.Screen.CommunityScreen
 
 import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.core.FeedbackFailure
+import com.example.smartpantry.viewmodel.ReviewAction
 import com.example.smartpantry.core.isDeviceOffline
 import com.example.smartpantry.core.quantityInputProblem
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
@@ -68,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import java.io.File
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -241,6 +243,8 @@ fun CommunityScreen(
         key = "androidx.lifecycle.ViewModelProvider.DefaultKey:com.example.smartpantry.viewmodel.CommunityViewModel"
     )
     val mine by vm.mine.collectAsState()
+    val catalogState by vm.catalog.collectAsState()
+    val detailState by vm.detail.collectAsState()
     val loading by vm.loading.collectAsState()
     val recipeLoading by recipeVm.isLoading.collectAsState()
     val busy by vm.busy.collectAsState()
@@ -309,15 +313,16 @@ fun CommunityScreen(
         }
     }
 
-
     var deleteConfirmTarget by remember { mutableStateOf<DeleteRecipeConfirmTarget?>(null) }
     var longPressedRecipe by remember { mutableStateOf<RecipeActionTarget?>(null) }
+    var offlineActionMessage by remember { mutableStateOf<String?>(null) }
     var hiddenRecipeIds by remember { mutableStateOf(setOf<Long>()) }
 
     var useRecipeTargetId by remember { mutableStateOf<Long?>(null) }
     var usingWholeRecipe by remember { mutableStateOf(false) }
     var useRecipeFeedback by remember { mutableStateOf<String?>(null) }
     var useRecipeFeedbackIsError by remember { mutableStateOf(false) }
+
     var successMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteStatus by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(deleteStatus) {
@@ -334,9 +339,10 @@ fun CommunityScreen(
     var addIngredientOnOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(screen) { if (screen != "editor") addIngredientOnOpen = false }
     var requestId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
-    val detail by vm.detail.collectAsState()
+    val detail = detailState
     val detailIssue by vm.detailIssue.collectAsState()
     val deviceOffline = rememberDeviceConnectivity().offline
+    val isOnline = !deviceOffline && isDeviceOnline(context)
     val postScroll = rememberLazyListState()
     val favouriteScroll = rememberLazyListState()
     val myScroll = rememberLazyListState()
@@ -368,7 +374,6 @@ fun CommunityScreen(
                     if ((initialPostId != 0L && screen in setOf("detail", "personal_detail")) || (startCreate && screen == "editor")) {
                         onBack?.invoke()
                     } else {
-                        // The previous page still needs its selection during the exit animation.
                         isEditingExisting = false
                         screen = "home"
                     }
@@ -385,7 +390,9 @@ fun CommunityScreen(
         vm.bindUser()
         recipeVm.refreshRecipes()
         recipeVm.loadRecommendedRecipes()
-        vm.loadRecommendations()
+        if (!deviceOffline && isDeviceOnline(context)) {
+            vm.loadRecommendations()
+        }
         if (initialMine) vm.feed("feed", "", "All")
     }
     LaunchedEffect(activeFilter, search, category, screen, filterSettings, deviceOffline) {
@@ -400,12 +407,19 @@ fun CommunityScreen(
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, screen, activeFilter, search, category, filterSettings) {
+    DisposableEffect(lifecycle, screen, activeFilter, search, category, filterSettings, deviceOffline) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && screen == "home") {
                 recipeVm.loadRecommendedRecipes()
-                vm.loadRecommendations()
-                vm.feed(if (activeFilter == "saved") "saved" else "feed", search, category, keepVisible = true, filters = Json.parseToJsonElement(filterSettings).jsonObject)
+                if (!deviceOffline && isDeviceOnline(context) && !loading) {
+                    vm.feed(
+                        if (activeFilter == "saved") "saved" else "feed",
+                        search,
+                        category,
+                        keepVisible = true,
+                        filters = Json.parseToJsonElement(filterSettings).jsonObject
+                    )
+                }
             }
         }
         lifecycle.addObserver(observer)
@@ -413,7 +427,8 @@ fun CommunityScreen(
     }
     LaunchedEffect(screen, postId) {
         if (screen in listOf("detail", "reviews") && postId > 0L) {
-            vm.loadDetail(postId)
+            val existingPostId = (detailState?.get("post") as? JsonObject)?.long("id")
+            vm.loadDetail(postId, keepVisible = screen == "reviews" && existingPostId == postId)
         }
     }
 
@@ -471,36 +486,44 @@ fun CommunityScreen(
         personalDetailLoading = true
         try {
             val found = localPersonalRecipe
+            val catalogById = catalogState.associateBy { it.long("id") }
             personalDetailDraft = if (found != null) {
                 val ings = recipeVm.getIngredientsForRecipeOnce(recipeId)
                 RecipeDraft(
                     recipeId = found.recipeId ?: recipeId,
-                        title = found.recipeName,
-                        description = found.description.orEmpty(),
-                        category = found.recipeCategory.orEmpty().ifBlank { "Unspecified" },
-                        cuisine = found.cuisine.orEmpty(),
-                        dishType = found.dishType.orEmpty(),
-                        vegan = found.isVegan ?: false,
-                        dietary = found.dietaryPreference ?: if (found.isVegan == true) "Vegan" else "Unspecified",
-                        steps = found.cookingSteps.ifEmpty { listOf("") },
-                        stepTimers = (found.stepTimers as? JsonArray)?.map { (it as? JsonPrimitive)?.intOrNull }.orEmpty(),
-                        mealTypes = found.mealTypes,
-                        videoUrl = found.cookingVideoUrl.orEmpty(),
-                        publish = syncedMap[recipeId]?.flag("published") == true,
-                        wasPublished = syncedMap[recipeId]?.flag("published") == true,
-                        image = found.localRecipeImage?.takeIf { File(it).exists() }
-                            ?: found.recipeImage.orEmpty(),
-                        ingredients = ings.map { ing ->
-                            DraftIngredient(
-                                id = ing.ingredientId,
-                                name = "Ingredient #${ing.ingredientId}",
-                                quantity = (ing.quantity ?: 1.0).toString(),
-                                unit = ing.unit.orEmpty().ifBlank { "pcs" },
-                                image = ""
-                            )
-                        },
-                        unresolved = emptyList()
-                    )
+                    title = found.recipeName,
+                    description = found.description.orEmpty(),
+                    category = found.recipeCategory.orEmpty().ifBlank { "Unspecified" },
+                    cuisine = found.cuisine.orEmpty(),
+                    dishType = found.dishType.orEmpty(),
+                    vegan = found.isVegan ?: false,
+                    dietary = found.dietaryPreference ?: if (found.isVegan == true) "Vegan" else "Unspecified",
+                    steps = found.cookingSteps.ifEmpty { listOf("") },
+                    stepTimers = (found.stepTimers as? JsonArray)?.map { (it as? JsonPrimitive)?.intOrNull }.orEmpty(),
+                    mealTypes = found.mealTypes,
+                    videoUrl = found.cookingVideoUrl.orEmpty(),
+                    publish = syncedMap[recipeId]?.flag("published") == true,
+                    wasPublished = syncedMap[recipeId]?.flag("published") == true,
+                    image = found.localRecipeImage?.takeIf { File(it).exists() }
+                        ?: found.recipeImage.orEmpty(),
+                    ingredients = ings.map { ing ->
+                        val catRow = catalogById[ing.ingredientId]
+                        val resolvedName = recipeVm.resolveIngredientNameById(
+                            ingredientId = ing.ingredientId,
+                            catalogFallbackName = catRow?.str("name")
+                        )
+                        DraftIngredient(
+                            id = ing.ingredientId,
+                            name = resolvedName,
+                            quantity = (ing.quantity ?: 1.0).toString(),
+                            unit = ing.unit.orEmpty().ifBlank {
+                                catRow?.str("unit").orEmpty().ifBlank { "pcs" }
+                            },
+                            image = catRow?.str("image").orEmpty()
+                        )
+                    },
+                    unresolved = emptyList()
+                )
             } else if (!deviceOffline && recipeId > 0) vm.fetchRecipeDraft(recipeId) else null
             if (personalDetailDraft != null && recipeId > 0) vm.loadPrivateNeeds(recipeId)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -523,7 +546,6 @@ fun CommunityScreen(
         } else {
             recipeVm.refreshRecipes(force = true)
             recipeVm.loadRecommendedRecipes()
-            vm.loadRecommendations()
             vm.feed(
                 if (activeFilter == "saved") "saved" else "feed",
                 search,
@@ -563,7 +585,6 @@ fun CommunityScreen(
                         useRecipeFeedbackIsError = false
                         recipeVm.refreshRecipes()
                         recipeVm.loadRecommendedRecipes()
-                        vm.loadRecommendations()
                         if (postId > 0L) vm.loadDetail(postId)
                         if (draft.recipeId > 0L) vm.loadPrivateNeeds(draft.recipeId)
                     },
@@ -617,13 +638,16 @@ fun CommunityScreen(
                         IconButton(onClick = { exportDetails = true }) {
                             Icon(Icons.Default.Share, "Share recipe")
                         }
-                        if (p.str("owner") == vm.userId) {
+                        val editableRecipeId = p.long("recipeId")
+                        if (p.str("owner") == vm.userId && editableRecipeId > 0L) {
                             IconButton(
                                 onClick = {
+                                    vm.clearError()
+                                    recipeVm.clearError()
                                     isEditingExisting = true
-                                    vm.openDraft(p.long("recipeId")) { screen = "editor" }
+                                    vm.openDraft(editableRecipeId) { screen = "editor" }
                                 },
-                                enabled = !isBusy
+                                enabled = !isBusy && isOnline
                             ) {
                                 Icon(Icons.Default.Edit, "Edit recipe")
                             }
@@ -634,20 +658,26 @@ fun CommunityScreen(
                             IconButton(onClick = { exportPrivate = true }) {
                                 Icon(Icons.Default.Share, "Share recipe")
                             }
-                            IconButton(onClick = {
-                                if (vm.draft.value.recipeId != detailDraft.recipeId || !vm.hasDraftChanges()) {
+                            IconButton(
+                                onClick = {
+                                    if (!isOnline) {
+                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                        return@IconButton
+                                    }
+                                    vm.clearError()
+                                    recipeVm.clearError()
                                     vm.setEditorDraft(detailDraft)
-                                }
-                                isEditingExisting = true
-                                screen = "editor"
-                            }) {
+                                    isEditingExisting = true
+                                    screen = "editor"
+                                },
+                                enabled = !isBusy
+                            ) {
                                 Icon(Icons.Default.Edit, "Edit recipe")
                             }
                         }
                     }
                 }
             )
-            if (loading && !root) LinearProgressIndicator(Modifier.fillMaxWidth())
 
             com.example.smartpantry.ui.theme.DirectionalPage(
                 targetState = screen,
@@ -668,8 +698,13 @@ fun CommunityScreen(
                         onOpenPost = openPost,
                         onOpenPersonal = openPersonalDetail,
                         onEditRecipe = { row ->
-                            isEditingExisting = true
-                            vm.openDraft(row.long("recipeId")) { screen = "editor" }
+                            val targetId = row.long("recipeId")
+                            if (targetId > 0L) {
+                                vm.clearError()
+                                recipeVm.clearError()
+                                isEditingExisting = true
+                                vm.openDraft(targetId) { screen = "editor" }
+                            }
                         },
                         onRemovePost = { row -> dialogId = row.long("id"); dialogTitle = row.str("title"); dialog = "unpublish" },
                         onCreate = {
@@ -684,8 +719,12 @@ fun CommunityScreen(
                             }
                         },
                         onEditPersonal = { id ->
-                            isEditingExisting = true
-                            vm.openDraft(id) { screen = "editor" }
+                            if (id > 0L) {
+                                vm.clearError()
+                                recipeVm.clearError()
+                                isEditingExisting = true
+                                vm.openDraft(id) { screen = "editor" }
+                            }
                         },
                         onPublish = publish,
                         onDeletePersonal = { id ->
@@ -769,12 +808,24 @@ fun CommunityScreen(
                                     else -> "Private recipe"
                                 },
                                 onEdit = {
-                                    if (vm.draft.value.recipeId != draft.recipeId || !vm.hasDraftChanges()) vm.setEditorDraft(draft)
+                                    if (!isOnline) {
+                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                        return@LocalRecipeDetails
+                                    }
+                                    vm.clearError()
+                                    recipeVm.clearError()
+                                    vm.setEditorDraft(draft)
                                     isEditingExisting = true
                                     screen = "editor"
                                 },
                                 onAddIngredient = {
-                                    if (vm.draft.value.recipeId != draft.recipeId || !vm.hasDraftChanges()) vm.setEditorDraft(draft)
+                                    if (!isOnline) {
+                                        offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                        return@LocalRecipeDetails
+                                    }
+                                    vm.clearError()
+                                    recipeVm.clearError()
+                                    vm.setEditorDraft(draft)
                                     isEditingExisting = true
                                     addIngredientOnOpen = true
                                     screen = "editor"
@@ -795,7 +846,9 @@ fun CommunityScreen(
                                 useRecipeMessageIsError = useRecipeFeedbackIsError
                             )
                         } else if (personalDetailLoading) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
                         } else {
                             RecipeDetailFeedback(FeedbackFailure.OTHER) { personalDetailRetry++ }
                         }
@@ -814,7 +867,7 @@ fun CommunityScreen(
                             onIngredientPickerReopened = onIngredientPickerReopened,
                             modifier = Modifier.fillMaxSize(),
                             onDeleteStatus = { deleteStatus = it },
-                        onDeleted = { id ->
+                            onDeleted = { id ->
                                 isEditingExisting = false
                                 activeFilter = "personal"
                                 search = ""
@@ -840,14 +893,42 @@ fun CommunityScreen(
                             localRec != null && current == null && deviceOffline -> {
                                 val match = matchByRecipeId[localRec.recipeId ?: -1L]
                                 val canUse = match != null && match.totalIngredients > 0 && match.missingIngredients.isEmpty()
-                                val localIngs = offlineDetailIngredients.map { ing ->
-                                    DraftIngredient(
-                                        id = ing.ingredientId,
-                                        name = "Ingredient #${ing.ingredientId}",
-                                        quantity = (ing.quantity ?: 1.0).toString(),
-                                        unit = ing.unit.orEmpty().ifBlank { "pcs" },
-                                        image = ""
+                                val catalogById = catalogState.associateBy { it.long("id") }
+                                var localIngs by remember(localRec.recipeId, offlineDetailIngredients) {
+                                    mutableStateOf(
+                                        offlineDetailIngredients.map { ing ->
+                                            val catRow = catalogById[ing.ingredientId]
+                                            DraftIngredient(
+                                                id = ing.ingredientId,
+                                                name = catRow?.str("name")?.takeIf { it.isNotBlank() }
+                                                    ?: "Ingredient #${ing.ingredientId}",
+                                                quantity = (ing.quantity ?: 1.0).toString(),
+                                                unit = ing.unit.orEmpty().ifBlank {
+                                                    catRow?.str("unit").orEmpty().ifBlank { "pcs" }
+                                                },
+                                                image = catRow?.str("image").orEmpty()
+                                            )
+                                        }
                                     )
+                                }
+                                LaunchedEffect(localRec.recipeId, offlineDetailIngredients) {
+                                    if (offlineDetailIngredients.isNotEmpty()) {
+                                        localIngs = offlineDetailIngredients.map { ing ->
+                                            val catRow = catalogById[ing.ingredientId]
+                                            DraftIngredient(
+                                                id = ing.ingredientId,
+                                                name = recipeVm.resolveIngredientNameById(
+                                                    ingredientId = ing.ingredientId,
+                                                    catalogFallbackName = catRow?.str("name")
+                                                ),
+                                                quantity = (ing.quantity ?: 1.0).toString(),
+                                                unit = ing.unit.orEmpty().ifBlank {
+                                                    catRow?.str("unit").orEmpty().ifBlank { "pcs" }
+                                                },
+                                                image = catRow?.str("image").orEmpty()
+                                            )
+                                        }
+                                    }
                                 }
                                 LocalRecipeDetails(
                                     recipe = localRec,
@@ -856,10 +937,14 @@ fun CommunityScreen(
                                     modifier = Modifier.fillMaxSize(),
                                     ingredients = localIngs,
                                     onEdit = {
+                                        if (!isOnline) {
+                                            offlineActionMessage = "Please connect to the internet to edit this recipe."
+                                            return@LocalRecipeDetails
+                                        }
                                         vm.clearError()
                                         recipeVm.clearError()
                                         isEditingExisting = true
-                                        localRec.recipeId?.let { id -> vm.openDraft(id) { screen = "editor" } }
+                                        localRec.recipeId?.takeIf { it > 0L }?.let { id -> vm.openDraft(id) { screen = "editor" } }
                                     },
                                     onPublish = {
                                         localRec.recipeId?.let { id ->
@@ -907,8 +992,13 @@ fun CommunityScreen(
                                     onMissing = { dialogId = 0; dialog = "missing" },
                                     onShoppingList = onShoppingList,
                                     onEdit = { row ->
-                                        isEditingExisting = true
-                                        vm.openDraft(row.long("recipeId")) { screen = "editor" }
+                                        val editId = row.long("recipeId")
+                                        if (editId > 0L) {
+                                            vm.clearError()
+                                            recipeVm.clearError()
+                                            isEditingExisting = true
+                                            vm.openDraft(editId) { screen = "editor" }
+                                        }
                                     },
                                     onUnpublish = { row ->
                                         dialogId = postId
@@ -928,8 +1018,19 @@ fun CommunityScreen(
 
                     "reviews" -> {
                         val current = detail?.takeIf { (it["post"] as? JsonObject)?.long("id") == postId }
-                        if (current != null) RecipeReviews(current, vm, Modifier.fillMaxSize(), initialCommentId)
-                        else if (!loading) RecipeDetailFeedback(detailIssue) { vm.loadDetail(postId) }
+                        if (current != null) {
+                            key(postId) { RecipeReviews(current, vm, Modifier.fillMaxSize(), initialCommentId) }
+                        } else if (!loading) {
+                            Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.TopCenter) {
+                                FeedbackBanner(
+                                    title = "Couldn’t load comments and ratings.",
+                                    failure = detailIssue,
+                                    actionLabel = "Retry",
+                                    onAction = { vm.loadDetail(postId) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -975,6 +1076,20 @@ fun CommunityScreen(
                 .clickable(enabled = true, onClick = {}),
             contentAlignment = Alignment.Center
         ) { CircularProgressIndicator() }
+    }
+
+    offlineActionMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { offlineActionMessage = null },
+            icon = { Icon(Icons.Default.WifiOff, null) },
+            title = { Text("No internet connection") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { offlineActionMessage = null }) {
+                    Text("OK")
+                }
+            }
+        )
     }
 
     useRecipeTargetId?.let { targetId ->
@@ -1027,6 +1142,15 @@ fun CommunityScreen(
                     color = scheme.onSurfaceVariant
                 )
 
+                if (!isOnline) {
+                    Text(
+                        text = "You’re offline — editing and deleting recipes are disabled.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.dangerFg,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 target.matchInfo?.takeIf { it.missingIngredients.isNotEmpty() }?.let { match ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1062,7 +1186,7 @@ fun CommunityScreen(
                     SpPrimaryGradientButton(
                         text = "Publish to Community",
                         icon = Icons.Default.Public,
-                        enabled = !isBusy && target.recipeId != 0L,
+                        enabled = !isBusy && isOnline && target.recipeId != 0L,
                         onClick = {
                             longPressedRecipe = null
                             if (target.recipeId != 0L) publish(target.recipeId, target.title)
@@ -1072,15 +1196,20 @@ fun CommunityScreen(
 
                 OutlinedButton(
                     onClick = {
+                        val editRecipeId = target.localRecipe?.recipeId ?: target.recipeId
                         longPressedRecipe = null
-                        if (target.recipeId != 0L) {
+                        if (!isOnline) {
+                            offlineActionMessage = "Please connect to the internet to edit this recipe."
+                            return@OutlinedButton
+                        }
+                        if (editRecipeId > 0L) {
                             vm.clearError()
                             recipeVm.clearError()
                             isEditingExisting = true
-                            vm.openDraft(target.recipeId) { screen = "editor" }
+                            vm.openDraft(editRecipeId) { screen = "editor" }
                         }
                     },
-                    enabled = !isBusy && target.recipeId != 0L,
+                    enabled = !isBusy && ((target.localRecipe?.recipeId ?: target.recipeId) > 0L),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, scheme.outlineVariant)
@@ -1099,7 +1228,7 @@ fun CommunityScreen(
                             dialogTitle = target.title
                             dialog = "unpublish"
                         },
-                        enabled = !isBusy,
+                        enabled = !isBusy && isOnline,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, scheme.outlineVariant)
@@ -1114,6 +1243,10 @@ fun CommunityScreen(
                     OutlinedButton(
                         onClick = {
                             longPressedRecipe = null
+                            if (!isOnline) {
+                                offlineActionMessage = "Please connect to the internet to delete this recipe."
+                                return@OutlinedButton
+                            }
                             deleteConfirmTarget = DeleteRecipeConfirmTarget(
                                 recipeId = target.localRecipe?.recipeId ?: target.recipeId,
                                 title = target.localRecipe?.recipeName ?: target.title
@@ -1139,9 +1272,9 @@ fun CommunityScreen(
     val combinedError = error ?: recipeError.error
     val hasLocalFallback = offlineDetailRecipe != null || localRecipes.isNotEmpty()
     val shouldSuppressOfflinePopup = !isDeviceOnline(context) &&
-        (hasLocalFallback || screen in setOf("detail", "reviews", "personal_detail")) &&
-        combinedError != "Connect to the internet and try again." &&
-        isOfflineOrNetworkError(combinedError)
+            (hasLocalFallback || screen in setOf("detail", "reviews", "personal_detail")) &&
+            combinedError != "Connect to the internet and try again." &&
+            isOfflineOrNetworkError(combinedError)
     LaunchedEffect(shouldSuppressOfflinePopup, combinedError) {
         if (shouldSuppressOfflinePopup) {
             vm.clearError()
@@ -1192,9 +1325,9 @@ fun CommunityScreen(
 
     if (exportPrivate) personalDetailDraft?.takeIf { it.recipeId == personalRecipeId }?.let { draft ->
         CommunityExportMenu(buildJsonObject {
-        put("post", buildJsonObject { put("id", 0); put("recipeId", draft.recipeId); put("title", draft.title); put("category", draft.category); put("description", draft.description); put("image", draft.image); put("author", "You"); put("published", false) })
-        put("steps", JsonArray(draft.steps.map { JsonPrimitive(it) }))
-        put("ingredients", JsonArray(draft.ingredients.map { row -> buildJsonObject { put("id", row.id); put("name", row.name); put("quantity", row.quantity.toDoubleOrNull() ?: 0.0); put("unit", UnitConversionHelper.canonicalUnitName(row.unit)); put("image", row.image) } }))
+            put("post", buildJsonObject { put("id", 0); put("recipeId", draft.recipeId); put("title", draft.title); put("category", draft.category); put("description", draft.description); put("image", draft.image); put("author", "You"); put("published", false) })
+            put("steps", JsonArray(draft.steps.map { JsonPrimitive(it) }))
+            put("ingredients", JsonArray(draft.ingredients.map { row -> buildJsonObject { put("id", row.id); put("name", row.name); put("quantity", row.quantity.toDoubleOrNull() ?: 0.0); put("unit", UnitConversionHelper.canonicalUnitName(row.unit)); put("image", row.image) } }))
         }) { exportPrivate = false }
     }
     if (exportDetails && detail != null) CommunityExportMenu(detail!!) { exportDetails = false }
@@ -1268,7 +1401,9 @@ fun CommunityScreen(
                             screen = "home"
                             activeFilter = "post"
                             vm.feed("feed", search, category, filters = Json.parseToJsonElement(filterSettings).jsonObject)
-                            vm.loadRecommendations()
+                            if (!deviceOffline && isDeviceOnline(context)) {
+                                vm.loadRecommendations()
+                            }
                         }
                     },
                     enabled = !isBusy
@@ -1304,6 +1439,7 @@ fun CommunityScreen(
         )
     }
 }
+
 @Composable
 private fun LocalRecipeDetails(
     recipe: Recipe,
@@ -1776,7 +1912,7 @@ private fun RecipeEditor(
     var resolvingIngredient by rememberSaveable { mutableIntStateOf(-1) }
     var pickingIngredient by rememberSaveable { mutableStateOf(initialAddIngredient) }
     var ingredientQuery by rememberSaveable { mutableStateOf("") }
-    var ingredientExpanded by rememberSaveable { mutableStateOf(true) }
+    var ingredientExpanded by rememberSaveable { mutableStateOf(false) }
     var selectedIngredient by rememberSaveable { mutableLongStateOf(0L) }
     var ingredientName by rememberSaveable { mutableStateOf("") }
     var ingredientQuantity by rememberSaveable { mutableStateOf("1") }
@@ -1801,7 +1937,7 @@ private fun RecipeEditor(
     LaunchedEffect(ingredientPickerReturned) {
         if (ingredientPickerReturned) {
             pickingIngredient = true
-            ingredientExpanded = true
+            ingredientExpanded = false
             onIngredientPickerReopened()
             vm.reloadIngredientPicker()
         }
@@ -1843,12 +1979,35 @@ private fun RecipeEditor(
         }
     }
 
+    fun normalizeDraftUnits(source: RecipeDraft): RecipeDraft {
+        val convertedIngredients = source.ingredients.map { ing ->
+            val canonicalUnit = UnitConversionHelper.canonicalUnitName(ing.unit).ifBlank { "pcs" }
+            val parsedQty = ing.quantity.trim().replace(',', '.').toDoubleOrNull()
+            val cleanQty = if (parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0) {
+                BigDecimal.valueOf(parsedQty)
+                    .setScale(4, RoundingMode.HALF_UP)
+                    .stripTrailingZeros()
+                    .toPlainString()
+            } else {
+                "1"
+            }
+            ing.copy(
+                name = ing.name.trim(),
+                quantity = cleanQty,
+                unit = canonicalUnit
+            )
+        }
+        return source.copy(ingredients = convertedIngredients)
+    }
+
     fun executeSave() {
         if (vmBusy || recipeBusy || localSubmitting) return
         if ((draft.publish || draft.wasPublished) && isDeviceOffline(context)) {
             formSectionError = "Connect to the internet and try again."
             return
         }
+        pickingIngredient = false
+        ingredientExpanded = false
         localSubmitting = true
         val resolvedId = when {
             draft.recipeId != 0L -> draft.recipeId
@@ -1856,7 +2015,9 @@ private fun RecipeEditor(
             else -> 0L
         }
         val effectiveEditing = isEditingExisting || resolvedId != 0L
-        val cleanDraft = draft.copy(recipeId = if (effectiveEditing) resolvedId else 0L)
+        val cleanDraft = normalizeDraftUnits(
+            draft.copy(recipeId = if (effectiveEditing) resolvedId else 0L)
+        )
         scope.launch {
             try {
                 if (vm.saveVisibilityOnly(cleanDraft)) {
@@ -2426,7 +2587,7 @@ private fun RecipeEditor(
                                         ingredientUnit = UnitConversionHelper.canonicalUnitName(row.unit)
                                         ingredientImage = ""
                                         fieldError = ""
-                                        ingredientExpanded = true
+                                        ingredientExpanded = false
                                         pickingIngredient = true
                                     }) { Text("Match") }
                                 }
@@ -2451,7 +2612,7 @@ private fun RecipeEditor(
                     } else {
                         row.name
                     }
-                    key("${row.id}_${row.name}_$index") {
+                    key("${row.id}_$index") {
                         SwipeToDeleteDraftIngredientRow(
                             onDelete = {
                                 ingredientSectionError = ""
@@ -2491,7 +2652,7 @@ private fun RecipeEditor(
                                         ingredientUnit = normUnit
                                         ingredientImage = row.image
                                         fieldError = ""
-                                        ingredientExpanded = true
+                                        ingredientExpanded = false
                                         pickingIngredient = true
                                     }) { Icon(Icons.Default.Edit, "Edit ${row.name}", Modifier.size(19.dp)) }
                                     IconButton(onClick = {
@@ -2519,7 +2680,7 @@ private fun RecipeEditor(
                         ingredientQuantity = "1"
                         ingredientUnit = "pcs"
                         fieldError = ""
-                        ingredientExpanded = true
+                        ingredientExpanded = false
                         pickingIngredient = true
                     },
                     enabled = !busy && !uploadingVideo && !scanningRecipeImage,
@@ -2855,17 +3016,27 @@ private fun RecipeEditor(
         confirmButton = { TextButton(onClick = { photoError = "" }) { Text("OK") } }
     )
     if (pickingIngredient) {
-        ModalBottomSheet(onDismissRequest = { pickingIngredient = false }) {
+        var unitMenuOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(pickingIngredient) {
+            if (!pickingIngredient) unitMenuOpen = false
+        }
+        ModalBottomSheet(onDismissRequest = {
+            unitMenuOpen = false
+            ingredientExpanded = false
+            pickingIngredient = false
+            editingIngredient = -1
+            resolvingIngredient = -1
+        }) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .imePadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    if (editingIngredient >= 0) "Edit ingredient" else "Add ingredient",
+                    if (editingIngredient in draft.ingredients.indices) "Edit ingredient" else "Add ingredient",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -2889,7 +3060,7 @@ private fun RecipeEditor(
                         )
                     }
                 }
-                if (editingIngredient < 0) {
+                if (editingIngredient !in draft.ingredients.indices) {
                     com.example.smartpantry.ui.theme.IngredientPickerField(
                         query = ingredientQuery,
                         onQuery = {
@@ -2922,7 +3093,7 @@ private fun RecipeEditor(
                                     ingredientName = row.str("name")
                                     ingredientQuery = ingredientName
                                     ingredientImage = row.str("image")
-                                    if (resolvingIngredient < 0) {
+                                    if (resolvingIngredient !in draft.unresolved.indices) {
                                         val nextUnit = UnitConversionHelper.canonicalUnitName(row.str("unit"))
                                             .takeIf { it in recipeUnits } ?: "pcs"
                                         val prevUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
@@ -2945,14 +3116,15 @@ private fun RecipeEditor(
                         },
                         onCustom = {
                             vm.clearError()
-                            pickingIngredient = false
+                            unitMenuOpen = false
                             ingredientExpanded = false
+                            pickingIngredient = false
                             onCreateCustomIngredient(ingredientQuery.trim().take(50))
                         },
                         thumbnail = { choice ->
-                            val row = catalog.first { it.long("id").toString() == choice.key }
+                            val row = catalog.firstOrNull { it.long("id").toString() == choice.key }
                             RecipePhoto(
-                                row.str("image").ifBlank { choice.name.lowercase() },
+                                row?.str("image").orEmpty().ifBlank { choice.name.lowercase() },
                                 Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)),
                                 false
                             )
@@ -2963,7 +3135,7 @@ private fun RecipeEditor(
                     val (unitQtyPreview, unitQtyLabel) = resolveIngredientUnitQuantity(selectedCatalogRow, ingredientUnit)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Selected: $ingredientName", fontWeight = FontWeight.Bold)
-                        if (unitQtyPreview != null && unitQtyLabel != null) {
+                        if (unitQtyPreview != null && unitQtyLabel != null && unitQtyPreview.isFinite()) {
                             Text(
                                 "Unit weight: 1 pcs = ${BigDecimal.valueOf(unitQtyPreview).stripTrailingZeros().toPlainString()} $unitQtyLabel",
                                 style = MaterialTheme.typography.bodySmall,
@@ -2992,7 +3164,6 @@ private fun RecipeEditor(
                             .heightIn(min = 56.dp),
                         shape = RoundedCornerShape(12.dp)
                     )
-                    var unitMenuOpen by remember { mutableStateOf(false) }
                     val selectUnit: (String) -> Unit = { nextRawUnit ->
                         val prevCanonical = UnitConversionHelper.canonicalUnitName(ingredientUnit)
                         val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
@@ -3010,8 +3181,10 @@ private fun RecipeEditor(
                         ingredientUnit = nextCanonical
                     }
                     ExposedDropdownMenuBox(
-                        expanded = unitMenuOpen && !busy,
-                        onExpandedChange = { if (!busy) unitMenuOpen = it },
+                        expanded = unitMenuOpen && !busy && pickingIngredient,
+                        onExpandedChange = { open ->
+                            if (!busy && pickingIngredient) unitMenuOpen = open
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         OutlinedTextField(
@@ -3027,11 +3200,13 @@ private fun RecipeEditor(
                                 .heightIn(min = 56.dp),
                             shape = RoundedCornerShape(12.dp),
                             trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = unitMenuOpen && !busy)
+                                ExposedDropdownMenuDefaults.TrailingIcon(
+                                    expanded = unitMenuOpen && !busy && pickingIngredient
+                                )
                             }
                         )
                         ExposedDropdownMenu(
-                            expanded = unitMenuOpen && !busy,
+                            expanded = unitMenuOpen && !busy && pickingIngredient,
                             onDismissRequest = { unitMenuOpen = false }
                         ) {
                             recipeUnits.forEach { option ->
@@ -3055,14 +3230,19 @@ private fun RecipeEditor(
                     onClick = {
                         val canonicalPickedUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
                         val processedValue = ingredientQuantity.trim().replace(',', '.').toDoubleOrNull()
+                            ?.takeIf { it.isFinite() }
+                        val validEditIndex = editingIngredient.takeIf { it in draft.ingredients.indices } ?: -1
+                        val validResolveIndex = resolvingIngredient.takeIf { it in draft.unresolved.indices } ?: -1
+
                         val duplicate = draft.ingredients.firstOrNull {
                             it.id == selectedIngredient &&
                                     UnitConversionHelper.canonicalUnitName(it.unit) == canonicalPickedUnit
                         } ?: draft.ingredients.firstOrNull { it.id == selectedIngredient }
 
-                        val combined = if (resolvingIngredient >= 0 && duplicate != null && processedValue != null) {
+                        val combined = if (validResolveIndex >= 0 && duplicate != null && processedValue != null) {
                             val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, canonicalPickedUnit)
                             UnitConversionHelper.convert(processedValue, canonicalPickedUnit, duplicate.unit, w, wu)
+                                ?.takeIf { it.isFinite() }
                                 ?.let { duplicate.quantity.toBigDecimalOrNull()?.add(BigDecimal.valueOf(it)) }
                         } else null
 
@@ -3076,8 +3256,9 @@ private fun RecipeEditor(
                         fieldError = when {
                             selectedIngredient == 0L -> "Select an ingredient."
                             blockedByDiet -> DietaryCheckHelper.errorText(dietaryMode, ingredientName)
+                            processedValue == null -> "Enter a valid quantity."
                             quantityError != null -> quantityError
-                            editingIngredient < 0 && duplicate != null && resolvingIngredient < 0 ->
+                            validEditIndex < 0 && duplicate != null && validResolveIndex < 0 ->
                                 "Already in this recipe. Edit its existing quantity."
                             combined != null ->
                                 quantityInputProblem(combined.stripTrailingZeros().toPlainString(), duplicate?.unit ?: canonicalPickedUnit, 1_000_000.0).orEmpty()
@@ -3105,19 +3286,26 @@ private fun RecipeEditor(
                                         it
                                     }
                                 }
-                                editingIngredient >= 0 -> draft.ingredients.mapIndexed { i, old ->
-                                    if (i == editingIngredient) row else old
+                                validEditIndex >= 0 -> draft.ingredients.mapIndexed { i, old ->
+                                    if (i == validEditIndex) row else old
                                 }
                                 else -> draft.ingredients + row
                             }
                             ingredientSectionError = ""
+                            unitMenuOpen = false
+                            ingredientExpanded = false
                             vm.editDraft(
                                 draft.copy(
                                     ingredients = ingredients,
-                                    unresolved = draft.unresolved.filterIndexed { i, _ -> i != resolvingIngredient }
+                                    unresolved = if (validResolveIndex >= 0) {
+                                        draft.unresolved.filterIndexed { i, _ -> i != validResolveIndex }
+                                    } else {
+                                        draft.unresolved
+                                    }
                                 )
                             )
                             pickingIngredient = false
+                            editingIngredient = -1
                             resolvingIngredient = -1
                         }
                     },
@@ -3125,7 +3313,7 @@ private fun RecipeEditor(
                         .fillMaxWidth()
                         .heightIn(min = 50.dp),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text(if (editingIngredient >= 0) "Save ingredient" else "Add ingredient") }
+                ) { Text(if (editingIngredient in draft.ingredients.indices) "Save ingredient" else "Add ingredient") }
             }
         }
     }
@@ -3210,7 +3398,7 @@ private fun offlineVideoMessage(rawError: String? = null): String {
     }
 }
 
-private fun isDeviceOnline(context: android.content.Context): Boolean {
+internal fun isDeviceOnline(context: android.content.Context): Boolean {
     val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
             as? android.net.ConnectivityManager ?: return true
     val network = cm.activeNetwork ?: return false
@@ -3251,10 +3439,21 @@ internal fun UnitDropdown(label: String, value: String, options: List<String>, e
 private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Modifier, focusCommentId: Long = 0) {
     val post = data["post"]!!.jsonObject
     val busy by vm.busy.collectAsState()
+    val loading by vm.loading.collectAsState()
+    val detailIssue by vm.detailIssue.collectAsState()
+    val offline = rememberDeviceConnectivity().offline
+    val currentPostId = post.long("id")
+    var commentIssue by remember { mutableStateOf<Pair<String, FeedbackFailure>?>(null) }
+    var ratingIssue by remember { mutableStateOf<Pair<String, FeedbackFailure>?>(null) }
+    var deleteIssue by remember { mutableStateOf<Pair<String, FeedbackFailure>?>(null) }
+    var likeIssue by remember { mutableStateOf<Triple<Long, String, FeedbackFailure>?>(null) }
+    var commentSuccess by remember { mutableStateOf<String?>(null) }
+    var ratingSuccess by remember { mutableStateOf<String?>(null) }
     val c = MaterialTheme.colorScheme
     var editor by rememberSaveable { mutableStateOf(false) }
     var commentId by rememberSaveable { mutableLongStateOf(0) }
     var text by rememberSaveable { mutableStateOf("") }
+    var commentLimitReached by rememberSaveable { mutableStateOf(false) }
     var rating by rememberSaveable { mutableIntStateOf(0) }
     var commentRequest by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var deleteId by rememberSaveable { mutableLongStateOf(0) }
@@ -3262,7 +3461,9 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
     val reviewScroll = rememberLazyListState()
     LaunchedEffect(focusCommentId, data) {
         val index = data.rows("comments").indexOfFirst { it.long("id") == focusCommentId }
-        if (focusCommentId > 0 && index >= 0) reviewScroll.animateScrollToItem(index + 3)
+        if (focusCommentId > 0 && index >= 0) {
+            reviewScroll.animateScrollToItem(index + 3 + if (commentSuccess != null) 1 else 0)
+        }
     }
     LazyColumn(
         modifier, state = reviewScroll,
@@ -3270,6 +3471,17 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
+            if (offline || detailIssue != null) {
+                FeedbackBanner(
+                    title = if (offline) "You’re offline. Showing previously loaded reviews."
+                    else "Couldn’t refresh comments and ratings.",
+                    failure = if (offline) FeedbackFailure.OFFLINE else detailIssue,
+                    actionLabel = if (offline) null else "Retry",
+                    enabled = !loading && !busy,
+                    onAction = { vm.loadDetail(currentPostId, keepVisible = true) }
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RecipePhoto(post.str("image"), Modifier.size(80.dp).clip(RoundedCornerShape(14.dp)))
                 Column(Modifier.weight(1f)) {
@@ -3292,7 +3504,7 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                     Text(if (myRating > 0) "Your rating · $myRating / 5" else "How was this recipe?", fontWeight = FontWeight.Bold)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         (1..5).forEach { value ->
-                            IconButton(onClick = { rating = value }, enabled = !busy) {
+                            IconButton(onClick = { rating = value; ratingIssue = null; ratingSuccess = null }, enabled = !busy && !loading) {
                                 Icon(
                                     if (value <= (if (rating > 0) rating else myRating)) Icons.Default.Star else Icons.Default.StarBorder,
                                     "$value stars",
@@ -3302,9 +3514,24 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                             }
                         }
                     }
+                    ratingIssue?.let { (message, failure) ->
+                        FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+                    }
+                    ratingSuccess?.let { FeedbackBanner(it, success = true) }
+                    if (rating == 0 && ratingSuccess == null) {
+                        Text("Select a star rating to submit.", style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+                    }
                     Button(
-                        onClick = { vm.action("rating", post.long("id"), buildJsonObject { put("value", rating) }) { rating = 0 } },
-                        enabled = rating in 1..5 && !busy,
+                        onClick = {
+                            ratingIssue = null
+                            ratingSuccess = null
+                            vm.submitReview(ReviewAction.RATE, currentPostId, buildJsonObject { put("value", rating) },
+                                onFailure = { message, failure -> ratingIssue = message to failure }
+                            ) {
+                                ratingSuccess = if (myRating > 0) "Rating updated." else "Rating submitted."
+                            }
+                        },
+                        enabled = rating in 1..5 && !busy && !loading && ratingSuccess == null,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     ) { Text(if (myRating > 0) "Update rating" else "Submit rating") }
@@ -3318,13 +3545,22 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text("Community comments", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { commentId = 0; text = ""; editor = true }, enabled = !busy) {
+                TextButton(onClick = {
+                    commentId = 0
+                    text = ""
+                    commentLimitReached = false
+                    commentIssue = null
+                    commentSuccess = null
+                    commentRequest = UUID.randomUUID().toString()
+                    editor = true
+                }, enabled = !busy && !loading) {
                     Icon(Icons.Default.Add, null, Modifier.size(18.dp))
                     Text("Comment")
                 }
             }
         }
-        if (data.rows("comments").isEmpty()) item {
+        commentSuccess?.let { message -> item { FeedbackBanner(message, success = true) } }
+        if (!offline && detailIssue == null && !loading && data.rows("comments").isEmpty()) item {
             EmptyCommunity("Start the conversation", "Share a helpful tip or tell others how your cooking went.", Icons.Default.ChatBubbleOutline)
         }
         items(data.rows("comments"), key = { it.long("id") }) { row ->
@@ -3356,13 +3592,15 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                         }
                         TextButton(
                             onClick = {
-                                vm.action(
-                                    "like",
-                                    post.long("id"),
-                                    buildJsonObject { put("commentId", row.long("id")); put("enabled", !row.flag("liked")) }
+                                likeIssue = null
+                                vm.submitReview(
+                                    ReviewAction.LIKE,
+                                    currentPostId,
+                                    buildJsonObject { put("commentId", row.long("id")); put("enabled", !row.flag("liked")) },
+                                    onFailure = { message, failure -> likeIssue = Triple(row.long("id"), message, failure) }
                                 )
                             },
-                            enabled = !busy,
+                            enabled = !busy && !loading,
                             contentPadding = PaddingValues(horizontal = 6.dp)
                         ) {
                             Icon(
@@ -3381,17 +3619,24 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
                                 DropdownMenuItem(text = { Text("Edit") }, onClick = {
                                     menuOpen = false
                                     commentId = row.long("id")
+                                    commentIssue = null
+                                    commentSuccess = null
                                     text = row.str("text")
+                                    commentLimitReached = text.length >= 1000
                                     editor = true
                                 })
                                 DropdownMenuItem(text = { Text("Delete") }, onClick = {
                                     menuOpen = false
+                                    deleteIssue = null
                                     deleteId = row.long("id")
                                 })
                             }
                         }
                     }
                     ReadableText(row.str("text"))
+                    likeIssue?.takeIf { it.first == row.long("id") }?.let { (_, message, failure) ->
+                        FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+                    }
                 }
             }
         }
@@ -3417,31 +3662,55 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
             )
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = cleanInput(it, 1000, 6) },
+                onValueChange = {
+                    val cleaned = cleanInput(it, 1000, 6)
+                    commentLimitReached = cleaned.length == 1000
+                    text = if (cleaned.lastOrNull()?.isHighSurrogate() == true) cleaned.dropLast(1) else cleaned
+                    commentIssue = null
+                },
                 placeholder = { Text("Share a cooking tip or your experience…") },
-                supportingText = { Text("${text.trim().length}/1000") },
+                supportingText = {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            when {
+                                text.isBlank() -> if (commentId == 0L) "Enter a comment to post." else "Enter a comment to save."
+                                commentLimitReached -> "1,000-character limit reached."
+                                else -> ""
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("${text.length}/1000")
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 4,
                 maxLines = 6,
                 shape = RoundedCornerShape(14.dp)
             )
+            commentIssue?.let { (message, failure) ->
+                FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+            }
             Button(
                 onClick = {
-                    vm.action(
-                        "comment",
-                        post.long("id"),
+                    val action = if (commentId == 0L) ReviewAction.POST else ReviewAction.EDIT
+                    commentIssue = null
+                    vm.submitReview(
+                        action,
+                        currentPostId,
                         buildJsonObject {
                             put("commentId", commentId)
                             put("text", text.trim())
                             put("requestId", commentRequest)
-                        }
+                        },
+                        onFailure = { message, failure -> commentIssue = message to failure }
                     ) {
+                        commentSuccess = action.confirmation
                         editor = false
                         text = ""
                         commentRequest = UUID.randomUUID().toString()
                     }
                 },
-                enabled = text.trim().isNotEmpty() && !busy,
+                enabled = text.isNotBlank() && !busy && !loading,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 50.dp),
@@ -3452,17 +3721,31 @@ private fun RecipeReviews(data: JsonObject, vm: CommunityViewModel, modifier: Mo
     if (deleteId > 0) AlertDialog(
         onDismissRequest = { if (!busy) deleteId = 0 },
         title = { Text("Delete your comment?") },
-        text = { Text("The comment and its likes will be removed.") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("The comment and its likes will be removed.")
+                deleteIssue?.let { (message, failure) ->
+                    FeedbackBanner(message, failure = failure, actionFailed = failure != FeedbackFailure.OFFLINE)
+                }
+            }
+        },
         confirmButton = {
             TextButton(
-                onClick = { vm.action("delete_comment", post.long("id"), buildJsonObject { put("commentId", deleteId) }) { deleteId = 0 } },
-                enabled = !busy
+                onClick = {
+                    deleteIssue = null
+                    vm.submitReview(ReviewAction.DELETE, currentPostId, buildJsonObject { put("commentId", deleteId) },
+                        onFailure = { message, failure -> deleteIssue = message to failure }
+                    ) {
+                        commentSuccess = ReviewAction.DELETE.confirmation
+                        deleteId = 0
+                    }
+                },
+                enabled = !busy && !loading
             ) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = { deleteId = 0 }, enabled = !busy) { Text("Cancel") } }
     )
 }
-
 
 @Composable
 internal fun ReadableText(value: String) {
@@ -3477,6 +3760,7 @@ internal fun ReadableText(value: String) {
         }
     }
 }
+
 @Composable
 internal fun SpRecipeStyleSnackbar(
     data: SnackbarData,

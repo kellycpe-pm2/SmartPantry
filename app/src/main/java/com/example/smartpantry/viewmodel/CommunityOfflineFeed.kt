@@ -22,22 +22,50 @@ internal fun filterLoadedCommunityPosts(
         "Vegan", "Halal" -> criteria["dietary"] = JsonPrimitive(category)
     }
     val supported = setOf("cuisine", "dietary", "dishType", "mealTypes")
+    val hasActiveCriterion = criteria.any { (key, value) ->
+        if (key !in supported) return@any true
+        if (key == "mealTypes") {
+            (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.isNotEmpty()
+        } else {
+            !(value as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+        }
+    }
     val requiresNetwork = criteria.keys.any { it !in supported } ||
-        cached.any { row -> criteria.keys.any { it !in row } }
+            (hasActiveCriterion && cached.any { row ->
+                criteria.any { (key, value) ->
+                    if (key !in supported) return@any false
+                    if (key == "mealTypes") {
+                        val hasSelection = (value as? JsonArray).orEmpty()
+                            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                            .isNotEmpty()
+                        hasSelection && key !in row
+                    } else {
+                        val hasExpected = !(value as? JsonPrimitive)?.contentOrNull.isNullOrBlank()
+                        val hasField = key in row || (key == "cuisine" && "category" in row)
+                        hasExpected && !hasField
+                    }
+                }
+            })
+    val query = search.trim()
     val rows = if (requiresNetwork) cached else cached.filter { row ->
-        val matchesSearch = search.isBlank() || listOf("title", "recipeName", "description", "author")
-            .any { row.str(it).contains(search.trim(), true) } ||
-            row.words("ingredientNames").any { it.contains(search.trim(), true) }
+        val matchesSearch = query.isBlank() ||
+                listOf("title", "recipeName", "description", "author").any { row.str(it).contains(query, true) } ||
+                row.words("ingredientNames").any { it.contains(query, true) }
         matchesSearch && criteria.all { (key, value) ->
             if (key == "mealTypes") {
-                val selected = (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                row.words(key).any { it in selected }
+                val selected = (value as? JsonArray).orEmpty()
+                    .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    .filter { it.isNotBlank() }
+                selected.isEmpty() || row.words(key).any { actualMeal ->
+                    selected.any { chosen -> actualMeal.equals(chosen, ignoreCase = true) }
+                }
             } else {
-                val expected = (value as? JsonPrimitive)?.contentOrNull
+                val expected = (value as? JsonPrimitive)?.contentOrNull.orEmpty()
+                if (expected.isBlank()) return@all true
                 val actual = row.str(key).ifBlank { if (key == "cuisine") row.str("category") else "" }
                 actual.equals(expected, true) ||
-                    (key == "cuisine" && expected == "Malaysian" && actual in setOf("Malay", "Chinese", "Indian")) ||
-                    (key == "dietary" && expected == "Vegan" && row.flag("vegan"))
+                        (key == "cuisine" && expected == "Malaysian" && actual in setOf("Malay", "Chinese", "Indian")) ||
+                        (key == "dietary" && expected == "Vegan" && row.flag("vegan"))
             }
         }
     }

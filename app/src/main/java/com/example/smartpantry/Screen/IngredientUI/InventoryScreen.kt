@@ -1,10 +1,9 @@
 package com.example.smartpantry.Screen.IngredientUI
 
+import android.app.DatePickerDialog
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
-import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -23,6 +22,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -40,12 +41,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
 import com.example.smartpantry.Screen.CommunityScreen.SmartPantrySectionHeader
+import com.example.smartpantry.Screen.CommunityScreen.UnitConversionHelper
 import com.example.smartpantry.Screen.FoodLog.FoodLogRepository
 import com.example.smartpantry.Screen.Home.ContextAddButton
 import com.example.smartpantry.model.Ingredient
@@ -76,6 +79,27 @@ private fun startOfTodayMillis(): Long {
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
+}
+
+private fun endOfDayMillis(year: Int, monthZeroBased: Int, dayOfMonth: Int): Long {
+    return Calendar.getInstance().apply {
+        set(Calendar.YEAR, year)
+        set(Calendar.MONTH, monthZeroBased)
+        set(Calendar.DAY_OF_MONTH, dayOfMonth)
+        set(Calendar.HOUR_OF_DAY, 23)
+        set(Calendar.MINUTE, 59)
+        set(Calendar.SECOND, 59)
+        set(Calendar.MILLISECOND, 999)
+    }.timeInMillis
+}
+
+private fun hasValidatedInternet(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return false
+    val network = cm.activeNetwork ?: return false
+    val caps = cm.getNetworkCapabilities(network) ?: return false
+    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
 
 @Immutable
@@ -175,7 +199,6 @@ data class FreshnessMeta(
     val barColor: Color
 )
 
-@RequiresApi(Build.VERSION_CODES.GINGERBREAD)
 fun computeFreshness(
     expiredDate: Long,
     palette: SpSemanticPalette,
@@ -250,8 +273,8 @@ fun computeFreshness(
 }
 
 fun spFormatShelfLife(minDays: Number?, maxDays: Number?): String? {
-    val min = minDays?.toInt()?.takeIf { it > 0 }
-    val max = maxDays?.toInt()?.takeIf { it > 0 }
+    val min = minDays?.toInt()?.takeIf { it >= 0 }
+    val max = maxDays?.toInt()?.takeIf { it >= 0 }
     return when {
         min != null && max != null && min != max -> "${min}–${max} days"
         max != null -> "$max days"
@@ -404,7 +427,7 @@ fun SpPrimaryGradientButton(
 }
 
 @Composable
-private fun SpBottomToastBanner(
+fun SpBottomToastBanner(
     message: String,
     palette: SpSemanticPalette,
     onDismiss: () -> Unit,
@@ -447,7 +470,7 @@ private fun SpBottomToastBanner(
 }
 
 @Composable
- fun SpRecipeStyleSnackbar(
+fun SpRecipeStyleSnackbar(
     data: SnackbarData,
     palette: SpSemanticPalette
 ) {
@@ -519,7 +542,6 @@ private data class StorageZoneSpec(
     val badgeFg: Color
 )
 
-@RequiresApi(Build.VERSION_CODES.GINGERBREAD)
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun InventoryScreen(
@@ -528,6 +550,7 @@ fun InventoryScreen(
     onEditIngredientClick: (Long) -> Unit = {},
     onIngredientClick: (Long) -> Unit,
     onEditClick: (Long) -> Unit,
+    onUpdateBatch: ((IngredientUser) -> Unit)? = null,
     vm: IngredientUserViewModel = viewModel(),
     ingredientVm: IngredientViewModel = viewModel(),
     onBack: (() -> Unit)? = null
@@ -600,6 +623,15 @@ fun InventoryScreen(
 
     var longPressedPantryGroup by remember { mutableStateOf<SpGroupedPantryItem?>(null) }
     var longPressedPantryBatch by remember { mutableStateOf<IngredientUser?>(null) }
+    var editingBatch by remember { mutableStateOf<IngredientUser?>(null) }
+    var sheetQty by remember { mutableStateOf("") }
+    var sheetUnit by remember { mutableStateOf("pcs") }
+    var sheetLocation by remember { mutableStateOf("Fridge") }
+    var sheetExpiryDaysText by remember { mutableStateOf("") }
+    var sheetExpiryMillis by remember { mutableStateOf(0L) }
+    var sheetErrorText by remember { mutableStateOf<String?>(null) }
+    var unitMenuExpanded by remember { mutableStateOf(false) }
+
     var exportTarget by remember { mutableStateOf<Pair<Ingredient, List<IngredientUser>>?>(null) }
     var deleteConfirmBatch by remember { mutableStateOf<Pair<Ingredient, List<IngredientUser>>?>(null) }
 
@@ -612,12 +644,7 @@ fun InventoryScreen(
 
     val onRefresh: () -> Unit = {
         coroutineScope.launch {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val network = cm?.activeNetwork
-            val caps = cm?.getNetworkCapabilities(network)
-            val isOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-
-            if (!isOnline) {
+            if (!hasValidatedInternet(context)) {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
                     message = "You are offline. Showing local pantry items.",
@@ -1266,7 +1293,7 @@ fun InventoryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(24f)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
                     .navigationBarsPadding()
             ) {
                 SpBottomToastBanner(
@@ -1281,7 +1308,7 @@ fun InventoryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(25f)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 148.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
                     .navigationBarsPadding()
             ) { data ->
                 SpRecipeStyleSnackbar(data = data, palette = palette)
@@ -1291,7 +1318,7 @@ fun InventoryScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .zIndex(20f)
-                    .padding(end = 20.dp, bottom = if (hasActiveSnackbar) 220.dp else 148.dp)
+                    .padding(end = 20.dp, bottom = 84.dp)
                     .navigationBarsPadding(),
                 onIngredient = {
                     knownIngredientIds = allIngredients.mapNotNull { it.ingredientId }.filter { it != 0L }.toSet()
@@ -1300,6 +1327,351 @@ fun InventoryScreen(
                 },
                 onPantry = onAddInventoryClick
             )
+        }
+    }
+
+    if (editingBatch != null) {
+        val target = editingBatch!!
+        val ingId = target.ingredientId ?: 0L
+        val ing = ingredientMap[ingId]
+        val shelfLife = spFormatShelfLife(ing?.minExpiredDuration, ing?.maxExpiredDuration)
+        val dateFormat = remember(currentLocale) { SimpleDateFormat("dd MMM yyyy", currentLocale) }
+        val unitOptions = listOf("pcs", "g", "kg", "mL", "L")
+        val locationOptions = listOf("Fridge", "Freezer", "Pantry")
+
+        fun validateBatchExpiryDays(days: Int?): String? {
+            if (days == null) return null
+            if (days < 0) return "Duration cannot be less than 0 (< 0)."
+            if (days > 3650) return "Duration cannot be greater than 3650 (> 3650)."
+            return null
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = {
+                editingBatch = null
+                sheetErrorText = null
+            },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surface
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "Edit batch · ${ing?.ingredientName ?: "Ingredient #$ingId"}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = cs.onSurface
+                )
+
+                ing?.weight?.takeIf { it > 0.0 }?.let { w ->
+                    val refUnit = ing.unit.orEmpty().ifBlank { "pcs" }
+                    Text(
+                        text = "Unit reference: 1 count/unit = ${formatQty2(w)} $refUnit",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (shelfLife != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cs.surfaceVariant,
+                        border = BorderStroke(1.dp, cs.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Recommended shelf life: $shelfLife",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cs.primary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ing?.minExpiredDuration?.toInt()?.takeIf { it > 0 }?.let { minD ->
+                                    AssistChip(
+                                        onClick = {
+                                            sheetExpiryDaysText = minD.toString()
+                                            val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, minD) }
+                                            sheetExpiryMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+                                            sheetErrorText = validateBatchExpiryDays(minD)
+                                        },
+                                        label = { Text("Min (${minD}d)", fontWeight = FontWeight.Bold) }
+                                    )
+                                }
+                                ing?.maxExpiredDuration?.toInt()?.takeIf { it > 0 }?.let { maxD ->
+                                    AssistChip(
+                                        onClick = {
+                                            sheetExpiryDaysText = maxD.toString()
+                                            val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, maxD) }
+                                            sheetExpiryMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+                                            sheetErrorText = validateBatchExpiryDays(maxD)
+                                        },
+                                        label = { Text("Max (${maxD}d)", fontWeight = FontWeight.Bold) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = sheetQty,
+                        onValueChange = {
+                            sheetQty = it.take(12)
+                            sheetErrorText = null
+                        },
+                        label = { Text("Quantity *") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    ExposedDropdownMenuBox(
+                        expanded = unitMenuExpanded,
+                        onExpandedChange = { unitMenuExpanded = !unitMenuExpanded },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        OutlinedTextField(
+                            value = sheetUnit,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Unit") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(unitMenuExpanded) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth()
+                        )
+                        ExposedDropdownMenu(
+                            expanded = unitMenuExpanded,
+                            onDismissRequest = { unitMenuExpanded = false }
+                        ) {
+                            unitOptions.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = { Text(opt) },
+                                    onClick = {
+                                        val converted = UnitConversionHelper.convert(
+                                            amount = sheetQty.trim().toDoubleOrNull() ?: 0.0,
+                                            fromUnit = sheetUnit,
+                                            toUnit = opt,
+                                            unitWeight = ing?.weight,
+                                            unitWeightUnit = ing?.unit
+                                        )
+                                        if (converted != null && converted.isFinite() && converted > 0.0) {
+                                            sheetQty = formatQty2(converted)
+                                        }
+                                        sheetUnit = opt
+                                        unitMenuExpanded = false
+                                        sheetErrorText = null
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    "Storage location",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    locationOptions.forEach { spot ->
+                        val selected = sheetLocation.equals(spot, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) palette.accentChipBg else cs.surfaceVariant,
+                            border = BorderStroke(1.dp, if (selected) cs.primary else cs.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    sheetLocation = spot
+                                    val d = sheetExpiryDaysText.toIntOrNull()
+                                    sheetErrorText = if (d != null) validateBatchExpiryDays(d) else null
+                                }
+                        ) {
+                            Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    spot,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) palette.accentChipFg else cs.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = sheetExpiryDaysText,
+                    onValueChange = { input ->
+                        val hasMinus = input.trimStart().startsWith("-")
+                        val digits = input.filter { it.isDigit() }.take(5)
+                        sheetExpiryDaysText = if (hasMinus) "-$digits" else digits
+                        if (hasMinus) {
+                            sheetExpiryMillis = 0L
+                            sheetErrorText = "Duration cannot be less than 0 (< 0)."
+                        } else if (digits.isBlank()) {
+                            sheetExpiryMillis = 0L
+                            sheetErrorText = null
+                        } else {
+                            val d = digits.toIntOrNull()
+                            val err = validateBatchExpiryDays(d)
+                            sheetErrorText = err
+                            if (d != null && err == null) {
+                                val c = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, d) }
+                                sheetExpiryMillis = endOfDayMillis(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+                            }
+                        }
+                    },
+                    label = { Text("Expires in (days)") },
+                    supportingText = {
+                        Text(
+                            if (sheetExpiryMillis > 0L) "Expiry date: ${dateFormat.format(Date(sheetExpiryMillis))}"
+                            else "Enter 0–3650 days or tap calendar icon"
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            val todayStart = startOfTodayMillis()
+                            val cal = Calendar.getInstance().apply {
+                                if (sheetExpiryMillis >= todayStart) timeInMillis = sheetExpiryMillis
+                            }
+                            val dialog = DatePickerDialog(
+                                context,
+                                { _, y, m, d ->
+                                    val pickedEnd = endOfDayMillis(y, m, d)
+                                    if (pickedEnd < startOfTodayMillis()) {
+                                        sheetErrorText = "Duration cannot be less than 0 (< 0)."
+                                    } else {
+                                        val diffMs = (pickedEnd - System.currentTimeMillis()).coerceAtLeast(0L)
+                                        val diffDays = TimeUnit.MILLISECONDS.toDays(diffMs).coerceAtLeast(0L).toInt()
+                                        val err = validateBatchExpiryDays(diffDays)
+                                        sheetErrorText = err
+                                        if (err == null) {
+                                            sheetExpiryMillis = pickedEnd
+                                            sheetExpiryDaysText = diffDays.toString()
+                                        }
+                                    }
+                                },
+                                cal.get(Calendar.YEAR),
+                                cal.get(Calendar.MONTH),
+                                cal.get(Calendar.DAY_OF_MONTH)
+                            )
+                            dialog.datePicker.minDate = todayStart
+                            dialog.show()
+                        }) {
+                            Icon(Icons.Default.Event, "Pick expiry date", tint = cs.primary)
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                sheetErrorText?.let { errMsg ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.dangerBg,
+                        border = BorderStroke(1.dp, palette.dangerFg.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.ErrorOutline, null, tint = palette.dangerFg, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = errMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.dangerFg
+                            )
+                        }
+                    }
+                }
+
+                SpPrimaryGradientButton(
+                    text = "Save Changes",
+                    icon = Icons.Default.Check,
+                    onClick = {
+                        val daysVal = sheetExpiryDaysText.trim().toIntOrNull()
+                        if (sheetExpiryDaysText.trim().startsWith("-") || (daysVal != null && daysVal < 0)) {
+                            val msg = "Duration cannot be less than 0 (< 0). Cannot add."
+                            sheetErrorText = msg
+                            coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                            return@SpPrimaryGradientButton
+                        }
+                        if (daysVal != null && daysVal > 3650) {
+                            val msg = "Duration cannot be greater than 3650 (> 3650). Cannot add."
+                            sheetErrorText = msg
+                            coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                            return@SpPrimaryGradientButton
+                        }
+
+                        val resolvedUnit = sheetUnit.ifBlank { "pcs" }
+                        val targetName = ing?.ingredientName?.takeIf(String::isNotBlank)
+                            ?: "Ingredient #${target.ingredientId ?: 0L}"
+                        val check = CommunityAlignedIngredientValidator.validate(
+                            rawName = targetName,
+                            rawQuantity = sheetQty,
+                            resolvedUnit,
+                            rawDescription = "",
+                            allowZero = false
+                        )
+                        val qty: Double? = (check.quantityText.ifBlank { sheetQty })
+                            .trim()
+                            .toDoubleOrNull()
+                        if (!check.isValid || check.quantityError != null || qty == null || !qty.isFinite() || qty <= INVENTORY_DONE_EPSILON) {
+                            sheetErrorText = check.quantityError ?: "Enter a valid quantity greater than 0."
+                            return@SpPrimaryGradientButton
+                        }
+                        if (sheetExpiryMillis > 0L && sheetExpiryMillis < startOfTodayMillis()) {
+                            sheetErrorText = "Duration cannot be less than 0 (< 0)."
+                            return@SpPrimaryGradientButton
+                        }
+
+                        val resolvedLocation = sheetLocation.ifBlank { "Pantry" }
+                        val updatedBatch = target.copy(
+                            quantity = qty,
+                            quantityUnit = resolvedUnit,
+                            locationStorage = resolvedLocation,
+                            expiredDate = sheetExpiryMillis
+                        )
+                        editingBatch = null
+                        sheetErrorText = null
+
+                        if (onUpdateBatch != null) {
+                            onUpdateBatch(updatedBatch)
+                        } else {
+                            vm.updateAndMergeInventoryBatch(
+                                batch = target,
+                                newQuantity = qty,
+                                newUnit = resolvedUnit,
+                                newLocation = resolvedLocation,
+                                newExpiredDate = sheetExpiryMillis
+                            ) { msg, ok ->
+                                createdSuccessMessage = msg
+                                if (!ok) sheetErrorText = msg
+                            }
+                        }
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+            }
         }
     }
 
@@ -1425,7 +1797,20 @@ fun InventoryScreen(
                     enabled = !pendingTransfer,
                     onClick = {
                         longPressedPantryBatch = null
-                        batch.id?.let(onEditClick)
+                        editingBatch = batch
+                        sheetErrorText = null
+                        sheetQty = formatQty2(batch.quantity ?: 0.0)
+                        sheetUnit = batch.quantityUnit.orEmpty().ifBlank { ing?.unit.orEmpty().ifBlank { "pcs" } }
+                        sheetLocation = batch.locationStorage.orEmpty().ifBlank { "Fridge" }
+                        val todayStart = startOfTodayMillis()
+                        val validExpiry = if (batch.expiredDate >= todayStart) batch.expiredDate else 0L
+                        sheetExpiryMillis = validExpiry
+                        val remDays = if (validExpiry > 0L) {
+                            TimeUnit.MILLISECONDS.toDays((validExpiry - System.currentTimeMillis()).coerceAtLeast(0L))
+                        } else {
+                            null
+                        }
+                        sheetExpiryDaysText = remDays?.toString().orEmpty()
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
@@ -1433,7 +1818,7 @@ fun InventoryScreen(
                 ) {
                     Icon(Icons.Default.Edit, null, tint = cs.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("Edit Batch", color = cs.onSurface, fontWeight = FontWeight.Bold)
+                    Text("Edit Ingredient", color = cs.onSurface, fontWeight = FontWeight.Bold)
                 }
                 SpPrimaryGradientButton(
                     text = "Share & Export",
@@ -1588,3 +1973,4 @@ private fun SpEmptyPantryCard(
         }
     }
 }
+

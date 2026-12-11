@@ -40,7 +40,8 @@ internal object PurchaseReviewRules {
             val stock = allocated.sumOf { it.quantity }
             reserved[key] = (reserved[key] ?: 0.0) + minOf(item.planned,stock) * scale(item.unit)
             val missing = (item.planned-stock).coerceAtLeast(0.0)
-            val rounded = if(unit(item.unit) in listOf("g","kg","mL","L")) ceil((missing-0.00000001).coerceAtLeast(0.0)*1000)/1000 else ceil((missing-0.00000001).coerceAtLeast(0.0))
+            val precision = if (unit(item.unit) in listOf("g", "kg", "mL", "L", "pcs")) 1000.0 else 1.0
+            val rounded = ceil((missing - 0.00000001).coerceAtLeast(0.0) * precision) / precision
             val manual = live.any { convert(it.quantity,it.unit,item.unit)==null }
             // An unknown package size prevents a numerical recommendation.
             val buy = if(manual) item.buying else minOf(item.buying,rounded)
