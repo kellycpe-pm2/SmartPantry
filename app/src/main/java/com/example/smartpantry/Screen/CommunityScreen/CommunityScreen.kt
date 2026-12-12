@@ -61,6 +61,8 @@ import com.example.smartpantry.Screen.IngredientUI.SpSemanticPalette
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
 import com.example.smartpantry.Screen.RecipeUI.CommunityExportMenu
 import com.example.smartpantry.Screen.RecipeUi.CloudVideoUploader
+import com.example.smartpantry.community.CookingVideoCard
+import com.example.smartpantry.community.isPlayableRecipeVideo
 import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.model.Recipe
 import com.example.smartpantry.viewmodel.CommunityViewModel
@@ -1996,7 +1998,7 @@ private fun RecipeEditor(
         return source.copy(ingredients = convertedIngredients)
     }
 
-    fun executeSave() {
+    fun executeSave(source: RecipeDraft = vm.draft.value) {
         if (vmBusy || recipeBusy || localSubmitting) return
         if (!isDeviceOnline(context)) {
             formSectionError = "Your changes are still here. Reconnect to save."
@@ -2006,13 +2008,13 @@ private fun RecipeEditor(
         ingredientExpanded = false
         localSubmitting = true
         val resolvedId = when {
-            draft.recipeId != 0L -> draft.recipeId
+            source.recipeId != 0L -> source.recipeId
             isEditingExisting && fallbackRecipeId != 0L -> fallbackRecipeId
             else -> 0L
         }
         val effectiveEditing = isEditingExisting || resolvedId != 0L
         val cleanDraft = normalizeDraftUnits(
-            draft.copy(recipeId = if (effectiveEditing) resolvedId else 0L)
+            source.copy(recipeId = if (effectiveEditing) resolvedId else 0L)
         )
         scope.launch {
             try {
@@ -2189,11 +2191,11 @@ private fun RecipeEditor(
         }
     }
 
-    fun confirmOrSave() {
+    fun confirmOrSave(source: RecipeDraft = vm.draft.value) {
         when {
-            draft.wasPublished && !draft.publish -> confirmHide = true
-            draft.publish && !draft.wasPublished -> confirmPublish = true
-            else -> executeSave()
+            source.wasPublished && !source.publish -> confirmHide = true
+            source.publish && !source.wasPublished -> confirmPublish = true
+            else -> executeSave(source)
         }
     }
 
@@ -2248,9 +2250,9 @@ private fun RecipeEditor(
                 CloudVideoUploader.uploadVideo(context, localUri)
                     .onSuccess { cloudUrl ->
                         pendingLocalVideoUri = null
-                        vm.editDraft(draft.copy(videoUrl = cloudUrl))
+                        vm.editDraft(vm.draft.value.copy(videoUrl = cloudUrl))
                         uploadingVideo = false
-                        confirmOrSave()
+                        confirmOrSave(vm.draft.value)
                     }
                     .onFailure { err ->
                         uploadingVideo = false

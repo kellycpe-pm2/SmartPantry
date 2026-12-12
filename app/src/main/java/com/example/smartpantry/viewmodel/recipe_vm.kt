@@ -423,6 +423,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 isVegan = draft.vegan || draft.dietary.equals("Vegan", ignoreCase = true),
                 description = draft.description.trim().ifBlank { null },
                 cookingSteps = cleanSteps,
+                cookingVideoUrl = draft.videoUrl.trim().ifBlank { null },
                 createAt = System.currentTimeMillis(),
                 localRecipeImage = localPath,
                 recipeImage = null,
@@ -560,6 +561,7 @@ class recipe_vm(app: Application) : AndroidViewModel(app) {
                 isVegan = draft.vegan || draft.dietary.equals("Vegan", ignoreCase = true),
                 description = draft.description.trim().ifBlank { null },
                 cookingSteps = cleanSteps,
+                cookingVideoUrl = draft.videoUrl.trim().ifBlank { null },
                 localRecipeImage = finalLocalPath,
                 recipeImage = if (imageChanged) null else existing.recipeImage,
                 userId = uid

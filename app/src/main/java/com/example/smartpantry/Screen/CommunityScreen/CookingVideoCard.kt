@@ -1,23 +1,24 @@
-package com.example.smartpantry.Screen.CommunityScreen
+package com.example.smartpantry.community
 
-import com.example.smartpantry.core.isDeviceOffline
-import com.example.smartpantry.model.*
-
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,14 +27,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.smartpantry.Screen.CommunityScreen.RecipePhoto
+import com.example.smartpantry.model.validRecipeVideo
 
 private fun extractYouTubeId(rawUrl: String): String? {
     val trimmed = rawUrl.trim()
@@ -50,20 +49,12 @@ private fun extractYouTubeId(rawUrl: String): String? {
     return null
 }
 
-private fun isLocalUriOrPath(url: String): Boolean {
-    val trimmed = url.trim()
-    val lower = trimmed.lowercase()
-    return lower.startsWith("content://") ||
-            lower.startsWith("file://") ||
-            trimmed.startsWith("/")
-}
-
 private fun isLocalOrDirectVideo(url: String): Boolean {
     val trimmed = url.trim()
     val lower = trimmed.lowercase()
     if (extractYouTubeId(lower) != null) return false
 
-    if (isLocalUriOrPath(trimmed)) {
+    if (lower.startsWith("content://") || lower.startsWith("file://") || trimmed.startsWith("/")) {
         return true
     }
 
@@ -79,19 +70,11 @@ private fun isLocalOrDirectVideo(url: String): Boolean {
 
 fun isPlayableRecipeVideo(url: String): Boolean {
     val trimmed = url.trim()
-    return trimmed.isNotBlank() && (validRecipeVideo(trimmed) || isLocalUriOrPath(trimmed))
-}
-
-private fun openExternalVideoLink(context: android.content.Context, rawUrl: String): Boolean {
-    val clean = rawUrl.trim()
-    if (clean.isBlank()) return false
-    return runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    if (trimmed.isBlank()) return false
+    return validRecipeVideo(trimmed) ||
+            trimmed.startsWith("content://", ignoreCase = true) ||
+            trimmed.startsWith("file://", ignoreCase = true) ||
+            trimmed.startsWith("/")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,13 +87,7 @@ internal fun CookingVideoCard(
     if (url.isBlank()) return
     val context = LocalContext.current
     var showPlayer by remember { mutableStateOf(false) }
-    var errorTitle by remember { mutableStateOf<String?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showLinkActionInDialog by remember { mutableStateOf(false) }
-
-    val isYouTube = remember(url) { extractYouTubeId(url) != null }
-    val isDirectOrUploaded = remember(url) { isLocalOrDirectVideo(url) }
-    val isLocalFile = remember(url) { isLocalUriOrPath(url) }
+    var invalidUrl by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -118,31 +95,11 @@ internal fun CookingVideoCard(
             .height(178.dp)
             .clip(RoundedCornerShape(18.dp))
             .clickable {
-                if (!isPlayableRecipeVideo(url)) {
-                    errorTitle = "Cannot play video"
-                    errorMessage = "This video link or file cannot be played. Choose a valid video or URL."
-                    showLinkActionInDialog = false
-                    return@clickable
+                if (isPlayableRecipeVideo(url)) {
+                    showPlayer = true
+                } else {
+                    invalidUrl = true
                 }
-                if (!isLocalFile && !isDeviceOnline(context)) {
-                    errorTitle = "No internet connection"
-                    errorMessage = "Connect to the internet to view this video because it cannot be loaded offline."
-                    showLinkActionInDialog = !isLocalFile
-                    return@clickable
-                }
-                if (isYouTube) {
-                    errorTitle = "Video unavailable"
-                    errorMessage = "YouTube video cannot be shown in-app (audio-only playback may occur). Tap Open link to watch on YouTube."
-                    showLinkActionInDialog = true
-                    return@clickable
-                }
-                if (!isDirectOrUploaded) {
-                    errorTitle = "Cannot play video"
-                    errorMessage = "This link cannot be played directly in the app. You can try opening the link externally."
-                    showLinkActionInDialog = true
-                    return@clickable
-                }
-                showPlayer = true
             }
     ) {
         RecipePhoto(
@@ -162,7 +119,7 @@ internal fun CookingVideoCard(
         ) {
             Icon(
                 imageVector = Icons.Default.PlayArrow,
-                contentDescription = "Play cooking video",
+                contentDescription = "Play cooking video in app",
                 tint = Color.White,
                 modifier = Modifier
                     .padding(12.dp)
@@ -213,137 +170,77 @@ internal fun CookingVideoCard(
                     }
                 }
 
-                UploadedVideoPlayer(
+                InAppVideoSurface(
                     url = url,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(230.dp)
-                        .clip(RoundedCornerShape(16.dp)),
-                    onPlaybackError = { msg ->
-                        showPlayer = false
-                        errorTitle = "Cannot play video"
-                        errorMessage = msg
-                        showLinkActionInDialog = !isLocalFile
-                    }
+                        .clip(RoundedCornerShape(16.dp))
                 )
-            }
-        }
-    }
 
-    if (errorTitle != null && errorMessage != null) {
-        AlertDialog(
-            onDismissRequest = {
-                errorTitle = null
-                errorMessage = null
-                showLinkActionInDialog = false
-            },
-            title = { Text(errorTitle!!) },
-            text = { Text(errorMessage!!) },
-            confirmButton = {
-                if (showLinkActionInDialog) {
+                if (!isLocalOrDirectVideo(url)) {
                     TextButton(
                         onClick = {
-                            val opened = openExternalVideoLink(context, url)
-                            errorTitle = null
-                            errorMessage = null
-                            showLinkActionInDialog = false
-                            if (!opened) {
-                                errorTitle = "Cannot open link"
-                                errorMessage = "No app or browser could open this video link."
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()))
+                                context.startActivity(intent)
                             }
-                        }
+                        },
+                        modifier = Modifier.align(Alignment.End)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            imageVector = Icons.Default.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Open link")
+                        Text("Open external link")
                     }
-                } else {
-                    TextButton(
-                        onClick = {
-                            errorTitle = null
-                            errorMessage = null
-                        }
-                    ) { Text("OK") }
                 }
-            },
-            dismissButton = {
-                if (showLinkActionInDialog) {
-                    TextButton(
-                        onClick = {
-                            errorTitle = null
-                            errorMessage = null
-                            showLinkActionInDialog = false
-                        }
-                    ) { Text("Close") }
-                }
+            }
+        }
+    }
+
+    if (invalidUrl) {
+        AlertDialog(
+            onDismissRequest = { invalidUrl = false },
+            title = { Text("Cannot play video") },
+            text = { Text("This video link or file cannot be played. Choose a valid video from storage or a valid URL.") },
+            confirmButton = {
+                TextButton(onClick = { invalidUrl = false }) { Text("OK") }
             }
         )
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun UploadedVideoPlayer(
+private fun InAppVideoSurface(
     url: String,
-    modifier: Modifier = Modifier,
-    onPlaybackError: (String) -> Unit
+    modifier: Modifier = Modifier
 ) {
+    val ytId = remember(url) { extractYouTubeId(url) }
+    val useExoPlayer = remember(url) { isLocalOrDirectVideo(url) }
     val context = LocalContext.current
-    val isLocalFile = remember(url) { isLocalUriOrPath(url) }
-    var hasVideoFrame by remember { mutableStateOf(false) }
-    var hasSurface by remember { mutableStateOf(false) }
-    var noVideoTrackWarning by remember { mutableStateOf(false) }
 
-    val mediaUri = remember(url) {
-        val trimmed = url.trim()
-        if (trimmed.startsWith("/")) Uri.fromFile(java.io.File(trimmed)) else Uri.parse(trimmed)
-    }
-
-    val exoPlayer = remember(mediaUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(mediaUri))
-            prepare()
-            playWhenReady = true
+    if (useExoPlayer) {
+        val mediaUri = remember(url) {
+            val trimmed = url.trim()
+            if (trimmed.startsWith("/")) Uri.fromFile(java.io.File(trimmed)) else Uri.parse(trimmed)
         }
-    }
-
-    DisposableEffect(exoPlayer, isLocalFile) {
-        val listener = object : Player.Listener {
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                val visible = videoSize.width > 0 && videoSize.height > 0
-                hasVideoFrame = visible
-                if (!visible) {
-                    noVideoTrackWarning = true
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                val msg = if (!isLocalFile && !isDeviceOnline(context)) {
-                    "No internet connection. Connect to the internet to see this video."
-                } else {
-                    "Video cannot be displayed or played (${error.errorCodeName.lowercase().replace('_', ' ')})."
-                }
-                onPlaybackError(msg)
+        val exoPlayer = remember(mediaUri) {
+            ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(mediaUri))
+                prepare()
+                playWhenReady = true
             }
         }
-        exoPlayer.addListener(listener)
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.clearVideoSurface()
-            exoPlayer.release()
+        DisposableEffect(exoPlayer) {
+            onDispose {
+                exoPlayer.clearVideoSurface()
+                exoPlayer.release()
+            }
         }
-    }
-
-    LaunchedEffect(hasSurface, isLocalFile) {
-        if (!isLocalFile && !isDeviceOnline(context)) {
-            onPlaybackError("No internet connection. Connect to the internet to see this video.")
-        }
-    }
-
-    Box(modifier = modifier.background(Color.Black)) {
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
@@ -353,7 +250,6 @@ private fun UploadedVideoPlayer(
                             width: Int,
                             height: Int
                         ) {
-                            hasSurface = true
                             exoPlayer.setVideoSurface(Surface(st))
                         }
 
@@ -364,60 +260,76 @@ private fun UploadedVideoPlayer(
                         ) = Unit
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            hasSurface = false
                             exoPlayer.clearVideoSurface()
                             return true
                         }
 
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                            hasVideoFrame = true
-                        }
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                     }
                     if (isAvailable && surfaceTexture != null) {
-                        hasSurface = true
                         exoPlayer.setVideoSurface(Surface(surfaceTexture))
                     }
                 }
             },
             update = { textureView ->
                 if (textureView.isAvailable && textureView.surfaceTexture != null) {
-                    hasSurface = true
                     exoPlayer.setVideoSurface(Surface(textureView.surfaceTexture))
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = modifier.background(Color.Black)
         )
-
-        if (noVideoTrackWarning && !hasVideoFrame) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.85f))
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.VideocamOff,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(32.dp)
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Video cannot be seen",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleSmall
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "This file has no visible video track or cannot render on this device.",
-                    color = Color.White.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center
-                )
+    } else {
+        val embedHtml = remember(url, ytId) {
+            val targetSrc = if (ytId != null) {
+                "https://www.youtube-nocookie.com/embed/$ytId?autoplay=1&playsinline=1&rel=0"
+            } else {
+                url.trim()
             }
+            """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <meta name="referrer" content="strict-origin-when-cross-origin">
+              <style>
+                html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+                iframe, video { width: 100%; height: 100%; border: 0; display: block; }
+              </style>
+            </head>
+            <body>
+              <iframe
+                src="$targetSrc"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                allowfullscreen>
+              </iframe>
+            </body>
+            </html>
+            """.trimIndent()
         }
+
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    webChromeClient = WebChromeClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?
+                        ): Boolean {
+                            return false
+                        }
+                    }
+                    val baseUrl = "https://${ctx.packageName.lowercase()}.example.com"
+                    loadDataWithBaseURL(baseUrl, embedHtml, "text/html", "UTF-8", null)
+                }
+            },
+            modifier = modifier.background(Color.Black)
+        )
     }
 }
