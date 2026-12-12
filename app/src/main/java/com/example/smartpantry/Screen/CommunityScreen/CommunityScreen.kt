@@ -1898,7 +1898,6 @@ private fun RecipeEditor(
     val recipeState by recipeVm.uiState.collectAsState()
     val catalog by vm.catalog.collectAsState()
     val catalogNames = remember(catalog) { catalog.associate { it.long("id") to it.str("name") } }
-    var helperVisible by rememberSaveable { mutableStateOf(false) }
     val draftError by vm.error.collectAsState()
     var titleError by rememberSaveable { mutableStateOf("") }
     var ingredientSectionError by rememberSaveable { mutableStateOf("") }
@@ -2498,17 +2497,6 @@ private fun RecipeEditor(
                 ) {
                     vm.editDraft(draft.copy(dishType = if (it == "Unspecified") "" else it))
                 }
-
-                FilledTonalButton(
-                    onClick = { vm.clearError(); helperVisible = true },
-                    enabled = !busy && !uploadingVideo && !scanningRecipeImage,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("AI Assist")
-                }
             }
         }
 
@@ -2797,7 +2785,7 @@ private fun RecipeEditor(
                     }
                 }
                 Text(
-                    "Timers are optional. For AI drafts, review each step and add a timer only where needed.",
+                    "Timers are optional.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.onSurfaceVariant
                 )
@@ -2951,26 +2939,6 @@ private fun RecipeEditor(
         },
         dismissButton = {
             TextButton(enabled = !busy, onClick = { confirmDelete = false }) { Text("Cancel") }
-        }
-    )
-    if (helperVisible) com.example.smartpantry.Ai.RecipeAiAssistantDialog(
-        draft = draft,
-        catalog = catalog,
-        onDismiss = { helperVisible = false; vm.clearError() },
-        onApply = { generated ->
-            ingredientSectionError = ""
-            stepSectionError = ""
-            formSectionError = ""
-            vm.editDraft(
-                generated.copy(
-                    recipeId = draft.recipeId,
-                    image = draft.image,
-                    videoUrl = draft.videoUrl,
-                    publish = draft.publish,
-                    wasPublished = draft.wasPublished
-                )
-            )
-            helperVisible = false
         }
     )
     if (photos) ModalBottomSheet(onDismissRequest = { photos = false }) {
