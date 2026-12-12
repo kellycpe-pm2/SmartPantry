@@ -1,7 +1,9 @@
 package com.example.smartpantry.Screen.Admin
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -40,14 +42,21 @@ fun AdminDashboard(onUsers: (String) -> Unit, onReviews: () -> Unit) {
         try {
             stats = kotlinx.coroutines.withTimeout(15000) { com.example.smartpantry.storage.remote.supabase.postgrest.rpc("admin_dashboard").decodeList<DashboardStats>().first() }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) { error = true } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { error = true }
+        catch (e: Exception) {
+            android.util.Log.e(
+                "AdminDashboard",
+                "Failed to load dashboard statistics",
+                e
+            )
+            error = true
+        }
         finally { loading = false }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text("Dashboard", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         if (loading && stats == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = loading && stats != null, onRefresh = { request++ }, modifier = Modifier.weight(1f)) {
-            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PullToRefreshBox(isRefreshing = loading && stats != null, onRefresh = { request++ }, modifier = Modifier.weight(1f)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 112.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (error) item { Text(if (stats == null) "Could not load statistics." else "Could not refresh statistics. Showing previously loaded data."); TextButton(onClick = { request++ }) { Text("Retry") } }
                 stats?.let { s ->
                     item { Text("User Overview", style = MaterialTheme.typography.titleMedium) }

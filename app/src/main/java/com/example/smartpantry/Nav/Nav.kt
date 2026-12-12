@@ -960,10 +960,27 @@ fun AppNavHost(
         if (profile?.role == "admin" && currentRoute in adminRoutes) {
             Box(Modifier.align(Alignment.BottomCenter)) {
                 AdminBottomBar(adminItems, currentRoute) { route ->
-                    if (route != currentRoute) navController.navigate(route) {
-                        launchSingleTop = true
-                        popUpTo("admin_dashboard") { saveState = true }
-                        restoreState = true
+                    if (route == "admin_dashboard") {
+                        if (currentRoute != "admin_dashboard") {
+                            val returned = navController.popBackStack(
+                                "admin_dashboard",
+                                inclusive = false
+                            )
+
+                            if (!returned) {
+                                navController.navigate("admin_dashboard") {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    } else if (route != currentRoute) {
+                        navController.navigate(route) {
+                            launchSingleTop = true
+                            popUpTo("admin_dashboard") {
+                                saveState = true
+                            }
+                            restoreState = true
+                        }
                     }
                 }
             }
