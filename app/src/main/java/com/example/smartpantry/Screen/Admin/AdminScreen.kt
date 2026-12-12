@@ -115,7 +115,7 @@ fun AdminScreen(
                 ) 0.001f else 1f),
             state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
+            contentPadding = PaddingValues(bottom = 112.dp)
         ) {
             items(vm.users, key = { it.userId }) { row ->
                 UserCard(row) {
