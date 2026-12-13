@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.smartpantry.Ai.GeminiScanHelper
+import com.example.smartpantry.Ai.CatalogueIngredient
 import com.example.smartpantry.Screen.IngredientUI.SpPrimaryGradientButton
 import com.example.smartpantry.Screen.IngredientUI.SpSemanticPalette
 import com.example.smartpantry.Screen.IngredientUI.spSemanticPalette
@@ -86,6 +87,10 @@ private fun recipeUnitName(rawUnit: String): String {
         else -> unit
     }
 }
+
+private fun scanIngredientKey(name: String): String =
+    java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC)
+        .trim().lowercase().replace(Regex("\\s+"), " ")
 
 private data class RecipeActionTarget(
     val recipeId: Long,
@@ -2061,10 +2066,34 @@ private fun RecipeEditor(
         scanningRecipeImage = true
         recipeScanError = ""
         scope.launch {
+            // Use the current catalogue rather than the scanner's empty default.
+            if (vm.catalog.value.isEmpty()) {
+                try {
+                    vm.loadCatalogFromLocalDb()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    scanningRecipeImage = false
+                    recipeScanError = "Unable to load the ingredient catalogue. Please try again."
+                    return@launch
+                }
+            }
+            val scanCatalogue = vm.catalog.value.mapNotNull { row ->
+                val id = row.long("id")
+                val name = row.str("name").trim()
+                if (id <= 0L || name.isBlank()) null
+                else CatalogueIngredient(
+                    id = id,
+                    name = name,
+                    unit = GeminiScanHelper.sanitizeAllowedUnit(row.str("unit"))
+                )
+            }.distinctBy { it.id }
+            val scanBase = vm.draft.value
             GeminiScanHelper.scanRecipeFromPath(
                 context = context,
                 imagePathOrUri = imageSource,
-                baseDraft = draft
+                baseDraft = scanBase,
+                catalogue = scanCatalogue
             ).onSuccess { scannedResult ->
                 scanningRecipeImage = false
 
@@ -2083,7 +2112,7 @@ private fun RecipeEditor(
                 val normalizedIngredients = scannedDraft.ingredients
                     .mapNotNull { ing ->
                         val cleanName = cleanInput(ing.name, 50, 0).trim()
-                        if (cleanName.isBlank()) return@mapNotNull null
+                        if (ing.id <= 0L || cleanName.isBlank()) return@mapNotNull null
                         val qty = ing.quantity.trim().toDoubleOrNull()
                             ?.takeIf { it.isFinite() && it > 0.0 && it <= 2_000_000.0 }
                             ?: 1.0
@@ -2095,7 +2124,6 @@ private fun RecipeEditor(
                         )
                     }
                     .take(50)
-                    .ifEmpty { draft.ingredients }
 
                 val updatedDraft: RecipeDraft = scannedDraft.copy(
                     recipeId = draft.recipeId,
@@ -2557,17 +2585,26 @@ private fun RecipeEditor(
                 if (draft.unresolved.isNotEmpty()) {
                     Surface(shape = RoundedCornerShape(14.dp), color = c.errorContainer) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("${draft.unresolved.size} ingredient(s) need a match", fontWeight = FontWeight.Bold, color = c.onErrorContainer)
+                            Text("${draft.unresolved.size} ingredient(s) need review", fontWeight = FontWeight.Bold, color = c.onErrorContainer)
                             Text(
-                                "Match each row to an existing ingredient or create a catalogue entry.",
+                                "Match unknown ingredients or remove repeated entries. To change a matched ingredient quantity, edit the existing row. Quantities are never combined automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.onErrorContainer
                             )
                             draft.unresolved.forEachIndexed { index, row ->
+                                val key = scanIngredientKey(row.name)
+                                val isDuplicate = draft.ingredients.any {
+                                    scanIngredientKey(it.name) == key
+                                } || draft.unresolved.take(index).any {
+                                    scanIngredientKey(it.name) == key
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(row.name, fontWeight = FontWeight.Medium)
                                         Text("${row.quantity} ${recipeUnitName(row.unit)}", style = MaterialTheme.typography.labelMedium)
+                                        if (isDuplicate) {
+                                            Text("Duplicate ingredient — review or remove", style = MaterialTheme.typography.bodySmall, color = c.onErrorContainer)
+                                        }
                                     }
                                     TextButton(onClick = {
                                         resolvingIngredient = index
@@ -2582,6 +2619,14 @@ private fun RecipeEditor(
                                         ingredientExpanded = false
                                         pickingIngredient = true
                                     }) { Text("Match") }
+                                    IconButton(onClick = {
+                                        vm.editDraft(vm.draft.value.copy(
+                                            unresolved = vm.draft.value.unresolved.filterIndexed { i, _ -> i != index }
+                                        ))
+                                        ingredientSectionError = vm.draft.value.ingredientProblem().orEmpty()
+                                    }) {
+                                        Icon(Icons.Default.DeleteOutline, "Remove ${row.name}")
+                                    }
                                 }
                             }
                         }
@@ -3206,17 +3251,9 @@ private fun RecipeEditor(
                         val validEditIndex = editingIngredient.takeIf { it in draft.ingredients.indices } ?: -1
                         val validResolveIndex = resolvingIngredient.takeIf { it in draft.unresolved.indices } ?: -1
 
-                        val duplicate = draft.ingredients.firstOrNull {
-                            it.id == selectedIngredient &&
-                                    recipeUnitName(it.unit) == canonicalPickedUnit
-                        } ?: draft.ingredients.firstOrNull { it.id == selectedIngredient }
-
-                        val combined = if (validResolveIndex >= 0 && duplicate != null && processedValue != null) {
-                            val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, canonicalPickedUnit)
-                            UnitConversionHelper.convert(processedValue, canonicalPickedUnit, duplicate.unit, w, wu)
-                                ?.takeIf { it.isFinite() }
-                                ?.let { duplicate.quantity.toBigDecimalOrNull()?.add(BigDecimal.valueOf(it)) }
-                        } else null
+                        val duplicate = draft.ingredients.withIndex().any { (index, item) ->
+                            index != validEditIndex && item.id == selectedIngredient
+                        }
 
                         val candidateRow = selectedCatalogRow ?: buildJsonObject {
                             put("name", ingredientName)
@@ -3230,10 +3267,8 @@ private fun RecipeEditor(
                             blockedByDiet -> DietaryCheckHelper.errorText(dietaryMode, ingredientName)
                             processedValue == null -> "Enter a valid quantity."
                             quantityError != null -> quantityError
-                            validEditIndex < 0 && duplicate != null && validResolveIndex < 0 ->
-                                "Already in this recipe. Edit its existing quantity."
-                            combined != null ->
-                                quantityInputProblem(combined.stripTrailingZeros().toPlainString(), duplicate?.unit ?: canonicalPickedUnit, 2_000_000.0).orEmpty()
+                            duplicate ->
+                                "Already in this recipe. Edit the existing quantity or remove the duplicate scan entry."
                             else -> ""
                         }
 
@@ -3251,13 +3286,6 @@ private fun RecipeEditor(
                                 image = ingredientImage
                             )
                             val ingredients = when {
-                                duplicate != null && combined != null -> draft.ingredients.map {
-                                    if (it.id == selectedIngredient) {
-                                        it.copy(quantity = combined.stripTrailingZeros().toPlainString())
-                                    } else {
-                                        it
-                                    }
-                                }
                                 validEditIndex >= 0 -> draft.ingredients.mapIndexed { i, old ->
                                     if (i == validEditIndex) row else old
                                 }

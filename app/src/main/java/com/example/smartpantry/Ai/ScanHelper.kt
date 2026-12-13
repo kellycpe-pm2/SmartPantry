@@ -172,17 +172,6 @@ object GeminiScanHelper {
             .lowercase()
             .replace(Regex("\\s+"), " ")
 
-    private fun convertQuantity(quantity: Double, src: String, dst: String): Double? {
-        if (src == dst) return quantity
-        val converted = UnitConversionHelper.convert(quantity, src, dst)
-        if (converted != null && converted.isFinite()) return converted
-        return when {
-            (src == "kg" && dst == "g") || (src == "L" && dst == "mL") -> quantity * 1000.0
-            (src == "g" && dst == "kg") || (src == "mL" && dst == "L") -> quantity / 1000.0
-            else -> null
-        }
-    }
-
     private fun parseImageSource(imagePathOrUri: String): Uri? {
         val trimmed = imagePathOrUri.trim()
         if (trimmed.isBlank()) return null
@@ -516,6 +505,7 @@ object GeminiScanHelper {
                 2. Cooking steps are REQUIRED: always provide at least 1 clear, non-empty cooking step in order in "steps". Never return an empty "steps" list.
                 3. Each ingredient must have a positive quantity (> 0 and <= 1000000) and a unit from: $allowedUnitsText.
                 4. "stepTimers" must have the exact same length as "steps" (positive integer seconds or null).
+                5. Transcribe each distinct ingredient entry from the ingredient list with its original quantity and unit. Do not repeat an entry merely because it is mentioned in the cooking steps. Do not add, merge, or convert separate quantities of repeated ingredients; return separate source entries for user review.
                 Return ONLY a valid JSON object with these exact keys:
                 {
                   "isRecipe": true,
@@ -552,6 +542,14 @@ object GeminiScanHelper {
 
             val matchedById = mutableMapOf<Long, DraftIngredient>()
             val unresolvedDrafts = mutableListOf<DraftIngredient>()
+
+            fun addUnresolved(name: String, quantity: Double, unit: String) {
+                // Preserve the original scan quantity for manual review; never add duplicates.
+                if (matchedById.size + unresolvedDrafts.size < MAX_INGREDIENTS) {
+                    unresolvedDrafts.add(DraftIngredient(0L, name, quantity.toString(), unit, ""))
+                }
+            }
+
             val ingArray = json.optJSONArray("ingredients") ?: JSONArray()
 
             for (i in 0 until ingArray.length()) {
@@ -573,35 +571,11 @@ object GeminiScanHelper {
                 val known = idMatch ?: nameMatches.singleOrNull()
 
                 if (known == null) {
-                    unresolvedDrafts.add(
-                        DraftIngredient(
-                            id = 0L,
-                            name = rawName,
-                            quantity = qty.toString(),
-                            unit = unit,
-                            image = ""
-                        )
-                    )
+                    addUnresolved(rawName, qty, unit)
                 } else {
-                    val existing = matchedById[known.id]
-                    if (existing != null) {
-                        val existingQty = existing.quantity.toDoubleOrNull()
-                        val converted = convertQuantity(qty, unit, existing.unit)
-                        if (existingQty != null && converted != null && existingQty + converted <= MAX_QUANTITY) {
-                            matchedById[known.id] = existing.copy(
-                                quantity = (existingQty + converted).toString()
-                            )
-                        } else if (matchedById.size + unresolvedDrafts.size < MAX_INGREDIENTS) {
-                            unresolvedDrafts.add(
-                                DraftIngredient(
-                                    id = 0L,
-                                    name = known.name,
-                                    quantity = qty.toString(),
-                                    unit = unit,
-                                    image = ""
-                                )
-                            )
-                        }
+                    if (matchedById.containsKey(known.id)) {
+                        // Keep the first matched entry unchanged and require review of repeats.
+                        addUnresolved(known.name, qty, unit)
                     } else {
                         matchedById[known.id] = DraftIngredient(
                             id = known.id,
@@ -614,19 +588,21 @@ object GeminiScanHelper {
                 }
             }
 
-            val unresolvedForDraft = unresolvedDrafts.map { item ->
-                UnresolvedIngredient(
-                    name = item.name,
-                    quantity = item.quantity,
-                    unit = item.unit
-                )
+            val hasScannedIngredients = matchedById.isNotEmpty() || unresolvedDrafts.isNotEmpty()
+            val unresolvedForDraft = if (hasScannedIngredients) {
+                unresolvedDrafts.map { item ->
+                    UnresolvedIngredient(name = item.name, quantity = item.quantity, unit = item.unit)
+                }
+            } else {
+                baseDraft.unresolved.take(MAX_INGREDIENTS)
             }
 
-            val resolvedIngredients = matchedById.values.toList()
-            val combinedIngredients = if (resolvedIngredients.isNotEmpty() || unresolvedDrafts.isNotEmpty()) {
-                (resolvedIngredients + unresolvedDrafts).take(MAX_INGREDIENTS)
+            // Unresolved rows belong ONLY in the unresolved list, not in ingredients.
+            val combinedIngredients = if (hasScannedIngredients) {
+                matchedById.values.toList()
             } else {
-                baseDraft.ingredients.filter { it.name.isNotBlank() }.take(MAX_INGREDIENTS)
+                baseDraft.ingredients.filter { it.id > 0L && it.name.isNotBlank() }
+                    .distinctBy { it.id }.take(MAX_INGREDIENTS - unresolvedForDraft.size)
             }
 
             val scannedSteps = json.optJSONArray("steps")?.toStringList()
@@ -638,10 +614,10 @@ object GeminiScanHelper {
                 .filter { it.isNotEmpty() }
             val steps = scannedSteps.ifEmpty { fallbackSteps }
 
-            if (combinedIngredients.isEmpty() && steps.isEmpty()) {
+            if (combinedIngredients.isEmpty() && unresolvedForDraft.isEmpty() && steps.isEmpty()) {
                 throw NotTargetImageException("This image does not appear to contain a valid recipe. Choose a recipe photo and try again.")
             }
-            if (combinedIngredients.isEmpty()) {
+            if (combinedIngredients.isEmpty() && unresolvedForDraft.isEmpty()) {
                 throw NotTargetImageException("No valid recipe ingredients could be detected from this image.")
             }
             if (steps.isEmpty()) {
