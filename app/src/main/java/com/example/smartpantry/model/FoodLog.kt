@@ -24,6 +24,19 @@ data class FoodLog(
 )
 
 val UNITS = listOf("g", "kg", "mL", "L", "pcs", "bag", "carton", "bunch")
+fun normaliseFoodLogUnit(unit: String): String {
+    return when (unit.trim().lowercase(Locale.ROOT)) {
+        "g" -> "g"
+        "kg" -> "kg"
+        "ml" -> "mL"
+        "l" -> "L"
+        "pc", "pcs", "piece", "pieces" -> "pcs"
+        "bag" -> "bag"
+        "carton" -> "carton"
+        "bunch" -> "bunch"
+        else -> unit.trim()
+    }
+}
 val CATEGORIES = listOf(
     "Vegetable", "Fruit", "Meat", "Poultry", "Seafood", "Dairy & Eggs",
     "Grains & Noodles", "Legumes & Nuts", "Oils & Fats", "Spices & Herbs",

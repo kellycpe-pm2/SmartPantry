@@ -13,6 +13,7 @@ import com.example.smartpantry.core.UnitConversionHelper
 import com.example.smartpantry.hardware.NotificationHelper
 import com.example.smartpantry.model.Ingredient
 import com.example.smartpantry.model.IngredientUser
+import com.example.smartpantry.model.normaliseFoodLogUnit
 import com.example.smartpantry.storage.local.isPendingShoppingTransfer
 import com.example.smartpantry.storage.local.AppDatabase
 import com.example.smartpantry.storage.local.toEntity
@@ -494,7 +495,11 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                             _allIngredients.value.find { it.ingredientId == id } ?: ingredientDao.getById(id)?.toModel()
                         } ?: error("Ingredient information unavailable.")
                         val name = catalog.ingredientName?.takeIf { it.isNotBlank() } ?: error("Missing ingredient name.")
-                        require(batchUnit in com.example.smartpantry.model.UNITS)
+                        val foodLogUnit = normaliseFoodLogUnit(batchUnit)
+
+                        require(foodLogUnit in com.example.smartpantry.model.UNITS) {
+                            "Unsupported consumption unit: $batchUnit"
+                        }
                         val total = rows.sumOf { it.quantity ?: 0.0 }
                         val deduction = UnitConversionHelper.deductWithInputUnit(amountToUse, usedUnit ?: batchUnit,
                             total, batchUnit, catalog.weight, catalog.unit) ?: error("Amount exceeds available stock or cannot be converted.")
@@ -518,7 +523,7 @@ class IngredientUserViewModel(app: Application) : AndroidViewModel(app) {
                         db.pendingConsumptionDao().insert(PendingConsumptionEntity(
                             foodLogEventId = java.util.UUID.randomUUID().toString(), userId = uid,
                             foodName = name, foodCategory = catalog.category?.takeIf { it.isNotBlank() } ?: "Other",
-                            foodQuantity = consumed, unit = batchUnit,
+                            foodQuantity = consumed, unit = foodLogUnit,
                             recordDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kuala_Lumpur")).toString(),
                             foodLogCreatedAt = java.time.Instant.now().toString()
                         ))

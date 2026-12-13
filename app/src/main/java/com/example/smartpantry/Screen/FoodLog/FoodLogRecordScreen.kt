@@ -73,6 +73,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.smartpantry.model.allowedUnitsForCategory
+import com.example.smartpantry.model.normaliseFoodLogUnit
 
 private val shownDate = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
@@ -232,8 +233,8 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
                                     ing.category.orEmpty()
                                 )
 
-                                val foodLogIngredientUnit = ing.unit
-
+                                val foodLogIngredientUnit =
+                                    ing.unit?.let { normaliseFoodLogUnit(it) }
                                 if (
                                     foodLogIngredientUnit != null &&
                                     foodLogIngredientUnit in allowedUnitsForCategory(cat)
