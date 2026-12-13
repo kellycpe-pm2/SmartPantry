@@ -16,11 +16,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.NotificationsNone
 import com.example.smartpantry.storage.NotificationBadge
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -64,13 +67,11 @@ internal fun ProfileScreen(
             add(MenuItem(Icons.Filled.Lock, "Change Password", onChangePassword, allowAccountChanges))
         } else {
             add(MenuItem(Icons.Filled.Lock, "Account & Security", onAccountSecurity, allowAccountChanges))
-            add(MenuItem(Icons.Filled.Star, "My recipes", onMyRecipes))
-            add(MenuItem(Icons.Filled.Star, "Favourites", onMyFavourite))
+            add(MenuItem(Icons.Filled.MenuBook, "My recipes", onMyRecipes))
+            add(MenuItem(Icons.Filled.Favorite, "Favourites", onMyFavourite))
             add(MenuItem(Icons.Filled.ShoppingCart, "Shopping List", onShoppingList))
-        }
-        if (!isAdmin) {
-            add(MenuItem(Icons.Filled.Star, "Frequently Asked Questions", { help = "FAQ" }))
-            add(MenuItem(Icons.Filled.Star, "About SmartPantry", { help = "About SmartPantry" }))
+            add(MenuItem(Icons.Filled.HelpOutline, "Frequently Asked Questions", { help = "FAQ" }))
+            add(MenuItem(Icons.Filled.Info, "About SmartPantry", { help = "About SmartPantry" }))
         }
         add(MenuItem(Icons.AutoMirrored.Filled.ExitToApp, "Log Out", { if (isAdmin) onLogout() else confirmLogout = true }))
     }

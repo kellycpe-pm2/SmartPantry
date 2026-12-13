@@ -48,9 +48,11 @@ fun AdminScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
         Column {
-            Text("ADMIN WORKSPACE", style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Users", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = "Users",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold
+            )
         }
 
         OutlinedTextField(

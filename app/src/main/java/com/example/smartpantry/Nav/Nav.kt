@@ -417,8 +417,8 @@ fun AppNavHost(
                     onForgotPassword = { navController.navigate("forgot_password") }
                 )
             }
-            composable("forgot_password") {
-                LaunchedEffect(Unit) { authViewModel.startReset() }
+            composable("forgot_password") { entry ->
+                LaunchedEffect(entry.id) { authViewModel.startReset(entryId = entry.id) }
                 ResetPasswordScreen(
                     vm = authViewModel,
                     loggedIn = false,
@@ -427,13 +427,13 @@ fun AppNavHost(
                 )
             }
 
-            composable("change_password") {
+            composable("change_password") { entry ->
                 if (profile?.role == "admin" && connection.offline) {
                     AdminOfflinePage("Change Password") { navController.popBackStack() }
                     return@composable
                 }
                 val email = profile?.email
-                LaunchedEffect(email) { if (email != null) authViewModel.startReset(knownEmail = email) }
+                LaunchedEffect(email, entry.id) { if (email != null) authViewModel.startReset(knownEmail = email, entryId = entry.id) }
                 ResetPasswordScreen(
                     vm = authViewModel,
                     loggedIn = true,
@@ -678,7 +678,9 @@ fun AppNavHost(
             }
             composable("admin_recipes/{target}") { entry ->
                 if (profile?.role == "admin" && connection.offline) {
-                    AdminOfflinePage("User Recipes") { navController.popBackStack() }
+                    AdminOfflinePage("Published Recipes") {
+                        navController.popBackStack()
+                    }
                     return@composable
                 }
                 if (profile?.role == "admin") AdminModerationScreen("recipes", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() }) { navController.navigate("admin_edit/$it") }
@@ -829,14 +831,18 @@ fun AppNavHost(
             }
 
             composable("account_security") {
-                val p = profile
+                val p = profile?.takeIf { it.id == owner }
+                val isAvatarBusy by profileViewModel.isAvatarBusy.collectAsState()
+
                 if (p == null) {
                     LoadingBox()
                 } else {
                     AccountSecurityScreen(
                         profile = p,
                         onSave = { profileViewModel.save(it) },
-                        onChangePassword = { navController.navigate("change_password") },
+                        onChangePassword = {
+                            navController.navigate("change_password")
+                        },
                         onDeactivateAccount = { password ->
                             profileViewModel.deactivateAccount(password) {
                                 // Existing session listener redirects to Login
@@ -848,7 +854,14 @@ fun AppNavHost(
                             .collectAsState().value,
                         onClearDeactivationError =
                             profileViewModel::clearDeactivationError,
-                        onAvatarPicked = { uri -> profileViewModel.uploadAvatar(appContext.contentResolver, uri) },
+                        onAvatarPicked = { uri ->
+                            profileViewModel.uploadAvatar(
+                                appContext.contentResolver,
+                                uri
+                            )
+                        },
+                        onRemoveAvatar = profileViewModel::removeAvatar,
+                        isAvatarBusy = isAvatarBusy,
                         onBack = { navController.popBackStack() }
                     )
                 }

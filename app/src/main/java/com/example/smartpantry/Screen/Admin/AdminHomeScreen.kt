@@ -1,5 +1,19 @@
 package com.example.smartpantry.Screen.Admin
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Reviews
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
@@ -63,7 +77,31 @@ fun AdminDashboard(onUsers: (String) -> Unit, onReviews: () -> Unit) {
                     item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { StatCard("Total users", s.total, Modifier.weight(1f)) { onUsers("all") }; StatCard("Active accounts", s.active, Modifier.weight(1f)) { onUsers("active") } } }
                     item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { StatCard("Deactivated accounts", s.inactive, Modifier.weight(1f)) { onUsers("inactive") }; StatCard("Flagged reviews", s.flagged, Modifier.weight(1f), onReviews) } }
                     item { Text("Community Overview", style = MaterialTheme.typography.titleMedium) }
-                    item { OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Published recipes: ${s.published}"); Text("Total reviews: ${s.reviews}") } } }
+                    item {
+                        OutlinedCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CommunityStatRow(
+                                    icon = Icons.Default.MenuBook,
+                                    label = "Published recipes",
+                                    value = s.published
+                                )
+
+                                HorizontalDivider()
+
+                                CommunityStatRow(
+                                    icon = Icons.Default.Reviews,
+                                    label = "Total reviews",
+                                    value = s.reviews
+                                )
+                            }
+                        }
+                    }
                     item { Text("User Age Distribution", style = MaterialTheme.typography.titleMedium) }
                     item { OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Registered users with optional birth dates", style = MaterialTheme.typography.bodySmall)
@@ -72,7 +110,11 @@ fun AdminDashboard(onUsers: (String) -> Unit, onReviews: () -> Unit) {
                         labels.forEachIndexed { i, label ->
                             val n = s.ages.getOrElse(i) { 0L }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(label); Text(n.toString()) }
-                            if (i < 6) LinearProgressIndicator(progress = { n.toFloat() / max }, modifier = Modifier.fillMaxWidth())
+                            if (i < 6) {
+                                AgeGradientBar(
+                                    progress = n.toFloat() / max
+                                )
+                            }
                         }
                     } } }
                 }
@@ -82,6 +124,189 @@ fun AdminDashboard(onUsers: (String) -> Unit, onReviews: () -> Unit) {
 }
 
 @Composable
-private fun StatCard(label: String, value: Long, modifier: Modifier, onClick: () -> Unit) {
-    OutlinedCard(onClick = onClick, modifier = modifier) { Column(Modifier.padding(16.dp)) { Text(value.toString(), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text(label, style = MaterialTheme.typography.bodySmall) } }
+private fun StatCard(
+    label: String,
+    value: Long,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val dark = isSystemInDarkTheme()
+
+    val (start, end, foreground) = when (label) {
+        "Total users" -> Triple(
+            Color(0xFF194F51),
+            Color(0xFF398A88),
+            Color.White
+        )
+
+        "Active accounts" -> if (dark) Triple(
+            Color(0xFF183D30),
+            Color(0xFF295744),
+            Color(0xFFB5E5CB)
+        ) else Triple(
+            Color(0xFFD2EDE2),
+            Color(0xFFEFF8F3),
+            Color(0xFF245E46)
+        )
+
+        "Deactivated accounts" -> if (dark) Triple(
+            Color(0xFF49301D),
+            Color(0xFF65452B),
+            Color(0xFFFFD4A8)
+        ) else Triple(
+            Color(0xFFFCE8D3),
+            Color(0xFFFFF6EC),
+            Color(0xFF925721)
+        )
+
+        else -> if (dark) Triple(
+            Color(0xFF48272D),
+            Color(0xFF63383F),
+            Color(0xFFFFBFC6)
+        ) else Triple(
+            Color(0xFFF4DDE0),
+            Color(0xFFFFF4F4),
+            Color(0xFF9B4149)
+        )
+    }
+
+    val icon = when (label) {
+        "Total users" -> Icons.Default.People
+        "Active accounts" -> Icons.Default.CheckCircle
+        "Deactivated accounts" -> Icons.Default.PersonOff
+        else -> Icons.Default.Flag
+    }
+
+    Card(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 116.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = start
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(start, end)
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = value.toString(),
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = foreground
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            foreground.copy(alpha = 0.12f),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = foreground,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = foreground
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommunityStatRow(
+    icon: ImageVector,
+    label: String,
+    value: Long
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .background(
+                    MaterialTheme.colorScheme.primaryContainer,
+                    RoundedCornerShape(12.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium
+        )
+
+        Text(
+            text = value.toString(),
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+private fun AgeGradientBar(progress: Float) {
+    val scheme = MaterialTheme.colorScheme
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            .clip(CircleShape)
+            .background(scheme.surfaceVariant)
+    ) {
+        if (progress > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(
+                        progress.coerceIn(0f, 1f)
+                    )
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                scheme.primary,
+                                scheme.tertiary
+                            )
+                        )
+                    )
+            )
+        }
+    }
 }

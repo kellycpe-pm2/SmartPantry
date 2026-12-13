@@ -44,6 +44,9 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
+    private val _isAvatarBusy = MutableStateFlow(false)
+    val isAvatarBusy: StateFlow<Boolean> = _isAvatarBusy
+
     private val _isDeactivating = MutableStateFlow(false)
     val isDeactivating: StateFlow<Boolean> = _isDeactivating
 
@@ -58,6 +61,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private var profileOwner: String? = null
 
     fun refresh() {
+        if (_isAvatarBusy.value) return
         val owner = supabase.auth.currentUserOrNull()?.id ?: return
         if (owner != profileOwner) {
             refreshJob?.cancel()
@@ -87,6 +91,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun save(updated: User) {
+        if (_isAvatarBusy.value) return
         val owner = supabase.auth.currentUserOrNull()?.id ?: return
         if (updated.id != owner) return
         viewModelScope.launch {
@@ -101,22 +106,114 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun uploadAvatar(resolver: android.content.ContentResolver, uri: android.net.Uri) {
+    fun uploadAvatar(
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri
+    ) {
+        if (_isAvatarBusy.value) return
+
         val current = _profile.value ?: return
+        val uid = supabase.auth.currentUserOrNull()?.id ?: return
+
+        if (current.id != uid) return
+
+        refreshJob?.cancel()
+        _isAvatarBusy.value = true
+        _error.value = null
+
         viewModelScope.launch {
-            runCatching {
-                val uid = supabase.auth.currentUserOrNull()?.id ?: error("Not signed in")
+            try {
                 val bytes = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)?.use { it.readBytes() }
+                    resolver.openInputStream(uri)?.use {
+                        it.readBytes()
+                    }
                 } ?: error("Cannot read image")
+
                 val bucket = supabase.storage.from("avatars")
                 val path = "$uid/avatar.jpg"
-                bucket.upload(path, bytes) { upsert = true }
-                val url = bucket.publicUrl(path) + "?v=${System.currentTimeMillis()}"
-                save(current.copy(avatarUrl = url))
-            }.onFailure {
-                Log.e("ProfileViewModel", "avatar upload failed", it)
+
+                bucket.upload(path, bytes) {
+                    upsert = true
+                }
+
+                val url = bucket.publicUrl(path) +
+                        "?v=${System.currentTimeMillis()}"
+
+                check(supabase.auth.currentUserOrNull()?.id == uid)
+
+                val updated = (_profile.value ?: current)
+                    .copy(avatarUrl = url)
+
+                ProfileRepository.updateMyProfile(updated)
+
+                if (supabase.auth.currentUserOrNull()?.id == uid) {
+                    storeProfile(updated)
+                }
+
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ProfileViewModel", "Avatar upload failed", e)
                 _error.value = "Could not upload photo."
+            } finally {
+                _isAvatarBusy.value = false
+            }
+        }
+    }
+
+    fun removeAvatar() {
+        if (_isAvatarBusy.value) return
+
+        val current = _profile.value ?: return
+        val uid = supabase.auth.currentUserOrNull()?.id ?: return
+
+        if (current.id != uid) return
+        if (current.avatarUrl.isNullOrBlank()) return
+
+        refreshJob?.cancel()
+        _isAvatarBusy.value = true
+        _error.value = null
+
+        viewModelScope.launch {
+            try {
+                // Clear the profile image URL in Supabase
+                ProfileRepository.removeMyAvatar()
+
+                if (supabase.auth.currentUserOrNull()?.id != uid) {
+                    return@launch
+                }
+
+                // Update the displayed profile and local cache
+                val updated = (_profile.value ?: current)
+                    .copy(avatarUrl = null)
+
+                storeProfile(updated)
+
+                // Remove the old image from Supabase Storage
+                try {
+                    supabase.storage.from("avatars")
+                        .delete("$uid/avatar.jpg")
+
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(
+                        "ProfileViewModel",
+                        "Could not delete old avatar file",
+                        e
+                    )
+                }
+
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ProfileViewModel", "Avatar removal failed", e)
+
+                _error.value =
+                    "Could not remove photo. Please try again."
+
+            } finally {
+                _isAvatarBusy.value = false
             }
         }
     }
