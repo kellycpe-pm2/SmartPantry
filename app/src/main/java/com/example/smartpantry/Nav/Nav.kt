@@ -681,7 +681,7 @@ fun AppNavHost(
                     AdminOfflinePage("Published Recipes") {
                         navController.popBackStack()
                     }
-                    return@composable
+//                    return@composable
                 }
                 if (profile?.role == "admin") AdminModerationScreen("recipes", entry.arguments?.getString("target").orEmpty(), { navController.popBackStack() }) { navController.navigate("admin_edit/$it") }
             }

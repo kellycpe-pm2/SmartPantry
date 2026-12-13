@@ -136,12 +136,16 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
 
     fun updateFoodLogCategory(newCategory: String) {
 
-        if (cat != newCategory) {
+        val normalisedCategory = CATEGORIES.firstOrNull {
+            it.equals(newCategory.trim(), ignoreCase = true)
+        } ?: ""
+
+        if (cat != normalisedCategory) {
             resetWasteCost()
-            cat = newCategory
+            cat = normalisedCategory
         }
 
-        if (unit !in allowedUnitsForCategory(newCategory)) {
+        if (unit !in allowedUnitsForCategory(normalisedCategory)) {
 
             if (unit.isNotBlank()) {
                 resetWasteCost()
@@ -159,8 +163,10 @@ fun FoodLogRecordScreen(vm: FoodLogViewModel, onBack: () -> Unit, ingredientVm: 
         )
     }
 
-    val lockedCat = matched?.category?.takeIf {
-        it.isNotBlank()
+    val lockedCat = matched?.category?.let { rawCategory ->
+        CATEGORIES.firstOrNull {
+            it.equals(rawCategory.trim(), ignoreCase = true)
+        }
     }
 
     val foodLogAllowedUnits =

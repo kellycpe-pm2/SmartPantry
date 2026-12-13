@@ -1,10 +1,6 @@
 package com.example.smartpantry.Screen.FoodLog
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
 import com.example.smartpantry.core.FeedbackFailure
 import com.example.smartpantry.ui.theme.FeedbackBanner
 import com.example.smartpantry.ui.theme.rememberDeviceConnectivity
@@ -15,7 +11,6 @@ fun FoodLogOfflineBanner(
     isAnalysis: Boolean = false
 ) {
     val offline = rememberDeviceConnectivity().offline
-    val cs = MaterialTheme.colorScheme
 
     val foodLogLoading =
         vm.foodLogIsSyncing || vm.refreshing
@@ -25,19 +20,6 @@ fun FoodLogOfflineBanner(
     else
         "Showing saved records."
 
-    val foodLogHasData = if (isAnalysis) {
-        vm.analysis.isNotEmpty()
-    } else {
-        vm.records.isNotEmpty()
-    }
-
-    if (foodLogLoading && !foodLogHasData) {
-        LinearProgressIndicator(
-            modifier = Modifier.fillMaxWidth(),
-            color = cs.primary,
-            trackColor = cs.surfaceVariant
-        )
-    }
     when {
         offline -> {
             FeedbackBanner(
@@ -47,15 +29,7 @@ fun FoodLogOfflineBanner(
             )
         }
 
-        foodLogLoading -> {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
-                color = cs.primary,
-                trackColor = cs.surfaceVariant
-            )
-        }
-
-        vm.foodLogIsOffline -> {
+        !foodLogLoading && vm.foodLogIsOffline -> {
             FeedbackBanner(
                 title = "Can’t reach SmartPantry",
                 detail = savedDetail,
