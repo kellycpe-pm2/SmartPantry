@@ -530,7 +530,7 @@ class CommunityViewModel(
         require(trimmed.length in 1..50 && trimmed.none { it.isISOControl() }) {
             "Enter an ingredient name with 1–50 characters on one line."
         }
-        require(unit in com.example.smartpantry.model.recipeUnits) { "Choose a supported unit." }
+        require(unit !in  com.example.smartpantry.model.recipeUnits) { "Choose a supported unit." }
 
         refreshCatalog()
         check(repo.userId() == owner) { "Please reopen this page after switching accounts." }

@@ -79,6 +79,14 @@ import java.math.RoundingMode
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
+private fun recipeUnitName(rawUnit: String): String {
+    return when (val unit = UnitConversionHelper.canonicalUnitName(rawUnit)) {
+        "ml" -> "mL"
+        "l" -> "L"
+        else -> unit
+    }
+}
+
 private data class RecipeActionTarget(
     val recipeId: Long,
     val title: String,
@@ -1325,7 +1333,7 @@ fun CommunityScreen(
         CommunityExportMenu(buildJsonObject {
             put("post", buildJsonObject { put("id", 0); put("recipeId", draft.recipeId); put("title", draft.title); put("category", draft.category); put("description", draft.description); put("image", draft.image); put("author", "You"); put("published", false) })
             put("steps", JsonArray(draft.steps.map { JsonPrimitive(it) }))
-            put("ingredients", JsonArray(draft.ingredients.map { row -> buildJsonObject { put("id", row.id); put("name", row.name); put("quantity", row.quantity.toDoubleOrNull() ?: 0.0); put("unit", UnitConversionHelper.canonicalUnitName(row.unit)); put("image", row.image) } }))
+            put("ingredients", JsonArray(draft.ingredients.map { row -> buildJsonObject { put("id", row.id); put("name", row.name); put("quantity", row.quantity.toDoubleOrNull() ?: 0.0); put("unit", recipeUnitName(row.unit)); put("image", row.image) } }))
         }) { exportPrivate = false }
     }
     if (exportDetails && detail != null) CommunityExportMenu(detail!!) { exportDetails = false }
@@ -1488,7 +1496,7 @@ private fun LocalRecipeDetails(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ingredients.forEach { row ->
-                        val normUnit = UnitConversionHelper.canonicalUnitName(row.unit)
+                        val normUnit = recipeUnitName(row.unit)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1791,7 +1799,7 @@ private fun RecipeIngredientNeeds(rows: List<JsonObject>) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         rows.forEach { row ->
             val rawUnit = row.str("unit")
-            val normUnit = UnitConversionHelper.canonicalUnitName(rawUnit)
+            val normUnit = recipeUnitName(rawUnit)
             val reqQty = row.number("quantity")
             val stockQty = row.number("stock")
             val stockUnit = row.str("stockUnit").ifBlank { row.str("pantryUnit") }
@@ -1979,7 +1987,7 @@ private fun RecipeEditor(
 
     fun normalizeDraftUnits(source: RecipeDraft): RecipeDraft {
         val convertedIngredients = source.ingredients.map { ing ->
-            val canonicalUnit = UnitConversionHelper.canonicalUnitName(ing.unit).ifBlank { "pcs" }
+            val canonicalUnit = recipeUnitName(ing.unit).ifBlank { "pcs" }
             val parsedQty = ing.quantity.trim().replace(',', '.').toDoubleOrNull()
             val cleanQty = if (parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0) {
                 BigDecimal.valueOf(parsedQty)
@@ -2559,7 +2567,7 @@ private fun RecipeEditor(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text(row.name, fontWeight = FontWeight.Medium)
-                                        Text("${row.quantity} ${UnitConversionHelper.canonicalUnitName(row.unit)}", style = MaterialTheme.typography.labelMedium)
+                                        Text("${row.quantity} ${recipeUnitName(row.unit)}", style = MaterialTheme.typography.labelMedium)
                                     }
                                     TextButton(onClick = {
                                         resolvingIngredient = index
@@ -2568,7 +2576,7 @@ private fun RecipeEditor(
                                         selectedIngredient = 0
                                         ingredientName = ""
                                         ingredientQuantity = row.quantity
-                                        ingredientUnit = UnitConversionHelper.canonicalUnitName(row.unit)
+                                        ingredientUnit = recipeUnitName(row.unit)
                                         ingredientImage = ""
                                         fieldError = ""
                                         ingredientExpanded = false
@@ -2589,7 +2597,7 @@ private fun RecipeEditor(
                 }
 
                 draft.ingredients.forEachIndexed { index, row ->
-                    val normUnit = UnitConversionHelper.canonicalUnitName(row.unit)
+                    val normUnit = recipeUnitName(row.unit)
                     val hasConflict = row.name in conflictNames
                     val displayName = if (row.name.isBlank() || row.name == "Ingredient #${row.id}") {
                         catalogNames[row.id]?.takeIf { it.isNotBlank() } ?: row.name
@@ -3058,9 +3066,9 @@ private fun RecipeEditor(
                                     ingredientQuery = ingredientName
                                     ingredientImage = row.str("image")
                                     if (resolvingIngredient !in draft.unresolved.indices) {
-                                        val nextUnit = UnitConversionHelper.canonicalUnitName(row.str("unit"))
+                                        val nextUnit = recipeUnitName(row.str("unit"))
                                             .takeIf { it in recipeUnits } ?: "pcs"
-                                        val prevUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
+                                        val prevUnit = recipeUnitName(ingredientUnit)
                                         val currentQty = ingredientQuantity.trim().replace(',', '.').toDoubleOrNull()
                                         if (currentQty != null && currentQty.isFinite() && prevUnit != nextUnit) {
                                             val (w, wu) = resolveIngredientUnitQuantity(row, nextUnit)
@@ -3129,8 +3137,8 @@ private fun RecipeEditor(
                         shape = RoundedCornerShape(12.dp)
                     )
                     val selectUnit: (String) -> Unit = { nextRawUnit ->
-                        val prevCanonical = UnitConversionHelper.canonicalUnitName(ingredientUnit)
-                        val nextCanonical = UnitConversionHelper.canonicalUnitName(nextRawUnit)
+                        val prevCanonical = recipeUnitName(ingredientUnit)
+                        val nextCanonical = recipeUnitName(nextRawUnit)
                         val currentQty = ingredientQuantity.trim().replace(',', '.').toDoubleOrNull()
                         if (currentQty != null && currentQty.isFinite() && prevCanonical != nextCanonical) {
                             val (w, wu) = resolveIngredientUnitQuantity(selectedCatalogRow, prevCanonical)
@@ -3139,10 +3147,10 @@ private fun RecipeEditor(
                                 ingredientQuantity = BigDecimal.valueOf(converted)
                                     .stripTrailingZeros()
                                     .toPlainString()
-                                fieldError = ""
                             }
                         }
                         ingredientUnit = nextCanonical
+                        fieldError = ""
                     }
                     ExposedDropdownMenuBox(
                         expanded = unitMenuOpen && !busy && pickingIngredient,
@@ -3152,7 +3160,7 @@ private fun RecipeEditor(
                         modifier = Modifier.weight(1f)
                     ) {
                         OutlinedTextField(
-                            value = UnitConversionHelper.canonicalUnitName(ingredientUnit),
+                            value = recipeUnitName(ingredientUnit),
                             onValueChange = {},
                             readOnly = true,
                             enabled = !busy,
@@ -3192,7 +3200,7 @@ private fun RecipeEditor(
                 Button(
                     enabled = !busy && selectedIngredient != 0L && quantityError == null,
                     onClick = {
-                        val canonicalPickedUnit = UnitConversionHelper.canonicalUnitName(ingredientUnit)
+                        val canonicalPickedUnit = recipeUnitName(ingredientUnit)
                         val processedValue = ingredientQuantity.trim().replace(',', '.').toDoubleOrNull()
                             ?.takeIf { it.isFinite() }
                         val validEditIndex = editingIngredient.takeIf { it in draft.ingredients.indices } ?: -1
@@ -3200,7 +3208,7 @@ private fun RecipeEditor(
 
                         val duplicate = draft.ingredients.firstOrNull {
                             it.id == selectedIngredient &&
-                                    UnitConversionHelper.canonicalUnitName(it.unit) == canonicalPickedUnit
+                                    recipeUnitName(it.unit) == canonicalPickedUnit
                         } ?: draft.ingredients.firstOrNull { it.id == selectedIngredient }
 
                         val combined = if (validResolveIndex >= 0 && duplicate != null && processedValue != null) {

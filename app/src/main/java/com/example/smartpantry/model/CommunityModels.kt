@@ -13,12 +13,15 @@ internal fun JsonObject.rows(key: String): List<JsonObject> = (get(key) as? Json
 internal fun JsonObject.words(key: String): List<String> = (get(key) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
 internal fun quantityText(value: Double): String = if (value % 1.0 == 0.0) value.toLong().toString() else java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
 internal val recipeUnits = listOf("g", "kg", "mL", "L", "pcs")
-internal fun normalizedUnit(unit: String): String = when(unit.trim().lowercase()) {
-    "pc", "piece", "pieces", "pcs" -> "pcs"
-    "ml" -> "mL"
-    "l" -> "L"
-    else -> unit.trim().lowercase()
-}
+internal fun normalizedUnit(unit: String): String =
+    when (unit.trim().lowercase()) {
+        "ml", "milliliter", "milliliters", "millilitre", "millilitres" -> "mL"
+        "l", "liter", "liters", "litre", "litres" -> "L"
+        "g", "gr", "gram", "grams" -> "g"
+        "kg", "kgs", "kilo", "kilos", "kilogram", "kilograms" -> "kg"
+        "pcs", "pc", "piece", "pieces" -> "pcs"
+        else -> unit.trim()
+    }
 @Serializable
 @SerialName("com.example.smartpantry.community.DraftIngredient")
 data class DraftIngredient(val id: Long, val name: String, val quantity: String = "1", val unit: String = "pcs", val image: String = "")
