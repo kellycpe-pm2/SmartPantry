@@ -13,6 +13,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonNull
 
 @Serializable
 private data class ProfileUpdate(
@@ -122,6 +123,20 @@ object ProfileRepository {
             .decodeSingle<User>()
     }
 
+    suspend fun removeMyAvatar() = withContext(Dispatchers.IO) {
+        val userId = supabase.auth.currentUserOrNull()?.id
+            ?: error("Not signed in")
+
+        supabase.from(TABLE).update(
+            buildJsonObject {
+                put("profile_image_url", JsonNull)
+            }
+        ) {
+            filter {
+                eq("user_id", userId)
+            }
+        }
+    }
     suspend fun updateMyProfile(profile: User) = withContext(Dispatchers.IO) {
         val userId = currentAuthId
             ?: throw IllegalStateException("Not signed in")

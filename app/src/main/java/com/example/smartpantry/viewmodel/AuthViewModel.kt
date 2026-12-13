@@ -36,6 +36,16 @@ class AuthViewModel : ViewModel() {
     var regSubmitted by mutableStateOf(false)   // show errors after the button was pressed
     var notice by mutableStateOf<String?>(null) // small info line, e.g. "A new code was sent."
     var needsVerification by mutableStateOf(false)   // login found an unverified email
+    var registrationOtpSentAt by mutableStateOf<Long?>(null)
+        private set
+    var resetOtpSentAt by mutableStateOf<Long?>(null)
+        private set
+    private var resetEntryId: String? = null
+
+    private fun otpNow() = android.os.SystemClock.elapsedRealtime()
+    private fun coolingDown(sentAt: Long?) = sentAt != null && otpNow() - sentAt < 60_000L
+    private fun expired(sentAt: Long?) = sentAt != null && otpNow() - sentAt >= 300_000L
+
     private class InactiveAccount : Exception()
 
     fun clearError() {
@@ -53,6 +63,7 @@ class AuthViewModel : ViewModel() {
     fun resetRegistration() {
         _error.value = null
         notice = null
+        registrationOtpSentAt = null
         regStep = 0
         regEmail = ""; regPassword = ""; regCode = ""
         regName = ""; regSize = 1; regDob = ""
@@ -63,6 +74,7 @@ class AuthViewModel : ViewModel() {
     fun editEmail() {
         _error.value = null
         notice = null
+        registrationOtpSentAt = null
         regCode = ""
         regStep = 0
     }
@@ -102,8 +114,14 @@ class AuthViewModel : ViewModel() {
                     regEmail = email
                     regCode = ""
                     regStep = 1                       // the code page
+                    registrationOtpSentAt = null
                     runCatching { ProfileRepository.resendSignUpCode(email.lowercase()) }
-                    notice = "Your email isn't verified yet. We sent you a new code."
+                        .onSuccess {
+                            registrationOtpSentAt = otpNow()
+                            notice = "Your email isn't verified yet. We sent you a new code."
+                        }.onFailure {
+                            notice = "Your email isn't verified yet. Use your existing code or request a new one."
+                        }
                     needsVerification = true
                 } else {
                     _error.value = loginMessage(it, email)
@@ -124,7 +142,7 @@ class AuthViewModel : ViewModel() {
                 if (ProfileRepository.emailExists(email)) error("already registered")
                 ProfileRepository.signUp(email, regPassword)
             }
-                .onSuccess { regStep = 1; regSubmitted = false }
+                .onSuccess { registrationOtpSentAt = otpNow(); regStep = 1; regSubmitted = false }
                 .onFailure {
                     Log.e("AuthViewModel", "signUp failed", it)
                     val t = it.text()
@@ -145,6 +163,8 @@ class AuthViewModel : ViewModel() {
 
     // ---------- Registration step 2: check the code ----------
     fun verifyCode() {
+        if (_isLoading.value) return
+        if (expired(registrationOtpSentAt)) { _error.value = "Verification code expired. Please request a new code."; return }
         viewModelScope.launch {
             _isLoading.value = true
             _error.value = null
@@ -167,12 +187,13 @@ class AuthViewModel : ViewModel() {
     }
 
     fun resendCode() {
+        if (_isLoading.value || coolingDown(registrationOtpSentAt)) return
         viewModelScope.launch {
             _isLoading.value = true
             _error.value = null
             notice = null
             runCatching { ProfileRepository.resendSignUpCode(regEmail.trim().lowercase()) }
-                .onSuccess { notice = "A new code was sent." }
+                .onSuccess { registrationOtpSentAt = otpNow(); regCode = ""; notice = "A new code was sent." }
                 .onFailure {
                     Log.e("AuthViewModel", "resend failed", it)
                     _error.value = "Could not send the code. Please wait a moment and try again."
@@ -226,11 +247,7 @@ class AuthViewModel : ViewModel() {
             "email not confirmed" in t ->
                 "Your email isn't verified yet. Check your inbox for the code and verify it first."
             "invalid login credentials" in t ->
-                when (runCatching { ProfileRepository.emailExists(email.lowercase()) }.getOrNull()) {
-                    false -> "No account found with this email. Tap Create account to sign up."
-                    true -> "Incorrect password. Try again or tap Forgot password."
-                    null -> "Incorrect email or password."
-                }
+                "Invalid email or password."
             else -> "Something went wrong while logging in. Please try again."
         }
     }
@@ -243,33 +260,46 @@ class AuthViewModel : ViewModel() {
     var resetPassword by mutableStateOf("")
     var resetConfirm by mutableStateOf("")
 
-    /** knownEmail = from Account & Security (sends the code straight away). null = from Login. */
-    fun startReset(knownEmail: String? = null) {
-        _error.value = null; notice = null
-        resetCode = ""; resetPassword = ""; resetConfirm = ""
+    /** Initialise password reset without automatically sending an OTP. */
+    fun startReset(knownEmail: String? = null, entryId: String? = null) {
+        if (entryId != null && resetEntryId == entryId) return
+        resetEntryId = entryId
+        resetOtpSentAt = null
+        _error.value = null
+        notice = null
+        resetCode = ""
+        resetPassword = ""
+        resetConfirm = ""
         resetStep = 0
         resetEmail = knownEmail ?: loginEmail
-        if (knownEmail != null) sendResetCode()
     }
 
     fun sendResetCode() {
+        if (_isLoading.value || (resetStep == 1 && coolingDown(resetOtpSentAt))) return
         viewModelScope.launch {
             _isLoading.value = true; _error.value = null; notice = null
             runCatching { ProfileRepository.sendResetCode(resetEmail.trim().lowercase()) }
                 .onSuccess {
+                    resetOtpSentAt = otpNow()
+                    resetCode = ""
                     if (resetStep == 1) notice = "A new code was sent."
                     resetStep = 1
                 }
                 .onFailure {
                     Log.e("AuthViewModel", "send reset code failed", it)
-                    _error.value =
-                        "Could not send the code. Please check your internet and try again."
+                    _error.value = when {
+                        it.isNetwork() -> NO_INTERNET
+                        it.isRateLimited() -> TOO_MANY
+                        else -> "Could not send the code. Please try again."
+                    }
                 }
             _isLoading.value = false
         }
     }
 
     fun verifyResetCode() {
+        if (_isLoading.value) return
+        if (expired(resetOtpSentAt)) { _error.value = "Verification code expired. Please request a new code."; return }
         viewModelScope.launch {
             _isLoading.value = true; _error.value = null
             runCatching {

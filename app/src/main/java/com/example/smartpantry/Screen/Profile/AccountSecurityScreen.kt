@@ -22,6 +22,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -47,6 +49,8 @@ fun AccountSecurityScreen(
     onClearDeactivationError: () -> Unit,
     onBack: () -> Unit,
     onAvatarPicked: (Uri) -> Unit,
+    onRemoveAvatar: () -> Unit,
+    isAvatarBusy: Boolean
 ) {
     var current by remember(profile) { mutableStateOf(profile) }
     var editing by rememberSaveable { mutableStateOf<Field?>(null) }
@@ -54,7 +58,12 @@ fun AccountSecurityScreen(
     var deactivationPassword by remember { mutableStateOf("") }
     var deactivationPasswordVisible by remember { mutableStateOf(false) }
 
-    var showSource by rememberSaveable { mutableStateOf(false) }
+    var showSource by rememberSaveable {
+        mutableStateOf(false)
+    }
+    var showRemovePhotoDialog by rememberSaveable {
+        mutableStateOf(false)
+    }
     val pickGallery = rememberGalleryPicker { uri -> onAvatarPicked(uri) }
     val pickCamera = rememberCameraCapture { uri -> onAvatarPicked(uri) }
 
@@ -86,15 +95,68 @@ fun AccountSecurityScreen(
                         Modifier.fillMaxWidth().padding(top = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        ImageInput(imagePath = current.avatarUrl, onClick = { showSource = true })
-                        TextButton(onClick = { showSource = true }) { Text("Change photo") }
+                        ImageInput(
+                            imagePath = current.avatarUrl,
+                            onClick = {
+                                if (!isAvatarBusy) showSource = true
+                            }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                8.dp,
+                                Alignment.CenterHorizontally
+                            ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { showSource = true },
+                                enabled = !isAvatarBusy
+                            ) {
+                                Text("Change photo")
+                            }
+
+                            if (!current.avatarUrl.isNullOrBlank()) {
+                                IconButton(
+                                    onClick = { showRemovePhotoDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.errorContainer,
+                                            CircleShape
+                                        ),
+                                    enabled = !isAvatarBusy
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Remove profile photo",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isAvatarBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
                     }
                 }
                 item { SectionTitle("Personal Information") }
                 item {
                     SettingsCard {
                         profileRows.forEachIndexed { index, row ->
-                            SettingRow(row.label, row.value) { editing = row.field }
+                            SettingRow(
+                                label = row.label,
+                                value = row.value,
+                                clickable = !isAvatarBusy
+                            ) {
+                                editing = row.field
+                            }
                             if (index < profileRows.lastIndex) HorizontalDivider()
                         }
                     }
@@ -151,6 +213,45 @@ fun AccountSecurityScreen(
         )
 
         null -> Unit
+    }
+
+    if (showRemovePhotoDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRemovePhotoDialog = false
+            },
+            title = {
+                Text("Remove profile photo?")
+            },
+            text = {
+                Text(
+                    "Your profile photo will be replaced " +
+                            "with the default avatar."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRemovePhotoDialog = false
+                        onRemoveAvatar()
+                    }
+                ) {
+                    Text(
+                        "Remove",
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showRemovePhotoDialog = false
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showDeactivateConfirm) {

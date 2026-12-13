@@ -43,6 +43,7 @@ fun ResetPasswordScreen(
 ) {
     val isLoading by vm.isLoading.collectAsState()
     val error by vm.error.collectAsState()
+    val otp by rememberOtpCountdown(vm.resetOtpSentAt)
     var show by remember { mutableStateOf(false) }
 
     val pwProblem = when {
@@ -94,12 +95,13 @@ fun ResetPasswordScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(16.dp))
+                    OtpExpiryText(otp)
                     Button(
                         onClick = vm::verifyResetCode,
-                        enabled = vm.resetCode.length >= 6 && !isLoading,
+                        enabled = vm.resetCode.length >= 6 && !isLoading && !otp.expired,
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Verify") }
-                    TextButton(onClick = vm::sendResetCode, enabled = !isLoading) { Text("Resend code") }
+                    TextButton(onClick = vm::sendResetCode, enabled = !isLoading && otp.resendSeconds == 0) { Text(otp.resendLabel) }
                     if (!loggedIn) TextButton(onClick = { vm.resetStep = 0 }) { Text("Change email") }
                 }
 

@@ -38,6 +38,9 @@ import kotlinx.serialization.json.*
 fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOpen: (Long) -> Unit = {}) {
     val scheme = MaterialTheme.colorScheme
     var rows by remember(mode,target) { mutableStateOf<List<ModerationRow>>(emptyList()) }
+    var recipeInfo by remember(mode, target) {
+        mutableStateOf<ModerationRow?>(null)
+    }
     var loading by remember(mode,target) { mutableStateOf(true) }
     var saving by remember(mode,target) { mutableStateOf(false) }
     var error by remember(mode,target) { mutableStateOf<String?>(null) }
@@ -56,8 +59,30 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
     val recipes = mode == "recipes"
     val visible = rows.filter { it.id !in removed && (!recipes || (it.name+" "+it.author.orEmpty()+" "+it.body.orEmpty()).contains(query.trim(),true)) }
     LaunchedEffect(mode,target,retry,flagged,page,if(mode == "reviews") query else "") {
-        loading = true; error = null
+        loading = true
+        error = null
+
+        if (editing) {
+            recipeInfo = null
+            rows = emptyList()
+        }
+
         try {
+            if (editing) {
+                recipeInfo = supabase.postgrest.rpc(
+                    "admin_recipe_info",
+                    buildJsonObject {
+                        put("target", target.toLong())
+                    }
+                ).decodeList<ModerationRow>().firstOrNull()
+
+                if (recipeInfo == null) {
+                    removed = arrayListOf()
+                    error = "This recipe is no longer published or is unavailable."
+                    return@LaunchedEffect
+                }
+            }
+
             if (!recipes && !editing) {
                 if (!detail) kotlinx.coroutines.delay(350)
                 val result = supabase.postgrest.rpc("admin_review_queue", buildJsonObject {
@@ -76,7 +101,7 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
         } catch(e: CancellationException) { throw e } catch(e: Exception) { error = "Could not load data. Please try again." } finally { loading = false }
     }
     Scaffold(containerColor = scheme.background, topBar = {
-        TopAppBar(title = { Text(when(mode) { "recipes" -> "User Recipes"; "edit" -> "Edit Recipe"; "review" -> "Review Detail"; else -> "Recipe Reviews" }, fontWeight = FontWeight.Bold) }, navigationIcon = {
+        TopAppBar(title = { Text(when(mode) { "recipes" -> "Published Recipes"; "edit" -> "Edit Recipe"; "review" -> "Review Detail"; else -> "Recipe Reviews" }, fontWeight = FontWeight.Bold) }, navigationIcon = {
             if (mode != "reviews") {
                 IconButton(onClick = onBack, enabled = !saving) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             }
@@ -86,16 +111,83 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
             if(loading || saving) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it,color=scheme.error); TextButton(onClick={retry++},enabled=!loading && !saving) { Text("Reload") } }
             if(!editing && !detail) {
-                OutlinedTextField(query,{query=it; page=0},placeholder={Text(if(recipes) "Search recipes" else "Search reviews")},leadingIcon={Icon(Icons.Default.Search,null)},shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth(),singleLine=true)
+                OutlinedTextField(query,{query=it; page=0},placeholder={Text(if(recipes) "Search published recipes" else "Search reviews")},leadingIcon={Icon(Icons.Default.Search,null)},shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth(),singleLine=true)
                 if(!recipes) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected=flagged,onClick={flagged=true;page=0},label={Text("Flagged")})
                     FilterChip(selected=!flagged,onClick={flagged=false;page=0},label={Text("All reviews")})
                 }
                 Text("${visible.size} ${if(recipes) "recipes" else "reviews"}",style=MaterialTheme.typography.labelMedium,color=scheme.onSurfaceVariant)
             }
-            if(editing) Text("Ingredients · ${visible.size} items",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+            if (editing) {
+                recipeInfo?.let { recipe ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = scheme.primaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            ModerationImage(
+                                row = recipe,
+                                modifier = Modifier.size(76.dp)
+                            )
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Published recipe",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.onPrimaryContainer
+                                )
+
+                                Text(
+                                    text = recipe.name,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = scheme.onPrimaryContainer
+                                )
+
+                                Text(
+                                    text = "Published by ${recipe.recipeOwner ?: "Unknown user"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (recipeInfo != null && !loading) {
+                    Text(
+                        text = "Ingredients · ${visible.size} items",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
             if(!loading && error==null && visible.isEmpty()) {
-                Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) { Text(if(mode=="reviews" && flagged) "No flagged reviews" else "No results found.",color=scheme.onSurfaceVariant) }
+                Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) { Text(
+                    text = when {
+                        recipes && query.isBlank() ->
+                            "This user has not published any recipes."
+
+                        recipes ->
+                            "No matching published recipes found."
+
+                        mode == "reviews" && flagged ->
+                            "No flagged reviews"
+
+                        else ->
+                            "No results found."
+                    },
+                    color = scheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                ) }
             } else LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp),contentPadding=PaddingValues(bottom=16.dp)) {
                 items(visible,key={it.id}) { row ->
                     when {
@@ -149,7 +241,11 @@ fun AdminModerationScreen(mode: String, target: String, onBack: () -> Unit, onOp
                 Text("At least one ingredient must remain. Changes apply only after saving.",style=MaterialTheme.typography.bodySmall,color=scheme.onSurfaceVariant)
                 if(removed.isNotEmpty()) TextButton(onClick={removed=arrayListOf()},enabled=!saving){Text("Undo removals (${removed.size})")}
                 Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Button(onClick={confirm=true},enabled=!loading && !saving && removed.isNotEmpty(),modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp)){Text("Save Changes")}
+                    Button(onClick={confirm=true},enabled = !loading &&
+                            !saving &&
+                            error == null &&
+                            recipeInfo != null &&
+                            removed.isNotEmpty(),modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp)){Text("Save Changes")}
                     OutlinedButton(onClick=onBack,enabled=!saving,modifier=Modifier.weight(1f),shape=RoundedCornerShape(14.dp)){Text("Cancel")}
                 }
             }
